@@ -149,69 +149,87 @@ function getAvailableEggsBySize(harvests, sales, produce = "", excludeSaleId) {
   };
   let unsegregated = 0;
   const hasTargetProduce = Boolean(produce && produce.trim());
-  for (const harvest of harvests) {
-    if (!isVerifiedHarvest(harvest)) continue;
-    if (hasTargetProduce && !matchesEggProduce(harvest.produce, produce)) continue;
-    const totalHarvest = Math.max(0, Math.floor(Number(harvest.eggCount) || 0));
-    const breakdown = sanitizeEggSizeBreakdown(harvest.sizeBreakdown);
-    if (breakdown) {
-      let categorized = 0;
-      for (const size of EGG_SIZES) {
-        const c = Math.max(0, Math.floor(Number(breakdown[size]) || 0));
-        bySize[size] += c;
-        categorized += c;
-      }
-      if (totalHarvest > categorized) {
-        unsegregated += totalHarvest - categorized;
-      }
-    } else {
-      unsegregated += totalHarvest;
-    }
-  }
-  let unsegregatedSold = 0;
-  for (const sale of sales) {
-    if (sale.id === excludeSaleId || !isEggSale(sale)) continue;
+  const matchingHarvests = harvests.filter((harvest) => {
+    if (!isVerifiedHarvest(harvest)) return false;
+    if (hasTargetProduce && !matchesEggProduce(harvest.produce, produce)) return false;
+    return true;
+  });
+  const matchingSales = sales.filter((sale) => {
+    if (sale.id === excludeSaleId || !isEggSale(sale)) return false;
     if (hasTargetProduce) {
-      if (!matchesEggProduce(sale.produce, produce)) continue;
+      if (!matchesEggProduce(sale.produce, produce)) return false;
     } else if (sale.produce && !isPoultryProduceName(sale.produce)) {
-      continue;
+      return false;
     }
-    const qty = Math.max(0, Math.floor(Number(sale.quantity) || 0));
-    if (qty <= 0) continue;
-    const saleSize = resolveSaleEggSize(sale);
-    if (saleSize) {
-      if (bySize[saleSize] >= qty) {
-        bySize[saleSize] -= qty;
+    return true;
+  });
+  const normalizeDateKey = (dateStr) => {
+    const clean = (dateStr || "").trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : "0000-00-00";
+  };
+  const allDates = Array.from(
+    /* @__PURE__ */ new Set([
+      ...matchingHarvests.map((h) => normalizeDateKey(h.date)),
+      ...matchingSales.map((s) => normalizeDateKey(s.date))
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+  for (const dateKey of allDates) {
+    for (const harvest of matchingHarvests) {
+      if (normalizeDateKey(harvest.date) !== dateKey) continue;
+      const totalHarvest = Math.max(0, Math.floor(Number(harvest.eggCount) || 0));
+      const breakdown = sanitizeEggSizeBreakdown(harvest.sizeBreakdown);
+      if (breakdown) {
+        let categorized = 0;
+        for (const size of EGG_SIZES) {
+          const c = Math.max(0, Math.floor(Number(breakdown[size]) || 0));
+          bySize[size] += c;
+          categorized += c;
+        }
+        if (totalHarvest > categorized) {
+          unsegregated += totalHarvest - categorized;
+        }
       } else {
-        const deficit = qty - bySize[saleSize];
-        bySize[saleSize] = 0;
-        unsegregatedSold += deficit;
+        unsegregated += totalHarvest;
       }
-    } else {
-      unsegregatedSold += qty;
     }
-  }
-  if (unsegregated >= unsegregatedSold) {
-    unsegregated -= unsegregatedSold;
-  } else {
-    let remainingToDeduct = unsegregatedSold - unsegregated;
-    unsegregated = 0;
-    for (const size of EGG_SIZES) {
-      if (remainingToDeduct <= 0) break;
-      const deduct = Math.min(bySize[size], remainingToDeduct);
-      bySize[size] -= deduct;
-      remainingToDeduct -= deduct;
+    let unsegregatedSoldOnDate = 0;
+    for (const sale of matchingSales) {
+      if (normalizeDateKey(sale.date) !== dateKey) continue;
+      const qty = Math.max(0, Math.floor(Number(sale.quantity) || 0));
+      if (qty <= 0) continue;
+      const saleSize = resolveSaleEggSize(sale);
+      if (saleSize) {
+        if (bySize[saleSize] >= qty) {
+          bySize[saleSize] -= qty;
+        } else {
+          const deficit = qty - bySize[saleSize];
+          bySize[saleSize] = 0;
+          unsegregatedSoldOnDate += deficit;
+        }
+      } else {
+        unsegregatedSoldOnDate += qty;
+      }
+    }
+    if (unsegregatedSoldOnDate > 0) {
+      if (unsegregated >= unsegregatedSoldOnDate) {
+        unsegregated -= unsegregatedSoldOnDate;
+      } else {
+        let remainingToDeduct = unsegregatedSoldOnDate - unsegregated;
+        unsegregated = 0;
+        for (const size of EGG_SIZES) {
+          if (remainingToDeduct <= 0) break;
+          const deduct = Math.min(bySize[size], remainingToDeduct);
+          bySize[size] -= deduct;
+          remainingToDeduct -= deduct;
+        }
+      }
     }
   }
   const total = EGG_SIZES.reduce((sum, size) => sum + bySize[size], 0) + unsegregated;
   return { bySize, unsegregated, total };
 }
 function getTotalAvailableEggCount(harvests, sales, excludeSaleId) {
-  const collected = harvests.filter(isVerifiedHarvest).reduce((total, harvest) => total + Math.max(0, Math.floor(Number(harvest.eggCount) || 0)), 0);
-  const sold = sales.filter(
-    (sale) => sale.id !== excludeSaleId && isEggSale(sale) && (!sale.produce || isPoultryProduceName(sale.produce))
-  ).reduce((total, sale) => total + Math.max(0, Math.floor(Number(sale.quantity) || 0)), 0);
-  return Math.max(0, collected - sold);
+  return getAvailableEggsBySize(harvests, sales, "", excludeSaleId).total;
 }
 
 // src/api/db.ts

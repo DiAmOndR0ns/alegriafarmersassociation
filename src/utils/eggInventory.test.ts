@@ -148,4 +148,34 @@ describe('getAvailableEggCount', () => {
       Jumbo: 230
     });
   });
+
+  it('does not let an older orphaned egg sale deduct from newer egg harvests recorded on later dates', () => {
+    const oldOrphanedSale: IgpSale = {
+      ...sale('s-old-nov26', 30, 'Eggs'),
+      date: '2026-11-26'
+    };
+    const newSegregatedHarvest: EggHarvestLog = {
+      ...harvest('h-new-nov28', 5, 'Signed'),
+      date: '2026-11-28',
+      sizeBreakdown: {
+        'Small': 1,
+        'Medium': 1,
+        'Large': 1,
+        'Extra Large (XL)': 1,
+        'Jumbo': 1
+      }
+    };
+
+    const stock = getAvailableEggsBySize([newSegregatedHarvest], [oldOrphanedSale], 'Poultry Raising (RTL)');
+    expect(stock.total).toBe(5);
+    expect(stock.bySize).toEqual({
+      'Small': 1,
+      'Medium': 1,
+      'Large': 1,
+      'Extra Large (XL)': 1,
+      'Jumbo': 1
+    });
+    expect(getAvailableEggCount([newSegregatedHarvest], [oldOrphanedSale], 'Poultry Raising (RTL)')).toBe(5);
+    expect(getTotalAvailableEggCount([newSegregatedHarvest], [oldOrphanedSale])).toBe(5);
+  });
 });
