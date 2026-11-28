@@ -45,6 +45,53 @@ export function sumEggSizeBreakdown(breakdown?: EggSizeBreakdown): number {
   return EGG_SIZES.reduce((sum, size) => sum + Math.max(0, Math.floor(Number(breakdown[size]) || 0)), 0);
 }
 
+export function extractEggSizeBreakdownFromRow(row: Record<string, unknown> | null | undefined): EggSizeBreakdown | undefined {
+  if (!row || typeof row !== 'object') return undefined;
+  const fromColumns: EggSizeBreakdown = {};
+  let hasColumnValue = false;
+  const columnMap: Array<[EggSize, string]> = [
+    ['Small', 'small_count'],
+    ['Medium', 'medium_count'],
+    ['Large', 'large_count'],
+    ['Extra Large (XL)', 'xl_count'],
+    ['Jumbo', 'jumbo_count']
+  ];
+  for (const [size, col] of columnMap) {
+    const val = Math.max(0, Math.floor(Number(row[col]) || 0));
+    if (val > 0) {
+      fromColumns[size] = val;
+      hasColumnValue = true;
+    }
+  }
+  if (hasColumnValue) return fromColumns;
+  return sanitizeEggSizeBreakdown(row.size_breakdown ?? row.sizeBreakdown);
+}
+
+export function extractEggSizePricesFromRow(row: Record<string, unknown> | null | undefined): EggSizePrices | undefined {
+  if (!row || typeof row !== 'object') return undefined;
+  const fromColumns: EggSizePrices = {};
+  let hasColumnValue = false;
+  const columnMap: Array<[EggSize, string]> = [
+    ['Small', 'small_price'],
+    ['Medium', 'medium_price'],
+    ['Large', 'large_price'],
+    ['Extra Large (XL)', 'xl_price'],
+    ['Jumbo', 'jumbo_price']
+  ];
+  for (const [size, col] of columnMap) {
+    const val = Math.round((Number(row[col]) || 0) * 100) / 100;
+    if (Number.isFinite(val) && val > 0) {
+      fromColumns[size] = val;
+      hasColumnValue = true;
+    }
+  }
+  const fromJson = sanitizeEggSizePrices(row.egg_size_prices ?? row.eggSizePrices);
+  if (hasColumnValue) {
+    return { ...(fromJson || {}), ...fromColumns };
+  }
+  return fromJson;
+}
+
 export function formatEggSizeBreakdown(breakdown?: EggSizeBreakdown): string {
   if (!breakdown) return '';
   const parts: string[] = [];

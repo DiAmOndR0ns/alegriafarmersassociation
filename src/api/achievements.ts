@@ -1,13 +1,16 @@
 import { getPool, isDatabaseConfigured, ensureDatabaseSchema } from './db';
 import { sendResponse } from './helper';
 import {
+  extractEggSizeBreakdownFromRow,
+  extractEggSizePricesFromRow,
   getAvailableEggsBySize,
   getTotalAvailableEggCount,
   hasConfiguredEggPrice,
   isEggCatalogProduct,
   normalizeEggSize,
   sanitizeEggSizeBreakdown,
-  sanitizeEggSizePrices
+  sanitizeEggSizePrices,
+  sumEggSizeBreakdown
 } from '../utils/eggInventory';
 import type { EggHarvestLog, IgpSale, PublicProduct } from '../types';
 
@@ -34,14 +37,17 @@ export default async function handler(req: any, res: any) {
     if (resource === 'products') {
       const [result, harvestsRes, salesRes, igpLegacyRes] = await Promise.all([
         pool.query(
-          `SELECT id, name, ceb_name, category, description, unit, price, egg_size_prices, quantity_available,
-            stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url,
+          `SELECT id, name, ceb_name, category, description, unit, price,
+            small_price, medium_price, large_price, xl_price, jumbo_price,
+            quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url,
             is_published
            FROM products
            ORDER BY name ASC`
         ),
         pool.query(
-          `SELECT id, produce, date, time, collected_by, egg_count, size_breakdown, status
+          `SELECT id, produce, date, time, collected_by, egg_count,
+            small_count, medium_count, large_count, xl_count, jumbo_count,
+            status
            FROM afa_igp_harvests`
         ).catch(() => ({ rows: [] as any[] })),
         pool.query(
@@ -65,7 +71,7 @@ export default async function handler(req: any, res: any) {
         description: row.description,
         unit: row.unit,
         price: Number(row.price || 0),
-        eggSizePrices: sanitizeEggSizePrices(row.egg_size_prices),
+        eggSizePrices: extractEggSizePricesFromRow(row),
         quantityAvailable: row.quantity_available,
         stockStatus: row.stock_status,
         farmerName: row.farmer_name,
@@ -97,6 +103,9 @@ export default async function handler(req: any, res: any) {
       for (const row of harvestsRes.rows) {
         if (!row?.id) continue;
         const existing = harvestMap.get(row.id);
+        const parsedBreakdown = extractEggSizeBreakdownFromRow(row) || existing?.sizeBreakdown;
+        const breakdownTotal = sumEggSizeBreakdown(parsedBreakdown);
+        const rawEggCount = Number(row.egg_count ?? existing?.eggCount ?? 0);
         harvestMap.set(row.id, {
           ...existing,
           id: row.id,
@@ -104,8 +113,8 @@ export default async function handler(req: any, res: any) {
           date: row.date || existing?.date || '',
           time: row.time || existing?.time || '',
           collectedBy: row.collected_by || existing?.collectedBy || '',
-          eggCount: Number(row.egg_count ?? existing?.eggCount ?? 0),
-          sizeBreakdown: sanitizeEggSizeBreakdown(row.size_breakdown) || existing?.sizeBreakdown,
+          eggCount: rawEggCount > 0 ? rawEggCount : breakdownTotal,
+          sizeBreakdown: parsedBreakdown,
           status: row.status || existing?.status || 'Pending Audit'
         });
       }

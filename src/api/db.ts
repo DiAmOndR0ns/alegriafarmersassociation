@@ -1,6 +1,13 @@
 import pg from 'pg';
 import { EggHarvestLog, IgpLivestockInventory, IgpSale } from '../types';
-import { normalizeEggSize, sanitizeEggSizeBreakdown, sanitizeEggSizePrices } from '../utils/eggInventory';
+import {
+  extractEggSizeBreakdownFromRow,
+  extractEggSizePricesFromRow,
+  normalizeEggSize,
+  sanitizeEggSizeBreakdown,
+  sanitizeEggSizePrices,
+  sumEggSizeBreakdown
+} from '../utils/eggInventory';
 import { deriveIgpLivestockInventory } from '../utils/igpInventory';
 import type { MembershipPayment, MembershipYearSnapshot } from '../types';
 import { getInitialFund } from '../utils/fundBalance';
@@ -666,7 +673,30 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE afa_igp DROP COLUMN IF EXISTS groups; `,
     `ALTER TABLE afa_igp_expenses DROP COLUMN IF EXISTS hog_stage; `,
     `ALTER TABLE afa_igp_sales DROP COLUMN IF EXISTS hog_stage, DROP COLUMN IF EXISTS hogs_count, DROP COLUMN IF EXISTS produce_count; `,
-    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS size_breakdown JSONB; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS small_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS medium_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS large_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS xl_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS jumbo_count INTEGER NOT NULL DEFAULT 0; `,
+    `DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'afa_igp_harvests' AND column_name = 'size_breakdown'
+        ) THEN
+          EXECUTE $migration$
+            UPDATE afa_igp_harvests
+            SET
+              small_count = CASE WHEN small_count = 0 AND COALESCE(size_breakdown->>'Small', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Small')::integer ELSE small_count END,
+              medium_count = CASE WHEN medium_count = 0 AND COALESCE(size_breakdown->>'Medium', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Medium')::integer ELSE medium_count END,
+              large_count = CASE WHEN large_count = 0 AND COALESCE(size_breakdown->>'Large', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Large')::integer ELSE large_count END,
+              xl_count = CASE WHEN xl_count = 0 AND COALESCE(size_breakdown->>'Extra Large (XL)', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Extra Large (XL)')::integer ELSE xl_count END,
+              jumbo_count = CASE WHEN jumbo_count = 0 AND COALESCE(size_breakdown->>'Jumbo', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Jumbo')::integer ELSE jumbo_count END
+            WHERE size_breakdown IS NOT NULL;
+            ALTER TABLE afa_igp_harvests DROP COLUMN IF EXISTS size_breakdown;
+          $migration$;
+        END IF;
+      END $$; `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS egg_size VARCHAR(50); `,
     `DROP TABLE IF EXISTS hog_raising; `,
 
@@ -798,7 +828,30 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `CREATE INDEX IF NOT EXISTS inventory_purchase_transaction_id_idx ON inventory(purchase_transaction_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_activity_id_idx ON inventory(activity_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_meeting_id_idx ON inventory(meeting_id); `,
-    `ALTER TABLE products ADD COLUMN IF NOT EXISTS egg_size_prices JSONB; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS small_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS medium_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS large_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS xl_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS jumbo_price NUMERIC; `,
+    `DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'egg_size_prices'
+        ) THEN
+          EXECUTE $migration$
+            UPDATE products
+            SET
+              small_price = COALESCE(small_price, CASE WHEN COALESCE(egg_size_prices->>'Small', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Small')::numeric END),
+              medium_price = COALESCE(medium_price, CASE WHEN COALESCE(egg_size_prices->>'Medium', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Medium')::numeric END),
+              large_price = COALESCE(large_price, CASE WHEN COALESCE(egg_size_prices->>'Large', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Large')::numeric END),
+              xl_price = COALESCE(xl_price, CASE WHEN COALESCE(egg_size_prices->>'Extra Large (XL)', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Extra Large (XL)')::numeric END),
+              jumbo_price = COALESCE(jumbo_price, CASE WHEN COALESCE(egg_size_prices->>'Jumbo', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Jumbo')::numeric END)
+            WHERE egg_size_prices IS NOT NULL;
+            ALTER TABLE products DROP COLUMN IF EXISTS egg_size_prices;
+          $migration$;
+        END IF;
+      END $$; `,
 
     `CREATE TABLE IF NOT EXISTS achievements(
     id VARCHAR(100) PRIMARY KEY,
@@ -1168,7 +1221,11 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     time VARCHAR(50),
     collected_by TEXT NOT NULL,
     egg_count INTEGER NOT NULL DEFAULT 0,
-    size_breakdown JSONB,
+    small_count INTEGER NOT NULL DEFAULT 0,
+    medium_count INTEGER NOT NULL DEFAULT 0,
+    large_count INTEGER NOT NULL DEFAULT 0,
+    xl_count INTEGER NOT NULL DEFAULT 0,
+    jumbo_count INTEGER NOT NULL DEFAULT 0,
     notes TEXT,
     status VARCHAR(50) NOT NULL DEFAULT 'Pending Audit',
     audited_by TEXT,
@@ -1204,7 +1261,11 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     description TEXT,
     unit VARCHAR(50),
     price NUMERIC,
-    egg_size_prices JSONB,
+    small_price NUMERIC,
+    medium_price NUMERIC,
+    large_price NUMERIC,
+    xl_price NUMERIC,
+    jumbo_price NUMERIC,
     quantity_available VARCHAR(100),
     stock_status VARCHAR(50),
     farmer_name TEXT,
@@ -1829,13 +1890,15 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       };
     });
     const normalizedHarvests: EggHarvestLog[] = igpHarvestRows.rows.map((r) => {
-      const parsedBreakdown = sanitizeEggSizeBreakdown(r.size_breakdown);
+      const parsedBreakdown = extractEggSizeBreakdownFromRow(r);
+      const breakdownTotal = sumEggSizeBreakdown(parsedBreakdown);
+      const rawEggCount = Number(r.egg_count || 0);
       return {
         id: r.id,
         date: r.date || '',
         time: r.time || '',
         collectedBy: r.collected_by || '',
-        eggCount: Number(r.egg_count || 0),
+        eggCount: rawEggCount > 0 ? rawEggCount : breakdownTotal,
         status: r.status || 'Pending Audit',
         ...(r.produce ? { produce: r.produce } : {}),
         ...(parsedBreakdown ? { sizeBreakdown: parsedBreakdown } : {}),
@@ -2002,7 +2065,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     }));
 
     const products = productsRes.rows.map(r => {
-      const parsedSizePrices = sanitizeEggSizePrices(r.egg_size_prices);
+      const parsedSizePrices = extractEggSizePricesFromRow(r);
       return {
         id: r.id,
         name: r.name,
@@ -2307,18 +2370,31 @@ async function saveIgpHarvests(
     const collectedBy = cleanText(harvest.collectedBy, 200);
     if (!collectedBy) throw new Error(`Cannot sync IGP harvest ${harvest.id} without a collector`);
     const cleanBreakdown = sanitizeEggSizeBreakdown(harvest.sizeBreakdown);
+    const hasBreakdown = Boolean(cleanBreakdown);
+    const smallCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Small'] || 0)));
+    const mediumCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Medium'] || 0)));
+    const largeCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Large'] || 0)));
+    const xlCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Extra Large (XL)'] || 0)));
+    const jumboCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Jumbo'] || 0)));
     await client.query(`
       INSERT INTO afa_igp_harvests(
-    id, produce, date, time, collected_by, egg_count, notes, status,
-    audited_by, audited_date, audit_remarks, signed_by, signed_date, signature_remarks, size_breakdown
+    id, produce, date, time, collected_by, egg_count,
+    small_count, medium_count, large_count, xl_count, jumbo_count,
+    notes, status,
+    audited_by, audited_date, audit_remarks, signed_by, signed_date, signature_remarks
   )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
       ON CONFLICT (id) DO UPDATE SET
   produce = COALESCE(EXCLUDED.produce, afa_igp_harvests.produce),
     date = EXCLUDED.date,
     time = EXCLUDED.time,
     collected_by = EXCLUDED.collected_by,
     egg_count = EXCLUDED.egg_count,
+    small_count = CASE WHEN $20::boolean THEN EXCLUDED.small_count ELSE afa_igp_harvests.small_count END,
+    medium_count = CASE WHEN $20::boolean THEN EXCLUDED.medium_count ELSE afa_igp_harvests.medium_count END,
+    large_count = CASE WHEN $20::boolean THEN EXCLUDED.large_count ELSE afa_igp_harvests.large_count END,
+    xl_count = CASE WHEN $20::boolean THEN EXCLUDED.xl_count ELSE afa_igp_harvests.xl_count END,
+    jumbo_count = CASE WHEN $20::boolean THEN EXCLUDED.jumbo_count ELSE afa_igp_harvests.jumbo_count END,
     notes = EXCLUDED.notes,
     status = EXCLUDED.status,
     audited_by = EXCLUDED.audited_by,
@@ -2326,8 +2402,7 @@ async function saveIgpHarvests(
     audit_remarks = EXCLUDED.audit_remarks,
     signed_by = EXCLUDED.signed_by,
     signed_date = EXCLUDED.signed_date,
-    signature_remarks = EXCLUDED.signature_remarks,
-    size_breakdown = COALESCE(EXCLUDED.size_breakdown, afa_igp_harvests.size_breakdown);
+    signature_remarks = EXCLUDED.signature_remarks;
   `, [
       harvest.id,
       cleanText(harvest.produce, 200),
@@ -2335,6 +2410,11 @@ async function saveIgpHarvests(
       cleanText(harvest.time, 50),
       collectedBy,
       Math.max(0, Math.floor(cleanNumber(harvest.eggCount))),
+      smallCount,
+      mediumCount,
+      largeCount,
+      xlCount,
+      jumboCount,
       cleanText(harvest.notes, 2000),
       cleanText(harvest.status, 50) || 'Pending Audit',
       cleanText(harvest.auditedBy, 200),
@@ -2343,7 +2423,7 @@ async function saveIgpHarvests(
       cleanText(harvest.signedBy, 200),
       cleanDateString(harvest.signedDate, 50),
       cleanText(harvest.signatureRemarks, 2000),
-      cleanBreakdown ? JSON.stringify(cleanBreakdown) : null
+      hasBreakdown
     ]);
   }
 }
@@ -3005,8 +3085,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         if (!p || typeof p.id !== 'string' || !p.id || !cleanText(p.name, 300)) continue;
         const cleanSizePrices = sanitizeEggSizePrices(p.eggSizePrices);
         await client.query(`
-          INSERT INTO products(id, name, ceb_name, category, description, unit, price, egg_size_prices, quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+          INSERT INTO products(
+            id, name, ceb_name, category, description, unit, price,
+            small_price, medium_price, large_price, xl_price, jumbo_price,
+            quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
+          )
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     ceb_name = EXCLUDED.ceb_name,
@@ -3014,7 +3098,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     description = EXCLUDED.description,
     unit = EXCLUDED.unit,
     price = EXCLUDED.price,
-    egg_size_prices = EXCLUDED.egg_size_prices,
+    small_price = EXCLUDED.small_price,
+    medium_price = EXCLUDED.medium_price,
+    large_price = EXCLUDED.large_price,
+    xl_price = EXCLUDED.xl_price,
+    jumbo_price = EXCLUDED.jumbo_price,
     quantity_available = EXCLUDED.quantity_available,
     stock_status = EXCLUDED.stock_status,
     farmer_name = EXCLUDED.farmer_name,
@@ -3029,7 +3117,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
   `, [
           p.id, cleanText(p.name, 300) || 'Unnamed product', cleanText(p.cebName, 300), cleanText(p.category, 100),
           cleanText(p.description, 5000), cleanText(p.unit, 50), cleanNumber(p.price),
-          cleanSizePrices ? JSON.stringify(cleanSizePrices) : null,
+          cleanSizePrices?.['Small'] ?? null,
+          cleanSizePrices?.['Medium'] ?? null,
+          cleanSizePrices?.['Large'] ?? null,
+          cleanSizePrices?.['Extra Large (XL)'] ?? null,
+          cleanSizePrices?.['Jumbo'] ?? null,
           cleanText(p.quantityAvailable, 100),
           cleanText(p.stockStatus, 50), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
           cleanText(p.contactPerson, 200), safeImageUrl(p.imageUrl), p.isPublished !== false,
@@ -3270,10 +3362,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         table: 'products', deletedIds: deletedProductIds, fields: [
           ['name', 'name', (r) => r.name], ['ceb_name', 'cebName', (r) => r.cebName || null], ['category', 'category', (r) => r.category],
           ['description', 'description', (r) => r.description], ['unit', 'unit', (r) => r.unit], ['price', 'price', (r) => r.price],
-          ['egg_size_prices', 'eggSizePrices', (r) => {
-            const clean = sanitizeEggSizePrices(r.eggSizePrices);
-            return clean ? JSON.stringify(clean) : null;
-          }],
+          ['small_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Small'] ?? null],
+          ['medium_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Medium'] ?? null],
+          ['large_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Large'] ?? null],
+          ['xl_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Extra Large (XL)'] ?? null],
+          ['jumbo_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Jumbo'] ?? null],
           ['quantity_available', 'quantityAvailable', (r) => r.quantityAvailable || null], ['stock_status', 'stockStatus', (r) => r.stockStatus],
           ['farmer_name', 'farmerName', (r) => r.farmerName || null], ['farmer_sitio', 'farmerSitio', (r) => r.farmerSitio || null],
           ['farmer_phone', 'farmerPhone', (r) => r.farmerPhone || null], ['contact_person', 'contactPerson', (r) => r.contactPerson || null],

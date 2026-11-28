@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { EggHarvestLog, IgpSale } from '../types';
 import {
+  extractEggSizeBreakdownFromRow,
+  extractEggSizePricesFromRow,
   formatEggPriceDisplay,
   formatEggSizeBreakdown,
   getAvailableEggCount,
@@ -112,5 +114,38 @@ describe('getAvailableEggCount', () => {
     expect(getEggSizePrice({ price: 200, eggSizePrices: prices }, 'Small')).toBe(170);
     expect(formatEggPriceDisplay({ price: 200, eggSizePrices: prices })).toBe('₱170–₱230');
     expect(formatEggPriceDisplay({ price: 200 })).toBe('₱200');
+  });
+
+  it('extracts egg size breakdown and prices from segmented database columns', () => {
+    expect(
+      extractEggSizeBreakdownFromRow({
+        small_count: 4,
+        medium_count: 8,
+        large_count: 0,
+        xl_count: 10,
+        jumbo_count: 10
+      })
+    ).toEqual({
+      Small: 4,
+      Medium: 8,
+      'Extra Large (XL)': 10,
+      Jumbo: 10
+    });
+
+    expect(
+      extractEggSizePricesFromRow({
+        small_price: 170,
+        medium_price: 185,
+        large_price: 200,
+        xl_price: 215,
+        jumbo_price: 230
+      })
+    ).toEqual({
+      Small: 170,
+      Medium: 185,
+      Large: 200,
+      'Extra Large (XL)': 215,
+      Jumbo: 230
+    });
   });
 });

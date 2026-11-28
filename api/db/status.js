@@ -603,7 +603,30 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE afa_igp DROP COLUMN IF EXISTS groups; `,
     `ALTER TABLE afa_igp_expenses DROP COLUMN IF EXISTS hog_stage; `,
     `ALTER TABLE afa_igp_sales DROP COLUMN IF EXISTS hog_stage, DROP COLUMN IF EXISTS hogs_count, DROP COLUMN IF EXISTS produce_count; `,
-    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS size_breakdown JSONB; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS small_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS medium_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS large_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS xl_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS jumbo_count INTEGER NOT NULL DEFAULT 0; `,
+    `DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'afa_igp_harvests' AND column_name = 'size_breakdown'
+        ) THEN
+          EXECUTE $migration$
+            UPDATE afa_igp_harvests
+            SET
+              small_count = CASE WHEN small_count = 0 AND COALESCE(size_breakdown->>'Small', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Small')::integer ELSE small_count END,
+              medium_count = CASE WHEN medium_count = 0 AND COALESCE(size_breakdown->>'Medium', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Medium')::integer ELSE medium_count END,
+              large_count = CASE WHEN large_count = 0 AND COALESCE(size_breakdown->>'Large', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Large')::integer ELSE large_count END,
+              xl_count = CASE WHEN xl_count = 0 AND COALESCE(size_breakdown->>'Extra Large (XL)', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Extra Large (XL)')::integer ELSE xl_count END,
+              jumbo_count = CASE WHEN jumbo_count = 0 AND COALESCE(size_breakdown->>'Jumbo', '') ~ '^[0-9]+$' THEN (size_breakdown->>'Jumbo')::integer ELSE jumbo_count END
+            WHERE size_breakdown IS NOT NULL;
+            ALTER TABLE afa_igp_harvests DROP COLUMN IF EXISTS size_breakdown;
+          $migration$;
+        END IF;
+      END $$; `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS egg_size VARCHAR(50); `,
     `DROP TABLE IF EXISTS hog_raising; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT; `,
@@ -732,7 +755,30 @@ async function runSchemaMigrations(client) {
     `CREATE INDEX IF NOT EXISTS inventory_purchase_transaction_id_idx ON inventory(purchase_transaction_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_activity_id_idx ON inventory(activity_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_meeting_id_idx ON inventory(meeting_id); `,
-    `ALTER TABLE products ADD COLUMN IF NOT EXISTS egg_size_prices JSONB; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS small_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS medium_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS large_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS xl_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS jumbo_price NUMERIC; `,
+    `DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'egg_size_prices'
+        ) THEN
+          EXECUTE $migration$
+            UPDATE products
+            SET
+              small_price = COALESCE(small_price, CASE WHEN COALESCE(egg_size_prices->>'Small', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Small')::numeric END),
+              medium_price = COALESCE(medium_price, CASE WHEN COALESCE(egg_size_prices->>'Medium', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Medium')::numeric END),
+              large_price = COALESCE(large_price, CASE WHEN COALESCE(egg_size_prices->>'Large', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Large')::numeric END),
+              xl_price = COALESCE(xl_price, CASE WHEN COALESCE(egg_size_prices->>'Extra Large (XL)', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Extra Large (XL)')::numeric END),
+              jumbo_price = COALESCE(jumbo_price, CASE WHEN COALESCE(egg_size_prices->>'Jumbo', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (egg_size_prices->>'Jumbo')::numeric END)
+            WHERE egg_size_prices IS NOT NULL;
+            ALTER TABLE products DROP COLUMN IF EXISTS egg_size_prices;
+          $migration$;
+        END IF;
+      END $$; `,
     `CREATE TABLE IF NOT EXISTS achievements(
     id VARCHAR(100) PRIMARY KEY,
     year VARCHAR(20) NOT NULL,
@@ -1071,7 +1117,11 @@ async function initDatabaseSchema(pool) {
     time VARCHAR(50),
     collected_by TEXT NOT NULL,
     egg_count INTEGER NOT NULL DEFAULT 0,
-    size_breakdown JSONB,
+    small_count INTEGER NOT NULL DEFAULT 0,
+    medium_count INTEGER NOT NULL DEFAULT 0,
+    large_count INTEGER NOT NULL DEFAULT 0,
+    xl_count INTEGER NOT NULL DEFAULT 0,
+    jumbo_count INTEGER NOT NULL DEFAULT 0,
     notes TEXT,
     status VARCHAR(50) NOT NULL DEFAULT 'Pending Audit',
     audited_by TEXT,
@@ -1105,7 +1155,11 @@ async function initDatabaseSchema(pool) {
     description TEXT,
     unit VARCHAR(50),
     price NUMERIC,
-    egg_size_prices JSONB,
+    small_price NUMERIC,
+    medium_price NUMERIC,
+    large_price NUMERIC,
+    xl_price NUMERIC,
+    jumbo_price NUMERIC,
     quantity_available VARCHAR(100),
     stock_status VARCHAR(50),
     farmer_name TEXT,
