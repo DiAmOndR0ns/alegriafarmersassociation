@@ -409,6 +409,14 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
       if (result.rowCount === 0) {
         return sendResponse(res, 409, { success: false, message: 'The account was not found or cannot be reassigned. Presidential changes require the turnover workflow.' });
       }
+      const roleLogList = Array.isArray(state.systemLogs)
+        ? state.systemLogs
+        : Array.isArray(state.logs)
+          ? state.logs
+          : null;
+      if (roleLogList && roleLogList.length > 0) {
+        await saveFullStateToPostgres(getPool(), { systemLogs: roleLogList });
+      }
       return sendResponse(res, 200, { success: true, offlineMode: false, message: 'Officer role designation saved.' });
     }
     if (state.deleteItem && ['officer', 'officers'].includes(String(state.deleteItem.entity).toLowerCase())) {

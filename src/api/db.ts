@@ -3426,6 +3426,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     if (logList && Array.isArray(logList)) {
       console.log('[DB DEBUG] Saving', logList.length, 'system logs...');
       for (const lg of logList) {
+        if (!lg || typeof lg.id !== 'string' || !lg.id) continue;
         await client.query(`
           INSERT INTO system_logs(id, timestamp, user_name, role, action, details, sync_status, hash, previous_hash)
   VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -3735,13 +3736,6 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['attendance_count', 'attendanceCount', (r) => r.attendanceCount || 0], ['agenda', 'agenda', (r) => r.agenda || ''],
           ['minutes', 'minutes', (r) => r.minutes || ''], ['officer_in_charge', 'officerInCharge', (r) => r.officerInCharge || ''],
           ['attendance_record', 'attendanceRecord', (r) => JSON.stringify(r.attendanceRecord || {})]
-        ]
-      },
-      {
-        table: 'system_logs', deletedIds: new Set(), fields: [
-          ['timestamp', 'timestamp', (r) => r.timestamp], ['user_name', 'user', (r) => r.user || r.userName || 'Officer'],
-          ['role', 'role', (r) => r.role], ['action', 'action', (r) => r.action], ['details', 'details', (r) => r.details],
-          ['sync_status', 'syncStatus', (r) => r.syncStatus || 'synced'], ['hash', 'hash', (r) => r.hash || null], ['previous_hash', 'previousHash', (r) => r.previousHash || null]
         ]
       },
       {

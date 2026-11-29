@@ -159,19 +159,33 @@ export function buildSyncPayload(params: {
   const scope = options?.scope;
 
   if (scope === 'eggHarvests') {
-    return { eggHarvests: overrides?.eggHarvests || snapshot.livestockIgp.eggHarvests || [] };
+    return {
+      eggHarvests: overrides?.eggHarvests || snapshot.livestockIgp.eggHarvests || [],
+      ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
+    };
   }
   if (scope === 'roleUpdate') {
-    return { roleUpdate: overrides?.roleUpdate };
+    return {
+      roleUpdate: overrides?.roleUpdate,
+      ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
+    };
   }
   if (scope === 'presidentApproval') {
     // Send ONLY the sign-off. A full snapshot here would carry `funds` and the
     // server would strip them, wiping the ledger on every approval.
-    return { financialTransactions: overrides?.financialTransactions || [], presidentApprovalOnly: true };
+    return {
+      financialTransactions: overrides?.financialTransactions || [],
+      presidentApprovalOnly: true,
+      ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
+    };
   }
   if (scope === 'auditorReview') {
     // Same reasoning for the Auditor step: send only the reviewed record.
-    return { financialTransactions: overrides?.financialTransactions || [], auditorReviewOnly: true };
+    return {
+      financialTransactions: overrides?.financialTransactions || [],
+      auditorReviewOnly: true,
+      ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
+    };
   }
 
   const normalizedRole = role ? role.trim().toLowerCase().replace(/\s+/g, '_') : undefined;
@@ -627,6 +641,7 @@ export default function App() {
         if (needsChaining) {
           updateStorage('bafa_logs', activeLogs);
         }
+        appDataRef.current.logs = activeLogs;
         setLogs(activeLogs);
 
         // Unblock initial UI rendering immediately once local state is hydrated,
@@ -829,6 +844,19 @@ export default function App() {
                 checking: false,
               }));
 
+              const remoteLogs = Array.isArray(res.data.logs)
+                ? res.data.logs
+                : Array.isArray(res.data.systemLogs)
+                  ? res.data.systemLogs
+                  : [];
+              const mergedBootLogs = remoteLogs.length > 0
+                ? buildAuditChain(mergeSyncRecordsById(remoteLogs, activeLogs))
+                : activeLogs;
+              if (remoteLogs.length > 0 || hasPendingLocalChanges) {
+                setLogs(mergedBootLogs);
+                updateStorage('bafa_logs', mergedBootLogs);
+              }
+
               // Keep appDataRef synchronized immediately so any subsequent sync has the merged state
               appDataRef.current = {
                 users: syncedUsers,
@@ -846,7 +874,7 @@ export default function App() {
                 inventory: syncedInventory,
                 membershipPayments: syncedMembershipPayments,
                 membershipYearSnapshots: syncedMembershipYearSnapshots,
-                logs: activeLogs
+                logs: mergedBootLogs
               };
 
               if (hasPendingLocalChanges && storedCurr) {
@@ -1128,7 +1156,7 @@ export default function App() {
 
   const logAction = (action: string, details: string, syncStatus: 'synced' | 'pending' = 'synced', overrideLogs?: SystemLog[]) => {
     const rawNewLog: SystemLog = {
-      id: `log-${Date.now()}`,
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
       user: getOfficerName(currentRole),
       role: currentRole,
@@ -1138,8 +1166,9 @@ export default function App() {
       hash: '',
       previousHash: ''
     };
-    const currentLogs = overrideLogs || logs;
-    const updatedLogs = buildAuditChain([rawNewLog, ...currentLogs]);
+    const baseLogs = overrideLogs || (appDataRef.current.logs.length > 0 ? appDataRef.current.logs : logs);
+    const updatedLogs = buildAuditChain([rawNewLog, ...baseLogs]);
+    appDataRef.current.logs = updatedLogs;
     setLogs(updatedLogs);
     updateStorage('bafa_logs', updatedLogs);
     return updatedLogs[0];
@@ -1254,7 +1283,8 @@ export default function App() {
     isSyncingRef.current = true;
     setIsSyncing(true);
     const queuedIdsAtStart = new Set(syncQueueRef.current.map(item => item.id));
-    const pendingLogIdsAtStart = new Set(logs.filter(log => log.syncStatus === 'pending').map(log => log.id));
+    const currentLogsSnapshot = appDataRef.current.logs.length > 0 ? appDataRef.current.logs : logs;
+    const pendingLogIdsAtStart = new Set(currentLogsSnapshot.filter(log => log.syncStatus === 'pending').map(log => log.id));
 
     try {
       await markFullSyncPending();
@@ -1273,29 +1303,33 @@ export default function App() {
       // THOSE - they are the live values - and use the ref only as a fallback.
       const overrideHasEntries = overrides !== undefined
         && Object.keys(overrides).some(key => (overrides as Record<string, unknown>)[key] !== undefined);
+      const canWriteSystemLogs = senderRole !== '' && senderRole !== 'member';
+      const effectiveOverrides = overrideHasEntries && canWriteSystemLogs && overrides?.systemLogs === undefined
+        ? { ...overrides, systemLogs: appDataRef.current.logs }
+        : overrides;
       const snap = overrideHasEntries
         ? {
           ...appDataRef.current,
-          users: overrides?.users ?? appDataRef.current.users,
-          members: overrides?.members ?? appDataRef.current.members,
-          pendingMembers: overrides?.pendingMembers ?? appDataRef.current.pendingMembers,
-          meetings: overrides?.meetings ?? appDataRef.current.meetings,
-          resolutions: overrides?.resolutions ?? appDataRef.current.resolutions,
-          transactions: overrides?.financialTransactions ?? appDataRef.current.transactions,
-          announcements: overrides?.announcements ?? appDataRef.current.announcements,
-          products: overrides?.products ?? appDataRef.current.products,
-          activities: overrides?.activities ?? appDataRef.current.activities,
-          achievements: overrides?.achievements ?? appDataRef.current.achievements,
-          livestockIgp: overrides?.livestockIgp ?? appDataRef.current.livestockIgp,
-          funds: overrides?.funds ?? appDataRef.current.funds,
-          inventory: overrides?.inventory ?? appDataRef.current.inventory,
-          membershipPayments: overrides?.membershipPayments ?? appDataRef.current.membershipPayments,
-          membershipYearSnapshots: overrides?.membershipYearSnapshots ?? appDataRef.current.membershipYearSnapshots,
-          logs: overrides?.systemLogs ?? appDataRef.current.logs
+          users: effectiveOverrides?.users ?? appDataRef.current.users,
+          members: effectiveOverrides?.members ?? appDataRef.current.members,
+          pendingMembers: effectiveOverrides?.pendingMembers ?? appDataRef.current.pendingMembers,
+          meetings: effectiveOverrides?.meetings ?? appDataRef.current.meetings,
+          resolutions: effectiveOverrides?.resolutions ?? appDataRef.current.resolutions,
+          transactions: effectiveOverrides?.financialTransactions ?? appDataRef.current.transactions,
+          announcements: effectiveOverrides?.announcements ?? appDataRef.current.announcements,
+          products: effectiveOverrides?.products ?? appDataRef.current.products,
+          activities: effectiveOverrides?.activities ?? appDataRef.current.activities,
+          achievements: effectiveOverrides?.achievements ?? appDataRef.current.achievements,
+          livestockIgp: effectiveOverrides?.livestockIgp ?? appDataRef.current.livestockIgp,
+          funds: effectiveOverrides?.funds ?? appDataRef.current.funds,
+          inventory: effectiveOverrides?.inventory ?? appDataRef.current.inventory,
+          membershipPayments: effectiveOverrides?.membershipPayments ?? appDataRef.current.membershipPayments,
+          membershipYearSnapshots: effectiveOverrides?.membershipYearSnapshots ?? appDataRef.current.membershipYearSnapshots,
+          logs: effectiveOverrides?.systemLogs ?? appDataRef.current.logs
         }
         : appDataRef.current;
       const payload = buildSyncPayload({
-        overrides,
+        overrides: effectiveOverrides,
         options,
         snapshot: snap,
         deletedIds: currentDeletedIds,
@@ -1336,6 +1370,7 @@ export default function App() {
                 ? { ...log, syncStatus: 'synced' as const }
                 : log
             );
+            appDataRef.current.logs = updated;
             updateStorage('bafa_logs', updated);
             return updated;
           });
@@ -1355,6 +1390,7 @@ export default function App() {
                 ? { ...log, syncStatus: 'synced' as const }
                 : log
             );
+            appDataRef.current.logs = updated;
             updateStorage('bafa_logs', updated);
             return updated;
           });
@@ -3912,11 +3948,11 @@ export default function App() {
     if (currentRole !== 'Vice_President') return false;
     const saved = await submitDelegationAction({ action: 'request', ...request });
     if (!saved) return false;
-    const updatedLogs = logAction(
+    logAction(
       'Requested Delegated Access',
       `Requested ${saved.scopes.join(', ')} from ${saved.effectiveStart} through ${saved.effectiveEnd}.`
     );
-    await pushAllDataToCloud({ systemLogs: [updatedLogs, ...logs] }, { silent: true, source: 'Delegation Request' });
+    await pushAllDataToCloud({ systemLogs: appDataRef.current.logs }, { silent: true, source: 'Delegation Request' });
     showToastMessage('Delegated access request sent to the President.', 'success');
     return true;
   };
@@ -3929,11 +3965,11 @@ export default function App() {
     if (currentRole !== 'President') return false;
     const saved = await submitDelegationAction({ action: decision, requestId, remarks });
     if (!saved) return false;
-    const updatedLogs = logAction(
+    logAction(
       decision === 'approve' ? 'Approved Delegated Access' : 'Declined Delegated Access',
       `${decision === 'approve' ? 'Approved' : 'Declined'} delegated access for ${saved.requestedBy}${remarks ? `: ${remarks}` : ''}.`
     );
-    await pushAllDataToCloud({ systemLogs: [updatedLogs, ...logs] }, { silent: true, source: 'Delegation Review' });
+    await pushAllDataToCloud({ systemLogs: appDataRef.current.logs }, { silent: true, source: 'Delegation Review' });
     showToastMessage(`Delegation request ${decision === 'approve' ? 'approved' : 'declined'}.`, 'success');
     return true;
   };
@@ -3942,11 +3978,11 @@ export default function App() {
     if (currentRole !== 'President') return false;
     const saved = await submitDelegationAction({ action: 'revoke', requestId, remarks });
     if (!saved) return false;
-    const updatedLogs = logAction(
+    logAction(
       'Revoked Delegated Access',
       `Revoked delegated access for ${saved.requestedBy}${remarks ? `: ${remarks}` : ''}.`
     );
-    await pushAllDataToCloud({ systemLogs: [updatedLogs, ...logs] }, { silent: true, source: 'Delegation Revocation' });
+    await pushAllDataToCloud({ systemLogs: appDataRef.current.logs }, { silent: true, source: 'Delegation Revocation' });
     showToastMessage('Delegated access revoked.', 'success');
     return true;
   };
@@ -4024,7 +4060,14 @@ export default function App() {
       const nextMembershipYearSnapshots = Array.isArray(data.membershipYearSnapshots)
         ? data.membershipYearSnapshots as MembershipYearSnapshot[]
         : local.membershipYearSnapshots;
-      const nextLogs = reconcile(data.logs ?? data.systemLogs, local.logs);
+      const remotePullLogs = Array.isArray(data.logs)
+        ? (data.logs as SystemLog[])
+        : Array.isArray(data.systemLogs)
+          ? (data.systemLogs as SystemLog[])
+          : [];
+      const nextLogs = remotePullLogs.length > 0
+        ? buildAuditChain(mergeSyncRecordsById(remotePullLogs, local.logs))
+        : local.logs;
       const nextLivestockIgp = hasPendingLocalChanges || !data.livestockIgp
         ? local.livestockIgp
         : data.livestockIgp as LivestockIgpState;
@@ -4061,6 +4104,7 @@ export default function App() {
       updateStorage('bafa_membership_payments', nextMembershipPayments);
       setMembershipYearSnapshots(nextMembershipYearSnapshots);
       updateStorage('bafa_membership_year_snapshots', nextMembershipYearSnapshots);
+      appDataRef.current.logs = nextLogs;
       setLogs(nextLogs);
       updateStorage('bafa_logs', nextLogs);
       if (data.livestockIgp) {
@@ -4628,17 +4672,21 @@ export default function App() {
     }
 
     if (databaseConfigured && isOnline && navigator.onLine) {
+      const preRoleLogs = appDataRef.current.logs;
+      logAction(
+        'Updated Officer Role',
+        `Modified governance role for ${targetUser.name} from "${oldRoleName}" to "${newRoleName}".`
+      );
       const saved = await pushAllDataToCloud(
         { roleUpdate: { userId: id, role: newRole } },
         { silent: true, source: 'Role Updated', scope: 'roleUpdate' }
       );
       if (saved) {
-        logAction(
-          'Updated Officer Role',
-          `Modified governance role for ${targetUser.name} from "${oldRoleName}" to "${newRoleName}".`
-        );
         showToastMessage(`${targetUser.name}'s role was saved to the database as ${newRoleName}.`, 'success');
       } else {
+        appDataRef.current.logs = preRoleLogs;
+        setLogs(preRoleLogs);
+        updateStorage('bafa_logs', preRoleLogs);
         const revertedUsers = updatedUsers.map(user => user.id === id ? targetUser : user);
         setUsers(revertedUsers);
         updateStorage('bafa_users', revertedUsers);

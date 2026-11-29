@@ -256,4 +256,37 @@ describe('scoped writes stay minimal', () => {
     });
     expect(payload).toEqual({ eggHarvests: [{ id: 'e1' }] });
   });
+
+  it('includes systemLogs in scoped and partial writes when provided', () => {
+    const logRow = [{ id: 'log-1', action: 'Audited & Verified', role: 'Auditor' }];
+
+    const auditorPayload = buildSyncPayload({
+      ...base,
+      options: { scope: 'auditorReview' },
+      overrides: {
+        financialTransactions: [{ id: 't1', auditedStatus: 'Audited' }],
+        systemLogs: logRow,
+      },
+      snapshot: snapshot(),
+    });
+    expect(auditorPayload).toEqual({
+      financialTransactions: [{ id: 't1', auditedStatus: 'Audited' }],
+      auditorReviewOnly: true,
+      systemLogs: logRow,
+    });
+
+    const rolePayload = buildSyncPayload({
+      ...base,
+      options: { scope: 'roleUpdate' },
+      overrides: {
+        roleUpdate: { userId: 'u2', role: 'Secretary' },
+        systemLogs: logRow,
+      },
+      snapshot: snapshot(),
+    });
+    expect(rolePayload).toEqual({
+      roleUpdate: { userId: 'u2', role: 'Secretary' },
+      systemLogs: logRow,
+    });
+  });
 });

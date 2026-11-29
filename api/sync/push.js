@@ -2769,6 +2769,7 @@ async function saveFullStateToPostgres(pool, state) {
     if (logList && Array.isArray(logList)) {
       console.log("[DB DEBUG] Saving", logList.length, "system logs...");
       for (const lg of logList) {
+        if (!lg || typeof lg.id !== "string" || !lg.id) continue;
         await client.query(`
           INSERT INTO system_logs(id, timestamp, user_name, role, action, details, sync_status, hash, previous_hash)
   VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -3133,20 +3134,6 @@ async function saveFullStateToPostgres(pool, state) {
           ["minutes", "minutes", (r) => r.minutes || ""],
           ["officer_in_charge", "officerInCharge", (r) => r.officerInCharge || ""],
           ["attendance_record", "attendanceRecord", (r) => JSON.stringify(r.attendanceRecord || {})]
-        ]
-      },
-      {
-        table: "system_logs",
-        deletedIds: /* @__PURE__ */ new Set(),
-        fields: [
-          ["timestamp", "timestamp", (r) => r.timestamp],
-          ["user_name", "user", (r) => r.user || r.userName || "Officer"],
-          ["role", "role", (r) => r.role],
-          ["action", "action", (r) => r.action],
-          ["details", "details", (r) => r.details],
-          ["sync_status", "syncStatus", (r) => r.syncStatus || "synced"],
-          ["hash", "hash", (r) => r.hash || null],
-          ["previous_hash", "previousHash", (r) => r.previousHash || null]
         ]
       },
       {
@@ -3881,6 +3868,10 @@ async function handler(req, res) {
       );
       if (result.rowCount === 0) {
         return sendResponse(res, 409, { success: false, message: "The account was not found or cannot be reassigned. Presidential changes require the turnover workflow." });
+      }
+      const roleLogList = Array.isArray(state.systemLogs) ? state.systemLogs : Array.isArray(state.logs) ? state.logs : null;
+      if (roleLogList && roleLogList.length > 0) {
+        await saveFullStateToPostgres(getPool(), { systemLogs: roleLogList });
       }
       return sendResponse(res, 200, { success: true, offlineMode: false, message: "Officer role designation saved." });
     }
