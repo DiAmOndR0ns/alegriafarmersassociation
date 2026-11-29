@@ -116,10 +116,10 @@ export default function AuditorView({
     transaction => transaction.type === 'expense' && transaction.auditedStatus !== 'Audited' && !hasAttachedReceipts(transaction)
   ).length;
   const receiptsSubmittedCount = transactions.filter(
-    transaction => transaction.auditedStatus !== 'Audited' && hasAttachedReceipts(transaction)
+    transaction => transaction.type === 'expense' && transaction.auditedStatus !== 'Audited' && hasAttachedReceipts(transaction)
   ).length;
   const overdueCount = transactions.filter(
-    transaction => transaction.auditedStatus !== 'Audited' && getLiquidationCountdown(transaction).isOverdue
+    transaction => transaction.type === 'expense' && transaction.auditedStatus !== 'Audited' && getLiquidationCountdown(transaction).isOverdue
   ).length;
 
   const filteredTransactions = transactions.filter(transaction => {
@@ -130,10 +130,10 @@ export default function AuditorView({
       return transaction.type === 'expense' && transaction.auditedStatus !== 'Audited' && !hasAttachedReceipts(transaction);
     }
     if (filterAudit === 'Receipts Submitted') {
-      return transaction.auditedStatus !== 'Audited' && hasAttachedReceipts(transaction);
+      return transaction.type === 'expense' && transaction.auditedStatus !== 'Audited' && hasAttachedReceipts(transaction);
     }
     if (filterAudit === 'Overdue') {
-      return transaction.auditedStatus !== 'Audited' && getLiquidationCountdown(transaction).isOverdue;
+      return transaction.type === 'expense' && transaction.auditedStatus !== 'Audited' && getLiquidationCountdown(transaction).isOverdue;
     }
     return transaction.auditedStatus === filterAudit;
   });
@@ -387,14 +387,15 @@ export default function AuditorView({
     event.preventDefault();
     if (!selectedTransaction) return;
 
-    const parsedLiquidated = Number(auditLiquidatedAmount);
-    if (!Number.isFinite(parsedLiquidated) || parsedLiquidated <= 0) {
+    const isExpense = selectedTransaction.type === 'expense';
+    const parsedLiquidated = isExpense ? Number(auditLiquidatedAmount) : selectedTransaction.amount;
+    if (isExpense && (!Number.isFinite(parsedLiquidated) || parsedLiquidated <= 0)) {
       setAuditError('Enter a valid actual receipt / liquidated amount greater than 0.');
       return;
     }
 
-    if (auditStatus === 'Audited') {
-      if (selectedTransaction.type === 'expense' && auditReceiptUrls.length === 0) {
+    if (auditStatus === 'Audited' && isExpense) {
+      if (auditReceiptUrls.length === 0) {
         setAuditError(
           'An official receipt photo must be attached before marking an expense as Audited. Use the Phone Camera / Upload button below, or Flag this transaction if the receipt is missing.'
         );
@@ -402,7 +403,7 @@ export default function AuditorView({
       }
       if (!isAuditChecklistComplete(auditChecklist)) {
         setAuditError(
-          'Complete all 3 verification checklist items before approving and marking this transaction as Audited.'
+          'Complete all 3 verification checklist items before approving and marking this expense as Audited.'
         );
         return;
       }
@@ -411,14 +412,16 @@ export default function AuditorView({
     onAuditTransaction(
       selectedTransaction.id,
       auditStatus,
-      auditNotes.trim() || (auditStatus === 'Audited' ? 'Verified against official receipt and 3-point audit checklist.' : 'Flagged for receipt follow-up.'),
-      {
-        receiptNumber: auditReceiptNumber.trim() || undefined,
-        receiptImageUrl: auditReceiptUrls[0] || undefined,
-        additionalReceiptUrls: auditReceiptUrls.length > 1 ? auditReceiptUrls.slice(1) : undefined,
-        liquidatedAmount: parsedLiquidated,
-        checklist: auditChecklist,
-      }
+      auditNotes.trim() || (auditStatus === 'Audited' ? (isExpense ? 'Verified against official receipt and 3-point audit checklist.' : 'Verified and approved income record.') : 'Flagged for follow-up.'),
+      isExpense
+        ? {
+            receiptNumber: auditReceiptNumber.trim() || undefined,
+            receiptImageUrl: auditReceiptUrls[0] || undefined,
+            additionalReceiptUrls: auditReceiptUrls.length > 1 ? auditReceiptUrls.slice(1) : undefined,
+            liquidatedAmount: parsedLiquidated,
+            checklist: auditChecklist,
+          }
+        : undefined
     );
     setSelectedTransaction(null);
   };
@@ -911,6 +914,7 @@ export default function AuditorView({
                               {resolveAcquisitionLink(transaction.activityId, transaction.meetingId)}
                             </span>
                           )}
+                          {transaction.type === 'expense' && (
                           <span
                             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-black ${transaction.auditedStatus === 'Audited'
                               ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
@@ -931,6 +935,7 @@ export default function AuditorView({
                                   : `${countdown.label} (Due ${countdown.deadline})`}
                             </span>
                           </span>
+                          )}
                           {transaction.presidentApprovalStatus === 'Approved' ? (
                             <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
                               <CheckCircle className="h-3 w-3" />
@@ -945,7 +950,9 @@ export default function AuditorView({
                         <p className="mt-1.5 break-words text-sm font-semibold text-[#1B4332]">{transaction.description}</p>
                         <p className="mt-1 text-[10px] text-[#4A5F57]">Logged by: {transaction.recordedBy}</p>
 
-                        {/* Receipt Metadata, Variance & Photo Thumbnails */}
+                        {/* Receipt Metadata, Variance & Photo Thumbnails (Expenses only) */}
+                        {transaction.type === 'expense' && (
+                        <>
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           {transaction.receiptNumber && (
                             <span className="inline-flex items-center gap-1 rounded-md border border-[#D5CFC1] bg-[#FAF8F5] px-2 py-0.5 text-[10px] font-mono font-bold text-[#1B4332]">
@@ -989,6 +996,8 @@ export default function AuditorView({
                             ))}
                           </div>
                         )}
+                        </>
+                        )}
 
                         {transaction.auditedStatus !== 'Unaudited' && (
                           <div className={`mt-3 rounded-xl border p-2.5 text-xs ${transaction.auditedStatus === 'Flagged'
@@ -1013,6 +1022,7 @@ export default function AuditorView({
                         {transaction.type === 'income' ? '+' : '-'} PHP {transaction.amount.toLocaleString()}
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {transaction.type === 'expense' && (
                         <button
                           type="button"
                           onClick={() => printAuditVoucher(transaction)}
@@ -1022,6 +1032,7 @@ export default function AuditorView({
                           <Printer className="h-3 w-3" />
                           <span>Voucher</span>
                         </button>
+                        )}
                         {transaction.auditedStatus === 'Unaudited' ? (
                           <>
                             <button type="button" onClick={() => openAudit(transaction, 'Flagged')} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer">
@@ -1223,6 +1234,8 @@ export default function AuditorView({
               <button type="button" onClick={() => setSelectedTransaction(null)} className="p-1 text-xl font-bold text-[#4A5F57] hover:text-[#1B4332]" aria-label="Close audit dialog">&times;</button>
             </div>
             <form onSubmit={submitAudit} className="space-y-4 p-5">
+              {selectedTransaction.type === 'expense' ? (
+              <>
               {(() => {
                 const cd = getLiquidationCountdown(selectedTransaction);
                 const approvedAmt = Number(selectedTransaction.approvedAmount ?? selectedTransaction.amount) || 0;
@@ -1369,6 +1382,17 @@ export default function AuditorView({
                   </p>
                 )}
               </div>
+              </>
+              ) : (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-[#163327]">
+                  <p className="font-bold text-[#1B4332]">
+                    Income Record: +PHP {selectedTransaction.amount.toLocaleString()} ({selectedTransaction.fundSource})
+                  </p>
+                  <p className="mt-0.5 text-[#4A5F57]">
+                    Official Receipt attachment and the 20-day liquidation countdown apply only to expenses. Verify the deposited income amount and remarks below.
+                  </p>
+                </div>
+              )}
 
               <div>
                 <span className="mb-2 block text-xs font-bold uppercase text-[#4A5F57]">Audit Verdict</span>
@@ -1382,8 +1406,8 @@ export default function AuditorView({
                 </div>
               </div>
 
-              {/* 3-POINT MANDATORY AUDITOR VERIFICATION CHECKLIST GATE */}
-              {auditStatus === 'Audited' && (
+              {/* 3-POINT MANDATORY AUDITOR VERIFICATION CHECKLIST GATE (Expenses Only) */}
+              {auditStatus === 'Audited' && selectedTransaction.type === 'expense' && (
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-black uppercase text-emerald-950">

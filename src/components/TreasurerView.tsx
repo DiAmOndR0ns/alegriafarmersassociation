@@ -374,6 +374,12 @@ export default function TreasurerView({
     setTxCategory(CATEGORIES[type][0]);
     setTxCustomCategory('');
     setTxPurpose('');
+    if (type === 'income') {
+      setTxReceiptNumber('');
+      setTxReceiptUrls([]);
+      setTxReceiptError('');
+      setIsAssetPurchase(false);
+    }
   };
 
   const handleAddFundSubmit = (e: React.FormEvent) => {
@@ -481,23 +487,28 @@ export default function TreasurerView({
 
     const effectivePurpose = txPurpose.trim() || txDesc.trim();
     const parsedAmount = parseFloat(txAmount);
-    const liquidationDeadline = computeLiquidationDeadline(txDate);
+    const isExpense = txType === 'expense';
+    const liquidationDeadline = isExpense ? computeLiquidationDeadline(txDate) : undefined;
 
     onAddTransaction({
       type: txType,
       category: resolvedCategory,
       amount: parsedAmount,
-      approvedAmount: parsedAmount,
+      ...(isExpense ? { approvedAmount: parsedAmount } : {}),
       date: txDate,
       description: txDesc,
       activityId: txActivityId || undefined,
       meetingId: txMeetingId || undefined,
       purpose: effectivePurpose,
-      liquidationOpenedDate: txDate,
-      liquidationDeadline,
-      receiptNumber: txReceiptNumber.trim() || undefined,
-      receiptImageUrl: txReceiptUrls[0] || undefined,
-      additionalReceiptUrls: txReceiptUrls.length > 1 ? txReceiptUrls.slice(1) : undefined,
+      ...(isExpense
+        ? {
+            liquidationOpenedDate: txDate,
+            liquidationDeadline,
+            receiptNumber: txReceiptNumber.trim() || undefined,
+            receiptImageUrl: txReceiptUrls[0] || undefined,
+            additionalReceiptUrls: txReceiptUrls.length > 1 ? txReceiptUrls.slice(1) : undefined,
+          }
+        : {}),
       fundSource: getFundSourceValue(selectedFund),
       recordedBy: defaultCustodian,
       assetPurchase: assetPurchasePayload
@@ -1676,6 +1687,15 @@ export default function TreasurerView({
                       </p>
                     )}
                     {(() => {
+                      if (tx.type !== 'expense') {
+                        return tx.presidentApprovalStatus === 'Approved' ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-emerald-100 text-emerald-950 border border-emerald-300">
+                              <ShieldCheck className="w-3 h-3" /> President Approved (Visible to Members)
+                            </span>
+                          </div>
+                        ) : null;
+                      }
                       const countdown = getLiquidationCountdown(tx);
                       const receiptUrls = getTransactionReceiptUrls(tx);
                       const variance =
@@ -1786,7 +1806,7 @@ export default function TreasurerView({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-2">
-                    {onSubmitReceipt && tx.auditedStatus !== 'Audited' && (
+                    {onSubmitReceipt && tx.type === 'expense' && tx.auditedStatus !== 'Audited' && (
                       <button
                         type="button"
                         onClick={() => openLiquidateModal(tx)}
@@ -2371,7 +2391,8 @@ export default function TreasurerView({
                 />
               </div>
 
-              {/* DIGITAL RECEIPT PHOTO CAPTURE (PHONE CAMERA / UPLOAD) & OR NUMBER */}
+              {/* DIGITAL RECEIPT PHOTO CAPTURE (PHONE CAMERA / UPLOAD) & OR NUMBER — EXPENSES ONLY */}
+              {txType === 'expense' && (
               <div className="rounded-xl border border-[#8FA99A] bg-white p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -2452,6 +2473,7 @@ export default function TreasurerView({
                   </div>
                 )}
               </div>
+              )}
 
               <div className="pt-0.5 flex gap-3">
                 <button

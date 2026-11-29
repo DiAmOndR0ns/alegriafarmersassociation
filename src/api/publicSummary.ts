@@ -48,7 +48,9 @@ export default async function handler(req: any, res: any) {
 
   try {
     const pool = getPool();
-    await ensureDatabaseSchema(pool);
+    await ensureDatabaseSchema(pool).catch((err: any) => {
+      console.warn('[Public summary] Non-fatal schema check warning:', err?.message || err);
+    });
 
     const [countsRes, officersRes, announcementsRes, activitiesRes] = await Promise.all([
       pool.query(`

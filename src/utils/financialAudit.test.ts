@@ -52,6 +52,22 @@ describe('financialAudit utilities', () => {
     expect(onDay25.label).toContain('OVERDUE by 5 days');
   });
 
+  it('never requires receipt attachment or triggers 20-day overdue countdown for income transactions', () => {
+    const incomeTx = makeTx({
+      type: 'income',
+      date: '2026-01-01',
+      category: 'Membership Dues',
+      description: 'Annual dues collection',
+      amount: 145,
+    });
+    expect(deriveAuditStage(incomeTx)).toBe('Receipts Submitted');
+    const countdown = getLiquidationCountdown(incomeTx, '2026-12-31');
+    expect(countdown.isOverdue).toBe(false);
+    expect(countdown.isDueSoon).toBe(false);
+    expect(countdown.isWarning).toBe(false);
+    expect(countdown.label).toContain('No Receipt Required');
+  });
+
   it('stops overdue flag once the transaction is marked Audited', () => {
     const auditedTx = makeTx({
       date: '2026-11-01',

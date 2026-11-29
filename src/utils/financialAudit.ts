@@ -59,10 +59,14 @@ export function hasAttachedReceipts(
 }
 
 export function deriveAuditStage(
-  tx: Pick<FinancialTransaction, 'auditedStatus' | 'receiptImageUrl' | 'additionalReceiptUrls' | 'auditStage'>
+  tx: Pick<FinancialTransaction, 'auditedStatus' | 'receiptImageUrl' | 'additionalReceiptUrls' | 'auditStage'> & {
+    type?: FinancialTransaction['type'];
+  }
 ): FinancialAuditStage {
   if (tx.auditedStatus === 'Audited') return 'Audited';
   if (tx.auditedStatus === 'Flagged') return 'Flagged';
+  // Only expenses require a receipt attachment; income entries are immediately ready for audit.
+  if (tx.type === 'income') return 'Receipts Submitted';
   if (hasAttachedReceipts(tx)) return 'Receipts Submitted';
   return 'Pending Receipts';
 }
@@ -137,8 +141,29 @@ export function getLiquidationCountdown(
 
   const hasReceipts = hasAttachedReceipts(tx);
   const stage = deriveAuditStage(tx);
-  const isOverdue = tx.auditedStatus !== 'Audited' && !hasReceipts && daysRemaining < 0;
-  const isDueSoon = tx.auditedStatus !== 'Audited' && !hasReceipts && daysRemaining >= 0 && daysRemaining <= 5;
+  const isExpense = tx.type !== 'income';
+  const isOverdue = isExpense && tx.auditedStatus !== 'Audited' && !hasReceipts && daysRemaining < 0;
+  const isDueSoon = isExpense && tx.auditedStatus !== 'Audited' && !hasReceipts && daysRemaining >= 0 && daysRemaining <= 5;
+
+  if (!isExpense) {
+    return {
+      openedDate,
+      deadline,
+      daysRemaining: LIQUIDATION_WINDOW_DAYS,
+      hasReceipts,
+      stage,
+      isOverdue: false,
+      isDueSoon: false,
+      isWarning: false,
+      badgeTone: tx.auditedStatus === 'Audited' ? 'emerald' : tx.auditedStatus === 'Flagged' ? 'rose' : 'slate',
+      label:
+        tx.auditedStatus === 'Audited'
+          ? 'Audited & Verified'
+          : tx.auditedStatus === 'Flagged'
+            ? 'Flagged • Action Required'
+            : 'Income Entry • No Receipt Required'
+    };
+  }
 
   if (tx.auditedStatus === 'Audited') {
     return {

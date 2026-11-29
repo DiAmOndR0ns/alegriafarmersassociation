@@ -2555,56 +2555,64 @@ export default function App() {
       }
     }
     const { assetPurchase, ...cleanTxData } = txData;
+    const isExpense = cleanTxData.type === 'expense';
     const loggedDate = cleanTxData.date || getLocalIsoDate();
-    const liquidationDeadline =
-      cleanTxData.liquidationDeadline || computeLiquidationDeadline(loggedDate);
-    const receiptUrls = [
-      cleanTxData.receiptImageUrl,
-      ...(Array.isArray(cleanTxData.additionalReceiptUrls) ? cleanTxData.additionalReceiptUrls : [])
-    ].filter((u): u is string => typeof u === 'string' && Boolean(u.trim()));
+    const liquidationDeadline = isExpense
+      ? cleanTxData.liquidationDeadline || computeLiquidationDeadline(loggedDate)
+      : undefined;
+    const receiptUrls = isExpense
+      ? [
+        cleanTxData.receiptImageUrl,
+        ...(Array.isArray(cleanTxData.additionalReceiptUrls) ? cleanTxData.additionalReceiptUrls : [])
+      ].filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
+      : [];
     const approvedAmount = Number(cleanTxData.approvedAmount ?? cleanTxData.amount ?? 0);
     const variance =
-      cleanTxData.liquidatedAmount !== undefined
+      isExpense && cleanTxData.liquidatedAmount !== undefined
         ? computeBudgetVariance(approvedAmount, cleanTxData.liquidatedAmount)
         : null;
     const txId = `tx-${Date.now()}`;
     const receiptHash =
-      receiptUrls.length > 0
+      isExpense && receiptUrls.length > 0
         ? computeReceiptFingerprint({
-            receiptUrls,
-            receiptNumber: cleanTxData.receiptNumber,
-            liquidatedAmount: variance ? variance.liquidatedAmount : approvedAmount,
-            transactionId: txId
-          })
+          receiptUrls,
+          receiptNumber: cleanTxData.receiptNumber,
+          liquidatedAmount: variance ? variance.liquidatedAmount : approvedAmount,
+          transactionId: txId
+        })
         : undefined;
     const newTx: FinancialTransaction = {
       ...cleanTxData,
       id: txId,
-      auditId: `audit-${txId}`,
-      approvedAmount,
-      ...(variance
+      ...(isExpense
         ? {
-            liquidatedAmount: variance.liquidatedAmount,
-            varianceAmount: variance.varianceAmount,
-            amount: variance.liquidatedAmount
-          }
+          auditId: `audit-${txId}`,
+          approvedAmount,
+          ...(variance
+            ? {
+              liquidatedAmount: variance.liquidatedAmount,
+              varianceAmount: variance.varianceAmount,
+              amount: variance.liquidatedAmount
+            }
+            : {}),
+          liquidationOpenedDate: loggedDate,
+          liquidationDeadline,
+          ...(receiptUrls.length > 0
+            ? {
+              receiptImageUrl: receiptUrls[0],
+              additionalReceiptUrls: receiptUrls.slice(1),
+              receiptHash,
+              receiptSubmittedBy:
+                cleanTxData.receiptSubmittedBy ||
+                (currentUser ? `${currentUser.role.replace('_', ' ')} (${currentUser.name})` : 'Treasurer'),
+              receiptSubmittedDate: getLocalIsoDate(),
+              auditStage: 'Receipts Submitted' as const
+            }
+            : {
+              auditStage: 'Pending Receipts' as const
+            })
+        }
         : {}),
-      liquidationOpenedDate: loggedDate,
-      liquidationDeadline,
-      ...(receiptUrls.length > 0
-        ? {
-            receiptImageUrl: receiptUrls[0],
-            additionalReceiptUrls: receiptUrls.slice(1),
-            receiptHash,
-            receiptSubmittedBy:
-              cleanTxData.receiptSubmittedBy ||
-              (currentUser ? `${currentUser.role.replace('_', ' ')} (${currentUser.name})` : 'Treasurer'),
-            receiptSubmittedDate: getLocalIsoDate(),
-            auditStage: 'Receipts Submitted' as const
-          }
-        : {
-            auditStage: 'Pending Receipts' as const
-          }),
       auditedStatus: 'Unaudited'
     };
     const updated = [newTx, ...transactions];
@@ -2893,11 +2901,11 @@ export default function App() {
         const receiptHash =
           mergedUrls.length > 0
             ? computeReceiptFingerprint({
-                receiptUrls: mergedUrls,
-                receiptNumber: cleanOr,
-                liquidatedAmount: variance ? variance.liquidatedAmount : baseApproved,
-                transactionId: t.id
-              })
+              receiptUrls: mergedUrls,
+              receiptNumber: cleanOr,
+              liquidatedAmount: variance ? variance.liquidatedAmount : baseApproved,
+              transactionId: t.id
+            })
             : t.receiptHash;
         const todayStr = getLocalIsoDate();
         const nextTx: FinancialTransaction = {
@@ -2913,19 +2921,19 @@ export default function App() {
           ...(cleanOr ? { receiptNumber: cleanOr } : {}),
           ...(mergedUrls.length > 0
             ? {
-                receiptImageUrl: mergedUrls[0],
-                additionalReceiptUrls: mergedUrls.slice(1),
-                receiptHash,
-                receiptSubmittedBy: t.receiptSubmittedBy || `Auditor (${getOfficerName('Auditor')})`,
-                receiptSubmittedDate: t.receiptSubmittedDate || todayStr
-              }
+              receiptImageUrl: mergedUrls[0],
+              additionalReceiptUrls: mergedUrls.slice(1),
+              receiptHash,
+              receiptSubmittedBy: t.receiptSubmittedBy || `Auditor (${getOfficerName('Auditor')})`,
+              receiptSubmittedDate: t.receiptSubmittedDate || todayStr
+            }
             : {}),
           ...(variance
             ? {
-                approvedAmount: variance.approvedAmount,
-                liquidatedAmount: variance.liquidatedAmount,
-                varianceAmount: variance.varianceAmount
-              }
+              approvedAmount: variance.approvedAmount,
+              liquidatedAmount: variance.liquidatedAmount,
+              varianceAmount: variance.varianceAmount
+            }
             : {}),
           ...(auditDetails?.checklist ? { auditChecklist: auditDetails.checklist } : {})
         };

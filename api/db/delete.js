@@ -772,10 +772,15 @@ async function runSchemaMigrations(client) {
       ft.audited_date,
       ft.audit_notes
     FROM financial_transactions ft
-    WHERE NOT EXISTS (
-      SELECT 1 FROM financial_audits fa WHERE fa.transaction_id = ft.id
-    )
-    ON CONFLICT (transaction_id) DO NOTHING; `,
+    WHERE lower(coalesce(ft.type, '')) = 'expense'
+      AND NOT EXISTS (
+        SELECT 1 FROM financial_audits fa WHERE fa.transaction_id = ft.id
+      )
+    ON CONFLICT DO NOTHING; `,
+    `DELETE FROM financial_audits fa
+      USING financial_transactions ft
+      WHERE fa.transaction_id = ft.id
+        AND lower(coalesce(ft.type, '')) = 'income'; `,
     `CREATE INDEX IF NOT EXISTS inventory_catalog_product_id_idx ON inventory(catalog_product_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_purchase_transaction_id_idx ON inventory(purchase_transaction_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_activity_id_idx ON inventory(activity_id); `,
@@ -1073,30 +1078,6 @@ async function initDatabaseSchema(pool) {
   );
   `);
     await client.query(`
-      CREATE TABLE IF NOT EXISTS financial_audits(
-    id VARCHAR(100) PRIMARY KEY,
-    transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
-    auditor_id VARCHAR(100) REFERENCES users(id) ON DELETE SET NULL,
-    activity_id VARCHAR(100) REFERENCES activities(id) ON DELETE SET NULL,
-    approved_amount NUMERIC NOT NULL DEFAULT 0,
-    liquidated_amount NUMERIC,
-    variance_amount NUMERIC,
-    receipt_number VARCHAR(100),
-    receipt_image_url TEXT,
-    additional_receipt_urls JSONB DEFAULT '[]'::jsonb,
-    receipt_hash VARCHAR(128),
-    liquidation_opened_date VARCHAR(50),
-    liquidation_deadline VARCHAR(50),
-    receipt_submitted_by TEXT,
-    receipt_submitted_date VARCHAR(50),
-    audit_status VARCHAR(50) NOT NULL DEFAULT 'Pending Receipts',
-    auditor_name TEXT,
-    audited_date VARCHAR(50),
-    audit_notes TEXT,
-    checklist JSONB
-  );
-  `);
-    await client.query(`
       ALTER TABLE financial_transactions
         ADD COLUMN IF NOT EXISTS president_approval_status VARCHAR(50),
     ADD COLUMN IF NOT EXISTS president_approved_by TEXT,
@@ -1269,6 +1250,30 @@ async function initDatabaseSchema(pool) {
     attendees_count INTEGER DEFAULT 0,
     target_audience TEXT,
     image_url TEXT
+  );
+  `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS financial_audits(
+    id VARCHAR(100) PRIMARY KEY,
+    transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
+    auditor_id VARCHAR(100) REFERENCES users(id) ON DELETE SET NULL,
+    activity_id VARCHAR(100) REFERENCES activities(id) ON DELETE SET NULL,
+    approved_amount NUMERIC NOT NULL DEFAULT 0,
+    liquidated_amount NUMERIC,
+    variance_amount NUMERIC,
+    receipt_number VARCHAR(100),
+    receipt_image_url TEXT,
+    additional_receipt_urls JSONB DEFAULT '[]'::jsonb,
+    receipt_hash VARCHAR(128),
+    liquidation_opened_date VARCHAR(50),
+    liquidation_deadline VARCHAR(50),
+    receipt_submitted_by TEXT,
+    receipt_submitted_date VARCHAR(50),
+    audit_status VARCHAR(50) NOT NULL DEFAULT 'Pending Receipts',
+    auditor_name TEXT,
+    audited_date VARCHAR(50),
+    audit_notes TEXT,
+    checklist JSONB
   );
   `);
     await client.query(`
