@@ -110,6 +110,20 @@ function sanitizeEggSizePrices(raw) {
   return hasPositive ? result : void 0;
 }
 
+// src/utils/financialAudit.ts
+var LIQUIDATION_WINDOW_DAYS = 20;
+function computeLiquidationDeadline(loggedDateStr, days = LIQUIDATION_WINDOW_DAYS) {
+  const clean = (loggedDateStr || "").trim().slice(0, 10);
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(clean) ? /* @__PURE__ */ new Date(`${clean}T00:00:00Z`) : /* @__PURE__ */ new Date();
+  if (Number.isNaN(base.getTime())) {
+    const fallback = /* @__PURE__ */ new Date();
+    fallback.setUTCDate(fallback.getUTCDate() + days);
+    return fallback.toISOString().slice(0, 10);
+  }
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
+}
+
 // src/api/db.ts
 var PgPool = pg?.Pool || pg?.default?.Pool || pg?.default || pg;
 var poolInstance = null;
@@ -838,6 +852,55 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE inventory VALIDATE CONSTRAINT inventory_meeting_id_fkey; `,
     `CREATE INDEX IF NOT EXISTS financial_transactions_activity_id_idx ON financial_transactions(activity_id); `,
     `CREATE INDEX IF NOT EXISTS financial_transactions_meeting_id_idx ON financial_transactions(meeting_id); `,
+    `CREATE TABLE IF NOT EXISTS financial_audits(
+    id VARCHAR(100) PRIMARY KEY,
+    transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
+    auditor_id VARCHAR(100) REFERENCES users(id) ON DELETE SET NULL,
+    activity_id VARCHAR(100) REFERENCES activities(id) ON DELETE SET NULL,
+    approved_amount NUMERIC NOT NULL DEFAULT 0,
+    liquidated_amount NUMERIC,
+    variance_amount NUMERIC,
+    receipt_number VARCHAR(100),
+    receipt_image_url TEXT,
+    additional_receipt_urls JSONB DEFAULT '[]'::jsonb,
+    receipt_hash VARCHAR(128),
+    liquidation_opened_date VARCHAR(50),
+    liquidation_deadline VARCHAR(50),
+    receipt_submitted_by TEXT,
+    receipt_submitted_date VARCHAR(50),
+    audit_status VARCHAR(50) NOT NULL DEFAULT 'Pending Receipts',
+    auditor_name TEXT,
+    audited_date VARCHAR(50),
+    audit_notes TEXT,
+    checklist JSONB
+  ); `,
+    `CREATE INDEX IF NOT EXISTS financial_audits_transaction_id_idx ON financial_audits(transaction_id); `,
+    `CREATE INDEX IF NOT EXISTS financial_audits_auditor_id_idx ON financial_audits(auditor_id); `,
+    `CREATE INDEX IF NOT EXISTS financial_audits_activity_id_idx ON financial_audits(activity_id); `,
+    `INSERT INTO financial_audits(
+      id, transaction_id, activity_id, approved_amount, liquidation_opened_date, liquidation_deadline,
+      audit_status, auditor_name, audited_date, audit_notes
+    )
+    SELECT
+      'audit-' || ft.id,
+      ft.id,
+      CASE WHEN ft.activity_id IS NOT NULL AND EXISTS (SELECT 1 FROM activities a WHERE a.id = ft.activity_id) THEN ft.activity_id ELSE NULL END,
+      COALESCE(ft.amount, 0),
+      ft.date,
+      COALESCE(NULLIF(ft.liquidation_deadline, ''), ft.date),
+      CASE
+        WHEN ft.audited_status = 'Audited' THEN 'Audited'
+        WHEN ft.audited_status = 'Flagged' THEN 'Flagged'
+        ELSE 'Pending Receipts'
+      END,
+      ft.audited_by,
+      ft.audited_date,
+      ft.audit_notes
+    FROM financial_transactions ft
+    WHERE NOT EXISTS (
+      SELECT 1 FROM financial_audits fa WHERE fa.transaction_id = ft.id
+    )
+    ON CONFLICT (transaction_id) DO NOTHING; `,
     `CREATE INDEX IF NOT EXISTS inventory_catalog_product_id_idx ON inventory(catalog_product_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_purchase_transaction_id_idx ON inventory(purchase_transaction_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_activity_id_idx ON inventory(activity_id); `,
@@ -1132,6 +1195,30 @@ async function initDatabaseSchema(pool) {
     audited_by TEXT,
     audited_date VARCHAR(50),
     audit_notes TEXT
+  );
+  `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS financial_audits(
+    id VARCHAR(100) PRIMARY KEY,
+    transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
+    auditor_id VARCHAR(100) REFERENCES users(id) ON DELETE SET NULL,
+    activity_id VARCHAR(100) REFERENCES activities(id) ON DELETE SET NULL,
+    approved_amount NUMERIC NOT NULL DEFAULT 0,
+    liquidated_amount NUMERIC,
+    variance_amount NUMERIC,
+    receipt_number VARCHAR(100),
+    receipt_image_url TEXT,
+    additional_receipt_urls JSONB DEFAULT '[]'::jsonb,
+    receipt_hash VARCHAR(128),
+    liquidation_opened_date VARCHAR(50),
+    liquidation_deadline VARCHAR(50),
+    receipt_submitted_by TEXT,
+    receipt_submitted_date VARCHAR(50),
+    audit_status VARCHAR(50) NOT NULL DEFAULT 'Pending Receipts',
+    auditor_name TEXT,
+    audited_date VARCHAR(50),
+    audit_notes TEXT,
+    checklist JSONB
   );
   `);
     await client.query(`
@@ -1530,7 +1617,8 @@ async function fetchAllDataFromPostgres(pool) {
       pmRes,
       delRes,
       payRes,
-      snapRes
+      snapRes,
+      auditsRes
     ] = await Promise.all([
       client.query("SELECT * FROM users ORDER BY name ASC"),
       client.query("SELECT * FROM members ORDER BY name ASC"),
@@ -1552,7 +1640,8 @@ async function fetchAllDataFromPostgres(pool) {
       safeQuery("SELECT * FROM pending_members ORDER BY joined_date DESC, name ASC"),
       safeQuery("SELECT * FROM delegation_requests ORDER BY requested_date DESC"),
       safeQuery("SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC"),
-      safeQuery("SELECT * FROM membership_year_snapshots ORDER BY year DESC")
+      safeQuery("SELECT * FROM membership_year_snapshots ORDER BY year DESC"),
+      safeQuery("SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC")
     ]);
     const hogRes = hogQuery.rows.length > 0 ? hogQuery : await client.query("SELECT * FROM afa_igp LIMIT 1");
     const pendingMembers = pmRes.rows.map((r) => ({
@@ -1766,28 +1855,73 @@ async function fetchAllDataFromPostgres(pool) {
       voteAbstain: Number(r.vote_abstain || 0),
       status: r.status
     }));
-    const transactions = transactionsRes.rows.map((r) => ({
+    const financialAudits = auditsRes.rows.map((r) => ({
       id: r.id,
-      type: r.type,
-      category: r.category,
-      amount: Number(r.amount || 0),
-      date: r.date,
-      description: r.description,
-      recordedBy: r.recorded_by,
-      activityId: r.activity_id,
-      meetingId: r.meeting_id || void 0,
-      fundSource: r.fund_source,
-      auditedStatus: r.audited_status,
-      auditedBy: r.audited_by,
-      auditedDate: r.audited_date,
-      auditNotes: r.audit_notes,
-      purpose: r.purpose || void 0,
-      liquidationDeadline: r.liquidation_deadline || void 0,
-      presidentApprovalStatus: r.president_approval_status || void 0,
-      presidentApprovedBy: r.president_approved_by || void 0,
-      presidentApprovedDate: r.president_approved_date || void 0,
-      presidentApprovalRemarks: r.president_approval_remarks || void 0
+      transactionId: r.transaction_id,
+      auditorId: r.auditor_id || void 0,
+      activityId: r.activity_id || void 0,
+      approvedAmount: Number(r.approved_amount ?? 0),
+      liquidatedAmount: r.liquidated_amount == null ? void 0 : Number(r.liquidated_amount),
+      varianceAmount: r.variance_amount == null ? void 0 : Number(r.variance_amount),
+      receiptNumber: r.receipt_number || void 0,
+      receiptImageUrl: r.receipt_image_url || void 0,
+      additionalReceiptUrls: Array.isArray(r.additional_receipt_urls) ? r.additional_receipt_urls : void 0,
+      receiptHash: r.receipt_hash || void 0,
+      liquidationOpenedDate: r.liquidation_opened_date || "",
+      liquidationDeadline: r.liquidation_deadline || "",
+      receiptSubmittedBy: r.receipt_submitted_by || void 0,
+      receiptSubmittedDate: r.receipt_submitted_date || void 0,
+      auditStatus: ["Pending Receipts", "Receipts Submitted", "Audited", "Flagged"].includes(r.audit_status) ? r.audit_status : "Pending Receipts",
+      auditorName: r.auditor_name || void 0,
+      auditedDate: r.audited_date || void 0,
+      auditNotes: r.audit_notes || void 0,
+      checklist: r.checklist && typeof r.checklist === "object" ? r.checklist : void 0
     }));
+    const auditByTxId = /* @__PURE__ */ new Map();
+    for (const a of financialAudits) {
+      if (a.transactionId) auditByTxId.set(a.transactionId, a);
+    }
+    const transactions = transactionsRes.rows.map((r) => {
+      const linkedAudit = auditByTxId.get(r.id);
+      const openedDate = linkedAudit?.liquidationOpenedDate || r.date || "";
+      const deadline = linkedAudit?.liquidationDeadline || r.liquidation_deadline || (openedDate ? computeLiquidationDeadline(openedDate) : void 0);
+      return {
+        id: r.id,
+        type: r.type,
+        category: r.category,
+        amount: Number(r.amount || 0),
+        date: r.date,
+        description: r.description,
+        recordedBy: r.recorded_by,
+        activityId: r.activity_id,
+        meetingId: r.meeting_id || void 0,
+        fundSource: r.fund_source,
+        auditedStatus: r.audited_status,
+        auditorId: linkedAudit?.auditorId || void 0,
+        auditedBy: r.audited_by || linkedAudit?.auditorName,
+        auditedDate: r.audited_date || linkedAudit?.auditedDate,
+        auditNotes: r.audit_notes || linkedAudit?.auditNotes,
+        purpose: r.purpose || void 0,
+        liquidationOpenedDate: openedDate || void 0,
+        liquidationDeadline: deadline || void 0,
+        auditId: linkedAudit?.id,
+        auditStage: linkedAudit?.auditStatus,
+        approvedAmount: linkedAudit?.approvedAmount ?? Number(r.amount || 0),
+        liquidatedAmount: linkedAudit?.liquidatedAmount,
+        varianceAmount: linkedAudit?.varianceAmount,
+        receiptNumber: linkedAudit?.receiptNumber,
+        receiptImageUrl: linkedAudit?.receiptImageUrl,
+        additionalReceiptUrls: linkedAudit?.additionalReceiptUrls,
+        receiptHash: linkedAudit?.receiptHash,
+        receiptSubmittedBy: linkedAudit?.receiptSubmittedBy,
+        receiptSubmittedDate: linkedAudit?.receiptSubmittedDate,
+        auditChecklist: linkedAudit?.checklist,
+        presidentApprovalStatus: r.president_approval_status || void 0,
+        presidentApprovedBy: r.president_approved_by || void 0,
+        presidentApprovedDate: r.president_approved_date || void 0,
+        presidentApprovalRemarks: r.president_approval_remarks || void 0
+      };
+    });
     const announcements = announcementsRes.rows.map((r) => ({
       id: r.id,
       title: r.title,
@@ -1900,6 +2034,7 @@ async function fetchAllDataFromPostgres(pool) {
       resolutions,
       transactions,
       financialTransactions: transactions,
+      financialAudits,
       announcements,
       logs,
       systemLogs: logs,

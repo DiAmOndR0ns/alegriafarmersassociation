@@ -19,16 +19,25 @@ import {
 } from '../utils/membership';
 import { resolveOfficerPrefixed } from '../utils/officers';
 import { isActivityOpenForExpenses } from '../utils/activityExpenses';
+import {
+  computeBudgetVariance,
+  computeLiquidationDeadline,
+  getLiquidationCountdown,
+  getTransactionReceiptUrls,
+  hasAttachedReceipts
+} from '../utils/financialAudit';
+import { compressImageFile } from '../utils/imageUpload';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { INITIAL_FUNDS, INITIAL_LIVESTOCK_IGP } from '../initialData';
 import FinancialStatement from './FinancialStatement';
 import { getTreasurerAnalytics } from '../utils/treasurerAnalytics';
 import { getInitialFund } from '../utils/fundBalance';
-import { 
-  Coins, ArrowUpRight, ArrowDownRight, Plus, 
-  Search, ShieldCheck, AlertTriangle, CheckCircle, 
+import {
+  Coins, ArrowUpRight, ArrowDownRight, Plus,
+  Search, ShieldCheck, AlertTriangle, CheckCircle,
   XCircle, Filter, FileText, Info, Building2, Wallet, Database,
-  Briefcase, BarChart3, Calendar, Sparkles, Trash2, Users} from 'lucide-react';
+  Briefcase, BarChart3, Calendar, Sparkles, Trash2, Users, Camera, Upload, Clock, Eye, Receipt, X
+} from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -48,6 +57,16 @@ interface TreasurerViewProps {
   livestockIgp?: LivestockIgpState;
   inventory?: InventoryItem[];
   onAddTransaction: (tx: Omit<FinancialTransaction, 'id' | 'auditedStatus'>) => void;
+  onSubmitReceipt?: (
+    id: string,
+    payload: {
+      receiptNumber?: string;
+      receiptImageUrl: string;
+      additionalReceiptUrls?: string[];
+      liquidatedAmount?: number;
+      notes?: string;
+    }
+  ) => void;
   onDeleteTransaction?: (id: string) => void;
   onAddFund?: (fund: Omit<OrganizationFund, 'id' | 'lastUpdated'>) => void;
   onDeleteFund?: (id: string) => void;
@@ -90,6 +109,7 @@ export default function TreasurerView({
   livestockIgp = INITIAL_LIVESTOCK_IGP,
   inventory = [],
   onAddTransaction,
+  onSubmitReceipt,
   onDeleteTransaction,
   onAddFund,
   onDeleteFund,
@@ -149,6 +169,19 @@ export default function TreasurerView({
   const [txActivityId, setTxActivityId] = useState('');
   const [txMeetingId, setTxMeetingId] = useState('');
   const [txActivityError, setTxActivityError] = useState('');
+  const [txReceiptNumber, setTxReceiptNumber] = useState('');
+  const [txReceiptUrls, setTxReceiptUrls] = useState<string[]>([]);
+  const [txReceiptBusy, setTxReceiptBusy] = useState(false);
+  const [txReceiptError, setTxReceiptError] = useState('');
+
+  // Liquidate / Attach Official Receipt Modal for existing transactions (20-day countdown)
+  const [liquidatingTx, setLiquidatingTx] = useState<FinancialTransaction | null>(null);
+  const [liqReceiptNumber, setLiqReceiptNumber] = useState('');
+  const [liqActualAmount, setLiqActualAmount] = useState('');
+  const [liqReceiptUrls, setLiqReceiptUrls] = useState<string[]>([]);
+  const [liqBusy, setLiqBusy] = useState(false);
+  const [liqError, setLiqError] = useState('');
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
 
   // Asset / Inventory Purchase link (only for expense transactions)
   const [isAssetPurchase, setIsAssetPurchase] = useState(false);
@@ -350,7 +383,7 @@ export default function TreasurerView({
 
     const initialFund = parseFloat(fundFormInitialFund) || 0;
     const code = fundFormCode.trim().toUpperCase() ||
-                 fundFormName.trim().split(/\s+/).map(w => w[0]).join('').toUpperCase().slice(0, 8);
+      fundFormName.trim().split(/\s+/).map(w => w[0]).join('').toUpperCase().slice(0, 8);
 
     onAddFund({
       name: fundFormName.trim(),
@@ -447,20 +480,24 @@ export default function TreasurerView({
     }
 
     const effectivePurpose = txPurpose.trim() || txDesc.trim();
-    const liquidationDeadline = txType === 'expense'
-      ? new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-      : undefined;
+    const parsedAmount = parseFloat(txAmount);
+    const liquidationDeadline = computeLiquidationDeadline(txDate);
 
     onAddTransaction({
       type: txType,
       category: resolvedCategory,
-      amount: parseFloat(txAmount),
+      amount: parsedAmount,
+      approvedAmount: parsedAmount,
       date: txDate,
       description: txDesc,
       activityId: txActivityId || undefined,
       meetingId: txMeetingId || undefined,
       purpose: effectivePurpose,
+      liquidationOpenedDate: txDate,
       liquidationDeadline,
+      receiptNumber: txReceiptNumber.trim() || undefined,
+      receiptImageUrl: txReceiptUrls[0] || undefined,
+      additionalReceiptUrls: txReceiptUrls.length > 1 ? txReceiptUrls.slice(1) : undefined,
       fundSource: getFundSourceValue(selectedFund),
       recordedBy: defaultCustodian,
       assetPurchase: assetPurchasePayload
@@ -473,6 +510,9 @@ export default function TreasurerView({
     setTxActivityId('');
     setTxMeetingId('');
     setTxActivityError('');
+    setTxReceiptNumber('');
+    setTxReceiptUrls([]);
+    setTxReceiptError('');
     setIsAssetPurchase(false);
     setAssetPurchaseMode('new');
     setAssetExistingId('');
@@ -496,6 +536,84 @@ export default function TreasurerView({
   });
   const [visibleTransactionCount, setVisibleTransactionCount] = useState(10);
   const visibleTx = filteredTx.slice(0, visibleTransactionCount);
+
+  const handleUploadReceiptFiles = async (
+    files: FileList | null,
+    target: 'create' | 'liquidate'
+  ) => {
+    if (!files || files.length === 0) return;
+    if (target === 'create') {
+      setTxReceiptBusy(true);
+      setTxReceiptError('');
+    } else {
+      setLiqBusy(true);
+      setLiqError('');
+    }
+    try {
+      const compressedList: string[] = [];
+      for (const file of Array.from(files)) {
+        const dataUrl = await compressImageFile(file, {
+          maxWidth: 1100,
+          maxHeight: 1400,
+          quality: 0.82
+        });
+        compressedList.push(dataUrl);
+      }
+      if (target === 'create') {
+        setTxReceiptUrls(prev => [...prev, ...compressedList]);
+      } else {
+        setLiqReceiptUrls(prev => [...prev, ...compressedList]);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to process receipt photo. Please select a valid image.';
+      if (target === 'create') setTxReceiptError(msg);
+      else setLiqError(msg);
+    } finally {
+      if (target === 'create') setTxReceiptBusy(false);
+      else setLiqBusy(false);
+    }
+  };
+
+  const openLiquidateModal = (tx: FinancialTransaction) => {
+    setLiquidatingTx(tx);
+    setLiqReceiptNumber(tx.receiptNumber || '');
+    setLiqActualAmount(String(tx.liquidatedAmount ?? tx.amount));
+    setLiqReceiptUrls(getTransactionReceiptUrls(tx));
+    setLiqError('');
+  };
+
+  const handleLiquidateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liquidatingTx || !onSubmitReceipt) return;
+    if (liqReceiptUrls.length === 0) {
+      setLiqError('Please snap or upload at least one official receipt photo.');
+      return;
+    }
+    const parsedActual = Number(liqActualAmount);
+    if (!Number.isFinite(parsedActual) || parsedActual <= 0) {
+      setLiqError('Enter a valid actual receipt amount greater than 0.');
+      return;
+    }
+    onSubmitReceipt(liquidatingTx.id, {
+      receiptNumber: liqReceiptNumber.trim() || undefined,
+      receiptImageUrl: liqReceiptUrls[0],
+      additionalReceiptUrls: liqReceiptUrls.length > 1 ? liqReceiptUrls.slice(1) : undefined,
+      liquidatedAmount: parsedActual
+    });
+    setLiquidatingTx(null);
+  };
+
+  const pendingReceiptExpenses = useMemo(
+    () =>
+      transactions.filter(
+        t => t.type === 'expense' && t.auditedStatus !== 'Audited' && !hasAttachedReceipts(t)
+      ),
+    [transactions]
+  );
+  const overdueReceiptExpenses = useMemo(
+    () => pendingReceiptExpenses.filter(t => getLiquidationCountdown(t).isOverdue),
+    [pendingReceiptExpenses]
+  );
 
   return (
     <div id="treasurer-view-container" className="space-y-6">
@@ -816,12 +934,11 @@ export default function TreasurerView({
                 <div key={m.monthKey} className="bg-white border border-[#B8CDBE] p-3.5 rounded-xl space-y-2 text-sm shadow-sm">
                   <span className="font-bold text-[#1B4332] block text-base">{m.shortMonth}</span>
                   <div className="flex justify-between gap-2 text-sm">
-                    <span className="text-emerald-800 font-mono">Income: +{m.income >= 1000 ? `${(m.income/1000).toFixed(0)}k` : m.income}</span>
-                    <span className="text-rose-800 font-mono">Expenses: -{m.expenses >= 1000 ? `${(m.expenses/1000).toFixed(0)}k` : m.expenses}</span>
+                    <span className="text-emerald-800 font-mono">Income: +{m.income >= 1000 ? `${(m.income / 1000).toFixed(0)}k` : m.income}</span>
+                    <span className="text-rose-800 font-mono">Expenses: -{m.expenses >= 1000 ? `${(m.expenses / 1000).toFixed(0)}k` : m.expenses}</span>
                   </div>
-                  <div className={`text-sm font-mono font-bold px-2 py-1 rounded text-center ${
-                    m.net >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                  }`}>
+                  <div className={`text-sm font-mono font-bold px-2 py-1 rounded text-center ${m.net >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                    }`}>
                     Net: {m.net >= 0 ? '+' : ''}₱{Math.abs(m.net).toLocaleString('en-US')}
                   </div>
                 </div>
@@ -1099,11 +1216,10 @@ export default function TreasurerView({
                   key={tab.key}
                   type="button"
                   onClick={() => setDuesStandingFilter(tab.key)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${
-                    duesStandingFilter === tab.key
-                      ? 'bg-[#1B4332] text-white border-[#1B4332]'
-                      : 'bg-[#FAF8F5] text-[#1B4332] border-[#D5CFC1] hover:bg-[#EAF4EC]'
-                  }`}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer ${duesStandingFilter === tab.key
+                    ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                    : 'bg-[#FAF8F5] text-[#1B4332] border-[#D5CFC1] hover:bg-[#EAF4EC]'
+                    }`}
                 >
                   {tab.label}
                 </button>
@@ -1440,6 +1556,48 @@ export default function TreasurerView({
 
       {/* FILTER & LEDGER LIST */}
       <div className="space-y-4">
+        {/* 20-DAY RECEIPT LIQUIDATION COUNTDOWN MONITOR BANNER */}
+        {pendingReceiptExpenses.length > 0 && (
+          <div
+            className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${overdueReceiptExpenses.length > 0
+              ? 'bg-rose-50 border-rose-300 text-rose-950'
+              : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`p-2.5 rounded-xl shrink-0 ${overdueReceiptExpenses.length > 0
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-amber-600 text-white'
+                  }`}
+              >
+                <Clock className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-black uppercase tracking-wide">
+                  {overdueReceiptExpenses.length > 0
+                    ? `⚠️ ${overdueReceiptExpenses.length} Expense Transaction(s) Overdue for 20-Day Receipt Liquidation`
+                    : `20-Day Receipt Liquidation Countdown Active (${pendingReceiptExpenses.length} Pending Receipt${pendingReceiptExpenses.length === 1 ? '' : 's'})`}
+                </h4>
+                <p className="text-xs mt-0.5 leading-relaxed">
+                  Every logged expense starts a <strong>20-day countdown</strong> to attach a digital photo of the Official Receipt (OR) or invoice using your phone camera. The Auditor can only mark a transaction <strong>Audited</strong> once the receipt photo and actual spent amount are attached.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const firstTarget = overdueReceiptExpenses[0] || pendingReceiptExpenses[0];
+                if (firstTarget) openLiquidateModal(firstTarget);
+              }}
+              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#123326] text-white text-xs font-extrabold cursor-pointer shadow-xs"
+            >
+              <Camera className="w-4 h-4" />
+              <span>Attach Receipt Now</span>
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#EAF6EE] p-4 rounded-xl border border-[#B8CDBE]">
           <div className="flex items-center gap-2 text-base font-bold text-[#1B4332] uppercase shrink-0">
             <Filter className="w-5 h-5" />
@@ -1476,21 +1634,19 @@ export default function TreasurerView({
             visibleTx.map((tx) => (
               <div
                 key={tx.id}
-                className={`bg-white border rounded-2xl p-4.5 transition-all shadow-sm flex flex-col md:flex-row justify-between gap-4 ${
-                  tx.auditedStatus === 'Flagged'
-                    ? 'border-rose-300 bg-rose-50/40'
-                    : tx.auditedStatus === 'Audited'
+                className={`bg-white border rounded-2xl p-4.5 transition-all shadow-sm flex flex-col md:flex-row justify-between gap-4 ${tx.auditedStatus === 'Flagged'
+                  ? 'border-rose-300 bg-rose-50/40'
+                  : tx.auditedStatus === 'Audited'
                     ? 'border-emerald-300'
                     : 'border-[#D5CFC1]'
-                }`}
+                  }`}
               >
                 {/* LHS: Info */}
                 <div className="flex items-start gap-3.5">
-                  <div className={`p-2.5 rounded-xl shrink-0 border ${
-                    tx.type === 'income'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : 'bg-rose-50 border-rose-200 text-rose-700'
-                  }`}>
+                  <div className={`p-2.5 rounded-xl shrink-0 border ${tx.type === 'income'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                    }`}>
                     {tx.type === 'income' ? <ArrowUpRight className="w-5 h-5" /> : <ArrowDownRight className="w-5 h-5" />}
                   </div>
 
@@ -1519,20 +1675,91 @@ export default function TreasurerView({
                         Activity: {activities.find(activity => activity.id === tx.activityId)?.title || 'Activity no longer listed'}
                       </p>
                     )}
-                    {tx.liquidationDeadline && (
-                      <p className="text-[10px] text-amber-800 font-semibold mt-1">
-                        Liquidation due by {tx.liquidationDeadline} • 20-day rule
-                      </p>
-                    )}
+                    {(() => {
+                      const countdown = getLiquidationCountdown(tx);
+                      const receiptUrls = getTransactionReceiptUrls(tx);
+                      const variance =
+                        tx.liquidatedAmount !== undefined
+                          ? computeBudgetVariance(tx.approvedAmount ?? tx.amount, tx.liquidatedAmount)
+                          : null;
+                      return (
+                        <div className="mt-2 space-y-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${countdown.badgeTone === 'emerald'
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                : countdown.badgeTone === 'sky'
+                                  ? 'bg-sky-50 text-sky-900 border-sky-300'
+                                  : countdown.badgeTone === 'rose'
+                                    ? 'bg-rose-100 text-rose-900 border-rose-300'
+                                    : countdown.badgeTone === 'amber'
+                                      ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                      : 'bg-[#F7F4EF] text-[#33473D] border-[#D5CFC1]'
+                                }`}
+                            >
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>{countdown.label}</span>
+                            </span>
+                            {tx.receiptNumber && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-mono font-extrabold bg-[#FAF8F5] text-[#1B4332] border border-[#D5CFC1]">
+                                OR / Ref: {tx.receiptNumber}
+                              </span>
+                            )}
+                            {tx.presidentApprovalStatus === 'Approved' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-emerald-100 text-emerald-950 border border-emerald-300">
+                                <ShieldCheck className="w-3 h-3" /> President Approved (Visible to Members)
+                              </span>
+                            )}
+                          </div>
+
+                          {variance && variance.hasVariance && (
+                            <p className="text-[11px] font-mono font-bold text-[#1B4332] bg-[#FAF8F5] border border-[#D5CFC1] rounded-lg px-2.5 py-1 inline-block">
+                              Approved Budget: PHP {variance.approvedAmount.toLocaleString()} • Actual Receipt: PHP {variance.liquidatedAmount.toLocaleString()} •{' '}
+                              <span className={variance.isUnderBudget ? 'text-emerald-800' : 'text-rose-700'}>
+                                {variance.isUnderBudget
+                                  ? `Unspent Change Returned: +PHP ${variance.varianceAmount.toLocaleString()}`
+                                  : `Over Budget: -PHP ${Math.abs(variance.varianceAmount).toLocaleString()}`}
+                              </span>
+                            </p>
+                          )}
+
+                          {receiptUrls.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {receiptUrls.map((url, idx) => (
+                                <button
+                                  key={`${tx.id}-rec-${idx}`}
+                                  type="button"
+                                  onClick={() => setPreviewReceiptUrl(url)}
+                                  className="group relative w-12 h-12 rounded-lg overflow-hidden border border-[#1B4332]/30 bg-white shadow-2xs cursor-pointer"
+                                  title={`View Receipt Photo #${idx + 1}`}
+                                >
+                                  <img src={url} alt={`Receipt ${idx + 1}`} className="w-full h-full object-cover" />
+                                  <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </span>
+                                </button>
+                              ))}
+                              {tx.receiptHash && (
+                                <span
+                                  className="text-[10px] font-mono text-[#4A5F57]"
+                                  title={`Tamper-Evident Receipt SHA-256: ${tx.receiptHash}`}
+                                >
+                                  SHA-256: {tx.receiptHash.slice(0, 12)}…
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <p className="text-[10px] text-[#4A5F57] mt-1">Logged by: {tx.recordedBy}</p>
 
                     {/* Audit Details Sub-Block */}
                     {tx.auditedStatus !== 'Unaudited' && (
-                      <div className={`mt-3 p-2.5 rounded-xl text-xs border ${
-                        tx.auditedStatus === 'Flagged'
-                          ? 'bg-rose-50 border-rose-200 text-rose-900'
-                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      }`}>
+                      <div className={`mt-3 p-2.5 rounded-xl text-xs border ${tx.auditedStatus === 'Flagged'
+                        ? 'bg-rose-50 border-rose-200 text-rose-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        }`}>
                         <div className="flex items-center gap-1.5 font-bold mb-0.5">
                           {tx.auditedStatus === 'Flagged' ? (
                             <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
@@ -1558,15 +1785,28 @@ export default function TreasurerView({
                     {tx.type === 'income' ? '+' : '-'} PHP {tx.amount.toLocaleString()}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {onSubmitReceipt && tx.auditedStatus !== 'Audited' && (
+                      <button
+                        type="button"
+                        onClick={() => openLiquidateModal(tx)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${hasAttachedReceipts(tx)
+                          ? 'bg-sky-50 text-sky-900 border-sky-300 hover:bg-sky-100'
+                          : 'bg-amber-100 text-amber-950 border-amber-400 hover:bg-amber-200'
+                          }`}
+                        title="Snap or upload Official Receipt photo and liquidate actual amount"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{hasAttachedReceipts(tx) ? 'Update Receipt / OR' : 'Attach Receipt (Camera)'}</span>
+                      </button>
+                    )}
                     {/* Display Audit Status Badge to Treasurer */}
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                      tx.auditedStatus === 'Audited'
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                        : tx.auditedStatus === 'Flagged'
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${tx.auditedStatus === 'Audited'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : tx.auditedStatus === 'Flagged'
                         ? 'bg-rose-100 text-rose-800 border border-rose-200 animate-pulse'
                         : 'bg-[#F7F4EF] text-[#4A5F57] border border-[#D5CFC1]'
-                    }`}>
+                      }`}>
                       {tx.auditedStatus}
                     </span>
                     {onDeleteTransaction && currentRole !== 'Treasurer' && currentRole !== 'Assistant_Treasurer' && (
@@ -1605,17 +1845,15 @@ export default function TreasurerView({
       {showAddModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in">
           <div className="bg-[#F7F4EF] border border-[#D5CFC1] w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className={`px-4 py-2 border-b flex justify-between items-center shrink-0 ${
-              txType === 'income'
-                ? 'bg-emerald-50 border-emerald-200'
-                : 'bg-rose-50 border-rose-200'
-            }`}>
+            <div className={`px-4 py-2 border-b flex justify-between items-center shrink-0 ${txType === 'income'
+              ? 'bg-emerald-50 border-emerald-200'
+              : 'bg-rose-50 border-rose-200'
+              }`}>
               <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                <div className={`p-1.5 rounded-xl border shrink-0 ${
-                  txType === 'income'
-                    ? 'bg-emerald-100 border-emerald-200 text-emerald-700'
-                    : 'bg-rose-100 border-rose-200 text-rose-700'
-                }`}>
+                <div className={`p-1.5 rounded-xl border shrink-0 ${txType === 'income'
+                  ? 'bg-emerald-100 border-emerald-200 text-emerald-700'
+                  : 'bg-rose-100 border-rose-200 text-rose-700'
+                  }`}>
                   {txType === 'income' ? <ArrowUpRight className="w-5 h-5" /> : <ArrowDownRight className="w-5 h-5" />}
                 </div>
                 <div className="min-w-0">
@@ -1647,11 +1885,10 @@ export default function TreasurerView({
                   <button
                     type="button"
                     onClick={() => handleTypeChange('income')}
-                    className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      txType === 'income'
-                        ? 'bg-emerald-600 text-white shadow-md'
-                        : 'text-[#4A5F57] hover:text-[#1B4332]'
-                    }`}
+                    className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${txType === 'income'
+                      ? 'bg-emerald-600 text-white shadow-md'
+                      : 'text-[#4A5F57] hover:text-[#1B4332]'
+                      }`}
                   >
                     <ArrowUpRight className="w-3.5 h-3.5" />
                     <span>Income</span>
@@ -1659,11 +1896,10 @@ export default function TreasurerView({
                   <button
                     type="button"
                     onClick={() => handleTypeChange('expense')}
-                    className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                      txType === 'expense'
-                        ? 'bg-rose-700 text-white shadow-md'
-                        : 'text-[#4A5F57] hover:text-[#1B4332]'
-                    }`}
+                    className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${txType === 'expense'
+                      ? 'bg-rose-700 text-white shadow-md'
+                      : 'text-[#4A5F57] hover:text-[#1B4332]'
+                      }`}
                   >
                     <ArrowDownRight className="w-3.5 h-3.5" />
                     <span>Expenditure</span>
@@ -1847,11 +2083,10 @@ export default function TreasurerView({
                         <button
                           type="button"
                           onClick={() => { setAssetPurchaseMode('new'); setAssetError(''); }}
-                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
-                            assetPurchaseMode === 'new'
-                              ? 'border-[#1B4332] bg-[#1B4332] text-white'
-                              : 'border-[#B8CDBE] bg-white text-[#1B4332]'
-                          }`}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${assetPurchaseMode === 'new'
+                            ? 'border-[#1B4332] bg-[#1B4332] text-white'
+                            : 'border-[#B8CDBE] bg-white text-[#1B4332]'
+                            }`}
                         >
                           New Asset Item
                         </button>
@@ -1863,11 +2098,10 @@ export default function TreasurerView({
                             if (!assetExistingId && inventory[0]) setAssetExistingId(inventory[0].id);
                             setAssetError('');
                           }}
-                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                            assetPurchaseMode === 'existing'
-                              ? 'border-[#1B4332] bg-[#1B4332] text-white'
-                              : 'border-[#B8CDBE] bg-white text-[#1B4332]'
-                          }`}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${assetPurchaseMode === 'existing'
+                            ? 'border-[#1B4332] bg-[#1B4332] text-white'
+                            : 'border-[#B8CDBE] bg-white text-[#1B4332]'
+                            }`}
                         >
                           Add to Existing ({inventory.length})
                         </button>
@@ -1914,11 +2148,10 @@ export default function TreasurerView({
                                   setAssetType('rental');
                                   setAssetCategory('Rental Assets');
                                 }}
-                                className={`rounded-lg border px-2.5 py-2 text-left text-xs font-bold cursor-pointer ${
-                                  assetType === 'rental'
-                                    ? 'border-emerald-700 bg-emerald-700 text-white'
-                                    : 'border-[#B8CDBE] bg-white text-[#1B4332]'
-                                }`}
+                                className={`rounded-lg border px-2.5 py-2 text-left text-xs font-bold cursor-pointer ${assetType === 'rental'
+                                  ? 'border-emerald-700 bg-emerald-700 text-white'
+                                  : 'border-[#B8CDBE] bg-white text-[#1B4332]'
+                                  }`}
                               >
                                 <span className="block">Rental Asset</span>
                                 <span className={`block text-[10px] font-normal ${assetType === 'rental' ? 'text-emerald-100' : 'text-[#4A5F57]'}`}>
@@ -1931,11 +2164,10 @@ export default function TreasurerView({
                                   setAssetType('usable');
                                   if (assetCategory === 'Rental Assets') setAssetCategory('Office Supplies');
                                 }}
-                                className={`rounded-lg border px-2.5 py-2 text-left text-xs font-bold cursor-pointer ${
-                                  assetType === 'usable'
-                                    ? 'border-blue-700 bg-blue-700 text-white'
-                                    : 'border-[#B8CDBE] bg-white text-[#1B4332]'
-                                }`}
+                                className={`rounded-lg border px-2.5 py-2 text-left text-xs font-bold cursor-pointer ${assetType === 'usable'
+                                  ? 'border-blue-700 bg-blue-700 text-white'
+                                  : 'border-[#B8CDBE] bg-white text-[#1B4332]'
+                                  }`}
                               >
                                 <span className="block">Usable Asset / Supply</span>
                                 <span className={`block text-[10px] font-normal ${assetType === 'usable' ? 'text-blue-100' : 'text-[#4A5F57]'}`}>
@@ -2049,11 +2281,10 @@ export default function TreasurerView({
                         : 'Budget Source (Where the fund is taken from)'}
                     </span>
                   </span>
-                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded shrink-0 ${
-                    txType === 'income'
-                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                      : 'bg-rose-100 text-rose-800 border border-rose-300'
-                  }`}>
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded shrink-0 ${txType === 'income'
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                    : 'bg-rose-100 text-rose-800 border border-rose-300'
+                    }`}>
                     {txType === 'income' ? 'Deposit Destination' : 'Source Account'}
                   </span>
                 </label>
@@ -2140,6 +2371,88 @@ export default function TreasurerView({
                 />
               </div>
 
+              {/* DIGITAL RECEIPT PHOTO CAPTURE (PHONE CAMERA / UPLOAD) & OR NUMBER */}
+              <div className="rounded-xl border border-[#8FA99A] bg-white p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="block text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
+                      <Camera className="w-4 h-4 text-emerald-700" />
+                      <span>Official Receipt (OR) Photo &amp; Reference (20-Day Audit Countdown)</span>
+                    </span>
+                    <span className="block text-[11px] text-[#4A5F57]">
+                      Attach the physical receipt photo now using your phone camera, or upload it within <strong>20 calendar days</strong> (Due by <strong>{computeLiquidationDeadline(txDate)}</strong>).
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#18372D] mb-1">
+                      Official Receipt (OR) / Invoice No.
+                    </label>
+                    <input
+                      type="text"
+                      value={txReceiptNumber}
+                      onChange={(e) => setTxReceiptNumber(e.target.value)}
+                      placeholder="e.g., OR-2026-0412 or SI-8831"
+                      className="w-full px-3 py-2 text-xs bg-[#FAF8F5] border border-[#D5CFC1] rounded-xl font-mono text-[#1B4332]"
+                    />
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#1B4332] hover:bg-[#123326] text-white text-xs font-extrabold cursor-pointer">
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{txReceiptBusy ? 'Processing...' : 'Use Phone Camera'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        disabled={txReceiptBusy}
+                        onChange={(e) => {
+                          void handleUploadReceiptFiles(e.target.files, 'create');
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#EAF6EE] hover:bg-[#D6EFD9] text-[#1B4332] border border-[#2D6A4F] text-xs font-extrabold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Photo(s)</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        disabled={txReceiptBusy}
+                        onChange={(e) => {
+                          void handleUploadReceiptFiles(e.target.files, 'create');
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {txReceiptError && <p role="alert" className="text-xs font-bold text-rose-700">{txReceiptError}</p>}
+
+                {txReceiptUrls.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {txReceiptUrls.map((url, idx) => (
+                      <div key={`new-rec-${idx}`} className="relative w-16 h-16 rounded-xl overflow-hidden border border-[#1B4332]/30 bg-[#FAF8F5]">
+                        <img src={url} alt={`Receipt ${idx + 1}`} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setTxReceiptUrls(prev => prev.filter((_, i) => i !== idx))}
+                          className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-700 text-white text-xs font-black flex items-center justify-center cursor-pointer"
+                          aria-label="Remove receipt photo"
+                        >
+                          &times;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="pt-0.5 flex gap-3">
                 <button
                   type="button"
@@ -2154,11 +2467,10 @@ export default function TreasurerView({
                 <button
                   type="submit"
                   style={{ color: '#ffffff' }}
-                  className={`flex-1 py-2.5 text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    txType === 'income'
-                      ? 'bg-[#1B4332] hover:bg-[#123326]'
-                      : 'bg-[#8D2300] hover:bg-[#6B1B00]'
-                  }`}
+                  className={`flex-1 py-2.5 text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer ${txType === 'income'
+                    ? 'bg-[#1B4332] hover:bg-[#123326]'
+                    : 'bg-[#8D2300] hover:bg-[#6B1B00]'
+                    }`}
                 >
                   {txType === 'income' ? <ArrowUpRight className="w-4 h-4" style={{ color: '#ffffff' }} /> : <ArrowDownRight className="w-4 h-4" style={{ color: '#ffffff' }} />}
                   <span>
@@ -2360,7 +2672,237 @@ export default function TreasurerView({
           </div>
         </div>
       )}
-         {/* THE ASSOCIATION'S OFFICIAL FINANCIAL STATEMENT — segregated exportable,
+      {/* ATTACH / UPDATE OFFICIAL RECEIPT & LIQUIDATION MODAL (20-Day Rule) */}
+      {liquidatingTx && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-[#F7F4EF] border border-[#D5CFC1] w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl shadow-2xl">
+            <div className="bg-[#1B4332] px-5 py-4 border-b border-[#2D6A4F] flex justify-between items-center">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-white/15 border border-white/25 rounded-xl text-[#FFF0C2]">
+                  <Camera className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-white text-base">Submit Official Receipt &amp; Liquidate</h3>
+                  <p className="text-xs text-white/80 font-mono">
+                    {liquidatingTx.description} • Logged {liquidatingTx.date}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLiquidatingTx(null)}
+                className="text-white/80 hover:text-white text-xl font-bold p-1 cursor-pointer"
+                aria-label="Close receipt upload modal"
+              >
+                &times;
+              </button>
+            </div>
+
+            <form onSubmit={handleLiquidateSubmit} className="p-5 space-y-4">
+              {(() => {
+                const cd = getLiquidationCountdown(liquidatingTx);
+                const approvedBudget = Number(liquidatingTx.approvedAmount ?? liquidatingTx.amount) || 0;
+                const parsedActual = Number(liqActualAmount);
+                const actualAmt = Number.isFinite(parsedActual) && parsedActual > 0 ? parsedActual : approvedBudget;
+                const variance = Math.round((approvedBudget - actualAmt) * 100) / 100;
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="rounded-xl border border-[#D5CFC1] bg-white p-3">
+                      <p className="text-[10px] font-bold uppercase text-[#4A5F57]">Approved / Logged Amount</p>
+                      <p className="text-base font-black text-[#1B4332] font-mono">
+                        PHP {approvedBudget.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#D5CFC1] bg-white p-3">
+                      <p className="text-[10px] font-bold uppercase text-[#4A5F57]">20-Day Liquidation Status</p>
+                      <p className={`text-xs font-black mt-0.5 ${cd.isOverdue ? 'text-rose-800' : cd.isWarning ? 'text-amber-800' : 'text-emerald-800'
+                        }`}>
+                        {cd.label}
+                      </p>
+                      <p className="text-[10px] text-[#4A5F57] font-mono">Deadline: {cd.deadline}</p>
+                    </div>
+                    <div className={`rounded-xl border p-3 ${variance > 0
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : variance < 0
+                        ? 'border-amber-200 bg-amber-50'
+                        : 'border-[#D5CFC1] bg-white'
+                      }`}>
+                      <p className="text-[10px] font-bold uppercase text-[#4A5F57]">Budget Variance</p>
+                      <p className={`text-sm font-black font-mono ${variance > 0 ? 'text-emerald-800' : variance < 0 ? 'text-amber-900' : 'text-[#1B4332]'
+                        }`}>
+                        {variance > 0
+                          ? `+PHP ${variance.toLocaleString()} returned`
+                          : variance < 0
+                            ? `-PHP ${Math.abs(variance).toLocaleString()} over`
+                            : 'PHP 0 (Exact)'}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#18372D] uppercase mb-1">
+                    Official Receipt / Invoice No.
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={liqReceiptNumber}
+                    onChange={(e) => setLiqReceiptNumber(e.target.value)}
+                    placeholder="e.g., OR-2026-00412"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-[#1B4332] font-mono focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#18372D] uppercase mb-1">
+                    Actual Receipt Amount (PHP) <span className="text-rose-700">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={liqActualAmount}
+                    onChange={(e) => setLiqActualAmount(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-[#1B4332] font-mono font-bold focus:outline-none focus:border-emerald-600"
+                  />
+                  <p className="text-[10px] text-[#4A5F57] mt-1">
+                    If less than the approved budget, unspent change is returned to {liquidatingTx.fundSource}.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#18372D] uppercase mb-1.5">
+                  Official Receipt Photo(s) <span className="text-rose-700">*</span>
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1B4332] text-white text-xs font-bold cursor-pointer hover:bg-[#143326] transition-colors">
+                    <Camera className="w-4 h-4" />
+                    <span>{liqBusy ? 'Processing...' : 'Use Phone Camera'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={liqBusy}
+                      onChange={(e) => {
+                        void handleUploadReceiptFiles(e.target.files, 'liquidate');
+                        e.currentTarget.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-[#1B4332] text-[#1B4332] text-xs font-bold cursor-pointer hover:bg-[#EAF4EE] transition-colors">
+                    <Upload className="w-4 h-4" />
+                    <span>Upload Image File(s)</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={liqBusy}
+                      onChange={(e) => {
+                        void handleUploadReceiptFiles(e.target.files, 'liquidate');
+                        e.currentTarget.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {liqReceiptUrls.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-2.5">
+                    {liqReceiptUrls.map((url, idx) => (
+                      <div
+                        key={`liq-receipt-${idx}`}
+                        className="relative group w-20 h-20 rounded-xl overflow-hidden border border-emerald-300 bg-white shadow-xs"
+                      >
+                        <img
+                          src={url}
+                          alt={`Receipt page ${idx + 1}`}
+                          onClick={() => setPreviewReceiptUrl(url)}
+                          className="w-full h-full object-cover cursor-zoom-in"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setLiqReceiptUrls(prev => prev.filter((_, i) => i !== idx))}
+                          className="absolute top-1 right-1 bg-rose-700 text-white rounded-full p-0.5 shadow hover:bg-rose-800 cursor-pointer"
+                          title="Remove receipt image"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {liqError && (
+                <p role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-bold text-rose-800">
+                  {liqError}
+                </p>
+              )}
+
+              <div className="pt-2 flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setLiquidatingTx(null)}
+                  className="flex-1 py-2.5 text-sm font-bold bg-white hover:bg-[#F5F8F4] text-[#1B4332] border-2 border-[#B8CDBE] rounded-xl transition-all cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={liqBusy}
+                  style={{ color: '#ffffff' }}
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-[#1B4332] hover:bg-[#123326] rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle className="w-4 h-4" style={{ color: '#ffffff' }} />
+                  <span>Submit Receipt for Auditor Review</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RECEIPT PHOTO LIGHTBOX ZOOM MODAL */}
+      {previewReceiptUrl && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
+          onClick={() => setPreviewReceiptUrl(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Receipt image preview"
+        >
+          <div
+            className="relative max-w-3xl max-h-[90vh] bg-white rounded-2xl p-3 shadow-2xl overflow-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#D5CFC1]">
+              <span className="text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
+                <Receipt className="w-4 h-4 text-emerald-700" />
+                Official Receipt Digital Copy
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewReceiptUrl(null)}
+                className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+              >
+                Close ✕
+              </button>
+            </div>
+            <img
+              src={previewReceiptUrl}
+              alt="Official Receipt Full Size"
+              className="max-h-[78vh] w-auto mx-auto rounded-lg object-contain"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* THE ASSOCIATION'S OFFICIAL FINANCIAL STATEMENT — segregated exportable,
           separate from the Treasurer's other report exports. */}
       {showFinancialStatement && (
         <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm p-4 no-print">

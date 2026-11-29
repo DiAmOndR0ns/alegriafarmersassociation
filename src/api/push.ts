@@ -86,6 +86,21 @@ const AUDITOR_REVIEW_FIELDS = [
   'auditedBy',
   'auditedDate',
   'auditNotes',
+  'auditorId',
+  'auditId',
+  'auditStage',
+  'auditChecklist',
+  'approvedAmount',
+  'liquidatedAmount',
+  'varianceAmount',
+  'receiptNumber',
+  'receiptImageUrl',
+  'additionalReceiptUrls',
+  'receiptHash',
+  'liquidationOpenedDate',
+  'liquidationDeadline',
+  'receiptSubmittedBy',
+  'receiptSubmittedDate',
 ] as const;
 
 function isVicePresidentRole(role: string): boolean {
@@ -224,7 +239,8 @@ export function extractAuditorReview(
     const row = record as Record<string, unknown>;
     if (typeof row.id !== 'string' || !row.id) continue;
     const status = row.auditedStatus;
-    if (status !== 'Audited' && status !== 'Flagged') continue;
+    const hasReceiptSubmission = Boolean(row.receiptImageUrl || row.receiptNumber);
+    if (status !== 'Audited' && status !== 'Flagged' && !hasReceiptSubmission) continue;
     const review: Record<string, unknown> = { id: row.id };
     for (const field of AUDITOR_REVIEW_FIELDS) {
       if (row[field] !== undefined) review[field] = row[field];

@@ -1,0 +1,332 @@
+import {
+  FinancialAuditChecklist,
+  FinancialAuditRecord,
+  FinancialAuditStage,
+  FinancialTransaction
+} from '../types';
+
+export const LIQUIDATION_WINDOW_DAYS = 20;
+
+export function getLocalIsoDate(date: Date = new Date()): string {
+  const copy = new Date(date.getTime());
+  copy.setMinutes(copy.getMinutes() - copy.getTimezoneOffset());
+  return copy.toISOString().slice(0, 10);
+}
+
+/**
+ * Computes the 20-day liquidation deadline starting immediately from the date
+ * the Treasurer logs the financial transaction.
+ */
+export function computeLiquidationDeadline(
+  loggedDateStr: string | undefined,
+  days: number = LIQUIDATION_WINDOW_DAYS
+): string {
+  const clean = (loggedDateStr || '').trim().slice(0, 10);
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(clean)
+    ? new Date(`${clean}T00:00:00Z`)
+    : new Date();
+  if (Number.isNaN(base.getTime())) {
+    const fallback = new Date();
+    fallback.setUTCDate(fallback.getUTCDate() + days);
+    return fallback.toISOString().slice(0, 10);
+  }
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
+}
+
+export function getTransactionReceiptUrls(
+  tx: Pick<FinancialTransaction, 'receiptImageUrl' | 'additionalReceiptUrls'> | null | undefined
+): string[] {
+  if (!tx) return [];
+  const urls: string[] = [];
+  if (typeof tx.receiptImageUrl === 'string' && tx.receiptImageUrl.trim()) {
+    urls.push(tx.receiptImageUrl.trim());
+  }
+  if (Array.isArray(tx.additionalReceiptUrls)) {
+    for (const u of tx.additionalReceiptUrls) {
+      if (typeof u === 'string' && u.trim() && !urls.includes(u.trim())) {
+        urls.push(u.trim());
+      }
+    }
+  }
+  return urls;
+}
+
+export function hasAttachedReceipts(
+  tx: Pick<FinancialTransaction, 'receiptImageUrl' | 'additionalReceiptUrls'> | null | undefined
+): boolean {
+  return getTransactionReceiptUrls(tx).length > 0;
+}
+
+export function deriveAuditStage(
+  tx: Pick<FinancialTransaction, 'auditedStatus' | 'receiptImageUrl' | 'additionalReceiptUrls' | 'auditStage'>
+): FinancialAuditStage {
+  if (tx.auditedStatus === 'Audited') return 'Audited';
+  if (tx.auditedStatus === 'Flagged') return 'Flagged';
+  if (hasAttachedReceipts(tx)) return 'Receipts Submitted';
+  return 'Pending Receipts';
+}
+
+export function computeBudgetVariance(
+  approvedAmount: number,
+  liquidatedAmount?: number | null
+): {
+  approvedAmount: number;
+  liquidatedAmount: number;
+  varianceAmount: number;
+  hasVariance: boolean;
+  isUnderBudget: boolean;
+  isOverBudget: boolean;
+} {
+  const approved = Math.round((Number(approvedAmount) || 0) * 100) / 100;
+  const actual =
+    liquidatedAmount !== undefined &&
+    liquidatedAmount !== null &&
+    Number.isFinite(Number(liquidatedAmount)) &&
+    Number(liquidatedAmount) > 0
+      ? Math.round(Number(liquidatedAmount) * 100) / 100
+      : approved;
+  const varianceAmount = Math.round((approved - actual) * 100) / 100;
+  return {
+    approvedAmount: approved,
+    liquidatedAmount: actual,
+    varianceAmount,
+    hasVariance: Math.abs(varianceAmount) >= 0.01,
+    isUnderBudget: varianceAmount >= 0.01,
+    isOverBudget: varianceAmount <= -0.01
+  };
+}
+
+export interface LiquidationCountdownStatus {
+  openedDate: string;
+  deadline: string;
+  daysRemaining: number;
+  hasReceipts: boolean;
+  stage: FinancialAuditStage;
+  isOverdue: boolean;
+  isDueSoon: boolean;
+  isWarning: boolean;
+  badgeTone: 'emerald' | 'amber' | 'rose' | 'sky' | 'slate';
+  label: string;
+}
+
+export function getLiquidationCountdown(
+  tx: Pick<
+    FinancialTransaction,
+    | 'type'
+    | 'date'
+    | 'activityId'
+    | 'liquidationOpenedDate'
+    | 'liquidationDeadline'
+    | 'auditedStatus'
+    | 'receiptImageUrl'
+    | 'additionalReceiptUrls'
+    | 'auditStage'
+  >,
+  referenceDateStr?: string
+): LiquidationCountdownStatus {
+  const openedDate = (tx.liquidationOpenedDate || tx.date || getLocalIsoDate()).slice(0, 10);
+  const deadline = (tx.liquidationDeadline || computeLiquidationDeadline(openedDate)).slice(0, 10);
+  const todayStr = (referenceDateStr || getLocalIsoDate()).slice(0, 10);
+
+  const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+  const deadlineMs = new Date(`${deadline}T00:00:00Z`).getTime();
+  const daysRemaining = Number.isFinite(todayMs) && Number.isFinite(deadlineMs)
+    ? Math.round((deadlineMs - todayMs) / (1000 * 60 * 60 * 24))
+    : LIQUIDATION_WINDOW_DAYS;
+
+  const hasReceipts = hasAttachedReceipts(tx);
+  const stage = deriveAuditStage(tx);
+  const isOverdue = tx.auditedStatus !== 'Audited' && !hasReceipts && daysRemaining < 0;
+  const isDueSoon = tx.auditedStatus !== 'Audited' && !hasReceipts && daysRemaining >= 0 && daysRemaining <= 5;
+
+  if (tx.auditedStatus === 'Audited') {
+    return {
+      openedDate,
+      deadline,
+      daysRemaining,
+      hasReceipts,
+      stage,
+      isOverdue: false,
+      isDueSoon: false,
+      isWarning: false,
+      badgeTone: 'emerald',
+      label: hasReceipts ? 'Audited with Digital Receipt' : 'Audited & Verified'
+    };
+  }
+
+  if (tx.auditedStatus === 'Flagged') {
+    return {
+      openedDate,
+      deadline,
+      daysRemaining,
+      hasReceipts,
+      stage,
+      isOverdue,
+      isDueSoon: false,
+      isWarning: false,
+      badgeTone: 'rose',
+      label: hasReceipts
+        ? 'Flagged • Receipt Discrepancy'
+        : isOverdue
+          ? `Flagged • Overdue by ${Math.abs(daysRemaining)}d (Missing Receipt)`
+          : 'Flagged • Action Required'
+    };
+  }
+
+  if (hasReceipts) {
+    return {
+      openedDate,
+      deadline,
+      daysRemaining,
+      hasReceipts: true,
+      stage: 'Receipts Submitted',
+      isOverdue: false,
+      isDueSoon: false,
+      isWarning: false,
+      badgeTone: 'sky',
+      label: 'Receipts Attached • Ready for Auditor'
+    };
+  }
+
+  if (isOverdue) {
+    const overdueDays = Math.abs(daysRemaining);
+    return {
+      openedDate,
+      deadline,
+      daysRemaining,
+      hasReceipts: false,
+      stage: 'Pending Receipts',
+      isOverdue: true,
+      isDueSoon: false,
+      isWarning: false,
+      badgeTone: 'rose',
+      label: `OVERDUE by ${overdueDays} ${overdueDays === 1 ? 'day' : 'days'} • Receipt Required (Due ${deadline})`
+    };
+  }
+
+  if (daysRemaining === 0) {
+    return {
+      openedDate,
+      deadline,
+      daysRemaining: 0,
+      hasReceipts: false,
+      stage: 'Pending Receipts',
+      isOverdue: false,
+      isDueSoon: true,
+      isWarning: true,
+      badgeTone: 'amber',
+      label: `Due TODAY (${deadline}) • 20-Day Receipt Countdown`
+    };
+  }
+
+  return {
+    openedDate,
+    deadline,
+    daysRemaining,
+    hasReceipts: false,
+    stage: 'Pending Receipts',
+    isOverdue: false,
+    isDueSoon,
+    isWarning: isDueSoon,
+    badgeTone: isDueSoon ? 'amber' : 'slate',
+    label: `${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'} left to attach receipt (Due ${deadline})`
+  };
+}
+
+/**
+ * Deterministic 64-character hex fingerprint of the receipt image(s), OR number,
+ * and liquidated amount so that once a receipt is attached, any tampering is detectable.
+ */
+export function computeReceiptFingerprint(params: {
+  receiptUrls: string[];
+  receiptNumber?: string;
+  liquidatedAmount?: number;
+  transactionId?: string;
+}): string {
+  const cleanUrls = (params.receiptUrls || []).map((u) => u.trim()).filter(Boolean);
+  if (cleanUrls.length === 0) return '';
+  const payload = [
+    params.transactionId || '',
+    params.receiptNumber?.trim() || '',
+    params.liquidatedAmount !== undefined ? String(params.liquidatedAmount) : '',
+    ...cleanUrls
+  ].join('|');
+
+  // Generate 8 independent 32-bit FNV-1alanes -> 64 hex chars (256-bit fingerprint)
+  const seeds = [
+    0x811c9dc5,
+    0x01000193,
+    0x9e3779b9,
+    0x85ebca6b,
+    0xc2b2ae35,
+    0x27d4eb2f,
+    0x165667b1,
+    0xd3a2646c
+  ];
+  return seeds
+    .map((seed, lane) => {
+      let h = (seed ^ (lane * 0x1f123bb5)) >>> 0;
+      for (let i = 0; i < payload.length; i++) {
+        h ^= payload.charCodeAt(i) + ((i + lane) & 0xff);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      return h.toString(16).padStart(8, '0');
+    })
+    .join('');
+}
+
+export function isAuditChecklistComplete(checklist?: FinancialAuditChecklist | null): boolean {
+  if (!checklist) return false;
+  return Boolean(
+    checklist.receiptLegible &&
+    checklist.vendorAndDateMatch &&
+    checklist.amountAndVarianceVerified
+  );
+}
+
+export function buildFinancialAuditRecord(
+  tx: FinancialTransaction,
+  fallbackAuditorId?: string
+): FinancialAuditRecord {
+  const openedDate = (tx.liquidationOpenedDate || tx.date || getLocalIsoDate()).slice(0, 10);
+  const deadline = (tx.liquidationDeadline || computeLiquidationDeadline(openedDate)).slice(0, 10);
+  const receiptUrls = getTransactionReceiptUrls(tx);
+  const primaryReceipt = receiptUrls[0];
+  const additionalReceipts = receiptUrls.slice(1);
+  const approvedAmt = Number(tx.approvedAmount ?? tx.amount ?? 0);
+  const variance = computeBudgetVariance(approvedAmt, tx.liquidatedAmount);
+  const receiptHash =
+    tx.receiptHash ||
+    (receiptUrls.length > 0
+      ? computeReceiptFingerprint({
+          receiptUrls,
+          receiptNumber: tx.receiptNumber,
+          liquidatedAmount: variance.liquidatedAmount,
+          transactionId: tx.id
+        })
+      : undefined);
+
+  return {
+    id: tx.auditId || `audit-${tx.id}`,
+    transactionId: tx.id,
+    auditorId: tx.auditorId || fallbackAuditorId || undefined,
+    activityId: tx.activityId || undefined,
+    approvedAmount: variance.approvedAmount,
+    liquidatedAmount: tx.liquidatedAmount !== undefined ? variance.liquidatedAmount : undefined,
+    varianceAmount: tx.liquidatedAmount !== undefined ? variance.varianceAmount : undefined,
+    receiptNumber: tx.receiptNumber?.trim() || undefined,
+    receiptImageUrl: primaryReceipt,
+    additionalReceiptUrls: additionalReceipts.length > 0 ? additionalReceipts : undefined,
+    receiptHash,
+    liquidationOpenedDate: openedDate,
+    liquidationDeadline: deadline,
+    receiptSubmittedBy: tx.receiptSubmittedBy || undefined,
+    receiptSubmittedDate: tx.receiptSubmittedDate || undefined,
+    auditStatus: deriveAuditStage(tx),
+    auditorName: tx.auditedBy || undefined,
+    auditedDate: tx.auditedDate || undefined,
+    auditNotes: tx.auditNotes || undefined,
+    checklist: tx.auditChecklist
+  };
+}

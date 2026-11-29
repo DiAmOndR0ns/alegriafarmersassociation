@@ -38,6 +38,14 @@ import ConfirmationModal from './components/ConfirmationModal';
 import { useDatabaseStatus } from './hooks/useDatabaseStatus';
 import { buildAuditChain, hashPassword, verifyPassword, sanitizeUserForStorage } from './utils/audit';
 import { isActivityOpenForExpenses } from './utils/activityExpenses';
+import {
+  computeBudgetVariance,
+  computeLiquidationDeadline,
+  computeReceiptFingerprint,
+  deriveAuditStage,
+  getLocalIsoDate
+} from './utils/financialAudit';
+import type { FinancialAuditChecklist } from './types';
 import { generateInitialPassword, getPasswordExpiryStatus, hashPassword as hashPolicyPassword, isLegacyPasswordHash, validatePasswordPolicy } from './utils/passwordPolicy';
 import { LanguageToggle } from './i18n/LanguageContext';
 import { clearSecureItems, getSecureItem, migrateSecureItems, removeSecureItem, setSecureItem } from './utils/secureStorage';
@@ -2547,9 +2555,56 @@ export default function App() {
       }
     }
     const { assetPurchase, ...cleanTxData } = txData;
+    const loggedDate = cleanTxData.date || getLocalIsoDate();
+    const liquidationDeadline =
+      cleanTxData.liquidationDeadline || computeLiquidationDeadline(loggedDate);
+    const receiptUrls = [
+      cleanTxData.receiptImageUrl,
+      ...(Array.isArray(cleanTxData.additionalReceiptUrls) ? cleanTxData.additionalReceiptUrls : [])
+    ].filter((u): u is string => typeof u === 'string' && Boolean(u.trim()));
+    const approvedAmount = Number(cleanTxData.approvedAmount ?? cleanTxData.amount ?? 0);
+    const variance =
+      cleanTxData.liquidatedAmount !== undefined
+        ? computeBudgetVariance(approvedAmount, cleanTxData.liquidatedAmount)
+        : null;
+    const txId = `tx-${Date.now()}`;
+    const receiptHash =
+      receiptUrls.length > 0
+        ? computeReceiptFingerprint({
+            receiptUrls,
+            receiptNumber: cleanTxData.receiptNumber,
+            liquidatedAmount: variance ? variance.liquidatedAmount : approvedAmount,
+            transactionId: txId
+          })
+        : undefined;
     const newTx: FinancialTransaction = {
       ...cleanTxData,
-      id: `tx-${Date.now()}`,
+      id: txId,
+      auditId: `audit-${txId}`,
+      approvedAmount,
+      ...(variance
+        ? {
+            liquidatedAmount: variance.liquidatedAmount,
+            varianceAmount: variance.varianceAmount,
+            amount: variance.liquidatedAmount
+          }
+        : {}),
+      liquidationOpenedDate: loggedDate,
+      liquidationDeadline,
+      ...(receiptUrls.length > 0
+        ? {
+            receiptImageUrl: receiptUrls[0],
+            additionalReceiptUrls: receiptUrls.slice(1),
+            receiptHash,
+            receiptSubmittedBy:
+              cleanTxData.receiptSubmittedBy ||
+              (currentUser ? `${currentUser.role.replace('_', ' ')} (${currentUser.name})` : 'Treasurer'),
+            receiptSubmittedDate: getLocalIsoDate(),
+            auditStage: 'Receipts Submitted' as const
+          }
+        : {
+            auditStage: 'Pending Receipts' as const
+          }),
       auditedStatus: 'Unaudited'
     };
     const updated = [newTx, ...transactions];
@@ -2701,29 +2756,195 @@ export default function App() {
     }
   };
 
-  const handleAuditTransaction = (id: string, status: 'Audited' | 'Flagged', notes: string) => {
+  const handleSubmitTransactionReceipt = (
+    id: string,
+    payload: {
+      receiptNumber?: string;
+      receiptImageUrl: string;
+      additionalReceiptUrls?: string[];
+      liquidatedAmount?: number;
+      notes?: string;
+    }
+  ) => {
+    const canSubmitReceipts =
+      isTreasurerAuthorized(currentUser?.role) ||
+      currentUser?.role === 'Auditor' ||
+      currentUser?.role === 'President';
+    if (!canSubmitReceipts) {
+      showToastMessage('Only the Treasurer, Assistant Treasurer, Auditor, or President may attach official receipts.', 'error');
+      return;
+    }
+    const target = transactions.find(t => t.id === id);
+    if (!target) return;
+
+    const allUrls = [
+      payload.receiptImageUrl,
+      ...(Array.isArray(payload.additionalReceiptUrls) ? payload.additionalReceiptUrls : [])
+    ]
+      .map(u => (typeof u === 'string' ? u.trim() : ''))
+      .filter(Boolean);
+    if (allUrls.length === 0) {
+      showToastMessage('Attach or capture at least one receipt image.', 'error');
+      return;
+    }
+
+    const baseApproved = Number(target.approvedAmount ?? target.amount ?? 0);
+    const variance = computeBudgetVariance(baseApproved, payload.liquidatedAmount);
+    const receiptHash = computeReceiptFingerprint({
+      receiptUrls: allUrls,
+      receiptNumber: payload.receiptNumber,
+      liquidatedAmount: variance.liquidatedAmount,
+      transactionId: id
+    });
+    const submittedBy = currentUser
+      ? `${currentUser.role.replace('_', ' ')} (${currentUser.name})`
+      : `Treasurer (${getOfficerName('Treasurer')})`;
+    const submittedDate = getLocalIsoDate();
+
+    const updated = transactions.map(t => {
+      if (t.id !== id) return t;
+      const nextStatus = t.auditedStatus === 'Flagged' ? ('Unaudited' as const) : t.auditedStatus;
+      return {
+        ...t,
+        auditId: t.auditId || `audit-${t.id}`,
+        approvedAmount: variance.approvedAmount,
+        liquidatedAmount: variance.liquidatedAmount,
+        varianceAmount: variance.varianceAmount,
+        amount: variance.liquidatedAmount,
+        receiptNumber: payload.receiptNumber?.trim() || t.receiptNumber,
+        receiptImageUrl: allUrls[0],
+        additionalReceiptUrls: allUrls.slice(1),
+        receiptHash,
+        receiptSubmittedBy: submittedBy,
+        receiptSubmittedDate: submittedDate,
+        liquidationOpenedDate: t.liquidationOpenedDate || t.date,
+        liquidationDeadline: t.liquidationDeadline || computeLiquidationDeadline(t.date),
+        auditedStatus: nextStatus,
+        auditStage: nextStatus === 'Audited' ? ('Audited' as const) : ('Receipts Submitted' as const)
+      };
+    });
+
+    setTransactions(updated);
+    updateStorage('bafa_transactions', updated);
+
+    let updatedFunds: OrganizationFund[] | undefined;
+    if (target.fundSource) {
+      updatedFunds = computeFundBalances(funds, updated);
+      setFunds(updatedFunds);
+      updateStorage('bafa_funds', updatedFunds);
+    }
+
+    const varianceSummary = variance.hasVariance
+      ? ` (Approved: PHP ${variance.approvedAmount.toLocaleString()} → Actual: PHP ${variance.liquidatedAmount.toLocaleString()}, Variance: PHP ${variance.varianceAmount.toLocaleString()})`
+      : '';
+
+    if (isOnline) {
+      logAction(
+        'Submitted Official Receipt & Liquidation',
+        `Attached ${allUrls.length} receipt photo(s) for "${target.description}"${payload.receiptNumber ? ` (OR #${payload.receiptNumber.trim()})` : ''}${varianceSummary}. SHA-256: ${receiptHash.slice(0, 16)}...`
+      );
+      showToastMessage('Official receipt photo(s) and liquidation saved! Ready for Auditor verification.', 'success');
+      if (currentUser?.role === 'Auditor') {
+        pushAllDataToCloud(
+          { financialTransactions: updated.filter(t => t.id === id) },
+          { silent: true, scope: 'auditorReview' }
+        );
+      } else {
+        pushAllDataToCloud(
+          {
+            financialTransactions: updated,
+            ...(updatedFunds ? { funds: updatedFunds } : {})
+          },
+          { silent: true, source: 'Receipt Liquidation Submitted' }
+        );
+      }
+    } else {
+      addToSyncQueue('update', 'transaction', updated.find(t => t.id === id));
+      showToastMessage('Receipt saved offline. Will sync when online.', 'info');
+    }
+  };
+
+  const handleAuditTransaction = (
+    id: string,
+    status: 'Audited' | 'Flagged',
+    notes: string,
+    auditDetails?: {
+      receiptNumber?: string;
+      receiptImageUrl?: string;
+      additionalReceiptUrls?: string[];
+      liquidatedAmount?: number;
+      checklist?: FinancialAuditChecklist;
+    }
+  ) => {
+    const targetTx = transactions.find(t => t.id === id);
     const updated = transactions.map(t => {
       if (t.id === id) {
-        return {
+        const mergedUrls = [
+          auditDetails?.receiptImageUrl ?? t.receiptImageUrl,
+          ...(auditDetails?.additionalReceiptUrls ?? t.additionalReceiptUrls ?? [])
+        ]
+          .map(u => (typeof u === 'string' ? u.trim() : ''))
+          .filter(Boolean);
+        const baseApproved = Number(t.approvedAmount ?? t.amount ?? 0);
+        const rawLiquidated = auditDetails?.liquidatedAmount ?? t.liquidatedAmount;
+        const variance =
+          rawLiquidated !== undefined ? computeBudgetVariance(baseApproved, rawLiquidated) : null;
+        const cleanOr = auditDetails?.receiptNumber?.trim() || t.receiptNumber;
+        const receiptHash =
+          mergedUrls.length > 0
+            ? computeReceiptFingerprint({
+                receiptUrls: mergedUrls,
+                receiptNumber: cleanOr,
+                liquidatedAmount: variance ? variance.liquidatedAmount : baseApproved,
+                transactionId: t.id
+              })
+            : t.receiptHash;
+        const todayStr = getLocalIsoDate();
+        const nextTx: FinancialTransaction = {
           ...t,
+          auditId: t.auditId || `audit-${t.id}`,
+          auditorId: currentUser?.id || t.auditorId,
           auditedStatus: status,
           auditedBy: `Auditor (${getOfficerName('Auditor')})`,
-          auditedDate: new Date().toISOString().split('T')[0],
-          auditNotes: notes
+          auditedDate: todayStr,
+          auditNotes: notes,
+          liquidationOpenedDate: t.liquidationOpenedDate || t.date,
+          liquidationDeadline: t.liquidationDeadline || computeLiquidationDeadline(t.date),
+          ...(cleanOr ? { receiptNumber: cleanOr } : {}),
+          ...(mergedUrls.length > 0
+            ? {
+                receiptImageUrl: mergedUrls[0],
+                additionalReceiptUrls: mergedUrls.slice(1),
+                receiptHash,
+                receiptSubmittedBy: t.receiptSubmittedBy || `Auditor (${getOfficerName('Auditor')})`,
+                receiptSubmittedDate: t.receiptSubmittedDate || todayStr
+              }
+            : {}),
+          ...(variance
+            ? {
+                approvedAmount: variance.approvedAmount,
+                liquidatedAmount: variance.liquidatedAmount,
+                varianceAmount: variance.varianceAmount
+              }
+            : {}),
+          ...(auditDetails?.checklist ? { auditChecklist: auditDetails.checklist } : {})
         };
+        nextTx.auditStage = deriveAuditStage(nextTx);
+        return nextTx;
       }
       return t;
     });
     setTransactions(updated);
     updateStorage('bafa_transactions', updated);
 
-    const targetTx = transactions.find(t => t.id === id);
-    const txDescStr = targetTx ? `PHP ${targetTx.amount} (${targetTx.category})` : 'Transaction';
+    const auditedRow = updated.find(t => t.id === id);
+    const txDescStr = targetTx ? `PHP ${targetTx.amount.toLocaleString()} (${targetTx.category})` : 'Transaction';
+    const hashSuffix = auditedRow?.receiptHash ? ` [Receipt SHA-256: ${auditedRow.receiptHash.slice(0, 16)}...]` : '';
 
     if (isOnline) {
       logAction(
         status === 'Audited' ? 'Audited & Verified' : 'Flagged Audit Discrepancy',
-        `${status === 'Audited' ? 'Verified' : 'Flagged'} ledger item: ${txDescStr}. Comments: "${notes}"`
+        `${status === 'Audited' ? 'Verified' : 'Flagged'} ledger item: ${txDescStr}${auditedRow?.receiptNumber ? ` (OR #${auditedRow.receiptNumber})` : ''}. Comments: "${notes}"${hashSuffix}`
       );
       showToastMessage(`Audit submitted: marked as ${status}.`);
       // Send only the audited record. A full snapshot would carry `funds`, which the
@@ -5481,6 +5702,7 @@ export default function App() {
                     livestockIgp={livestockIgp}
                     inventory={inventory}
                     onAddTransaction={handleAddTransaction}
+                    onSubmitReceipt={handleSubmitTransactionReceipt}
                     onDeleteTransaction={handleDeleteTransaction}
                     onAddFund={handleAddFund}
                     onDeleteFund={handleDeleteFund}
@@ -5508,12 +5730,14 @@ export default function App() {
                     meetings={meetings}
                     livestockIgp={livestockIgp}
                     onAuditTransaction={handleAuditTransaction}
+                    onSubmitReceipt={handleSubmitTransactionReceipt}
                     onOpenReportModal={() => setShowReportModal(true)}
                     inventory={inventory}
                     products={products}
                     onUpdateInventory={handleUpdateInventoryItem}
                     onPublishRentalProduct={handlePublishRentalProduct}
                     auditorName={`Auditor (${getOfficerName('Auditor')})`}
+                    users={users}
                   />
                 )}
 

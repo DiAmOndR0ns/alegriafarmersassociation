@@ -9,7 +9,13 @@ import {
   sumEggSizeBreakdown
 } from '../utils/eggInventory';
 import { deriveIgpLivestockInventory } from '../utils/igpInventory';
-import type { MembershipPayment, MembershipYearSnapshot } from '../types';
+import type { FinancialAuditRecord, MembershipPayment, MembershipYearSnapshot } from '../types';
+import {
+  computeBudgetVariance,
+  computeLiquidationDeadline,
+  computeReceiptFingerprint,
+  deriveAuditStage
+} from '../utils/financialAudit';
 import { getInitialFund } from '../utils/fundBalance';
 import { cleanDateString, cleanNumber, cleanText, cleanTextList, safeImageUrl } from './sanitize';
 
@@ -824,6 +830,55 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE inventory VALIDATE CONSTRAINT inventory_meeting_id_fkey; `,
     `CREATE INDEX IF NOT EXISTS financial_transactions_activity_id_idx ON financial_transactions(activity_id); `,
     `CREATE INDEX IF NOT EXISTS financial_transactions_meeting_id_idx ON financial_transactions(meeting_id); `,
+    `CREATE TABLE IF NOT EXISTS financial_audits(
+    id VARCHAR(100) PRIMARY KEY,
+    transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
+    auditor_id VARCHAR(100) REFERENCES users(id) ON DELETE SET NULL,
+    activity_id VARCHAR(100) REFERENCES activities(id) ON DELETE SET NULL,
+    approved_amount NUMERIC NOT NULL DEFAULT 0,
+    liquidated_amount NUMERIC,
+    variance_amount NUMERIC,
+    receipt_number VARCHAR(100),
+    receipt_image_url TEXT,
+    additional_receipt_urls JSONB DEFAULT '[]'::jsonb,
+    receipt_hash VARCHAR(128),
+    liquidation_opened_date VARCHAR(50),
+    liquidation_deadline VARCHAR(50),
+    receipt_submitted_by TEXT,
+    receipt_submitted_date VARCHAR(50),
+    audit_status VARCHAR(50) NOT NULL DEFAULT 'Pending Receipts',
+    auditor_name TEXT,
+    audited_date VARCHAR(50),
+    audit_notes TEXT,
+    checklist JSONB
+  ); `,
+    `CREATE INDEX IF NOT EXISTS financial_audits_transaction_id_idx ON financial_audits(transaction_id); `,
+    `CREATE INDEX IF NOT EXISTS financial_audits_auditor_id_idx ON financial_audits(auditor_id); `,
+    `CREATE INDEX IF NOT EXISTS financial_audits_activity_id_idx ON financial_audits(activity_id); `,
+    `INSERT INTO financial_audits(
+      id, transaction_id, activity_id, approved_amount, liquidation_opened_date, liquidation_deadline,
+      audit_status, auditor_name, audited_date, audit_notes
+    )
+    SELECT
+      'audit-' || ft.id,
+      ft.id,
+      CASE WHEN ft.activity_id IS NOT NULL AND EXISTS (SELECT 1 FROM activities a WHERE a.id = ft.activity_id) THEN ft.activity_id ELSE NULL END,
+      COALESCE(ft.amount, 0),
+      ft.date,
+      COALESCE(NULLIF(ft.liquidation_deadline, ''), ft.date),
+      CASE
+        WHEN ft.audited_status = 'Audited' THEN 'Audited'
+        WHEN ft.audited_status = 'Flagged' THEN 'Flagged'
+        ELSE 'Pending Receipts'
+      END,
+      ft.audited_by,
+      ft.audited_date,
+      ft.audit_notes
+    FROM financial_transactions ft
+    WHERE NOT EXISTS (
+      SELECT 1 FROM financial_audits fa WHERE fa.transaction_id = ft.id
+    )
+    ON CONFLICT (transaction_id) DO NOTHING; `,
     `CREATE INDEX IF NOT EXISTS inventory_catalog_product_id_idx ON inventory(catalog_product_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_purchase_transaction_id_idx ON inventory(purchase_transaction_id); `,
     `CREATE INDEX IF NOT EXISTS inventory_activity_id_idx ON inventory(activity_id); `,
@@ -1122,7 +1177,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
   );
   `);
 
-    // 5. Financial Transactions
+    // 5. Financial Transactions & Financial Audits (with FK to users & financial_transactions)
     await client.query(`
       CREATE TABLE IF NOT EXISTS financial_transactions(
     id VARCHAR(100) PRIMARY KEY,
@@ -1140,6 +1195,30 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     audited_by TEXT,
     audited_date VARCHAR(50),
     audit_notes TEXT
+  );
+  `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS financial_audits(
+    id VARCHAR(100) PRIMARY KEY,
+    transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
+    auditor_id VARCHAR(100) REFERENCES users(id) ON DELETE SET NULL,
+    activity_id VARCHAR(100) REFERENCES activities(id) ON DELETE SET NULL,
+    approved_amount NUMERIC NOT NULL DEFAULT 0,
+    liquidated_amount NUMERIC,
+    variance_amount NUMERIC,
+    receipt_number VARCHAR(100),
+    receipt_image_url TEXT,
+    additional_receipt_urls JSONB DEFAULT '[]'::jsonb,
+    receipt_hash VARCHAR(128),
+    liquidation_opened_date VARCHAR(50),
+    liquidation_deadline VARCHAR(50),
+    receipt_submitted_by TEXT,
+    receipt_submitted_date VARCHAR(50),
+    audit_status VARCHAR(50) NOT NULL DEFAULT 'Pending Receipts',
+    auditor_name TEXT,
+    audited_date VARCHAR(50),
+    audit_notes TEXT,
+    checklist JSONB
   );
   `);
     // President sign-off on audited financial records (Auditor → President).
@@ -1761,7 +1840,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       pmRes,
       delRes,
       payRes,
-      snapRes
+      snapRes,
+      auditsRes
     ] = await Promise.all([
       client.query('SELECT * FROM users ORDER BY name ASC'),
       client.query('SELECT * FROM members ORDER BY name ASC'),
@@ -1783,7 +1863,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       safeQuery('SELECT * FROM pending_members ORDER BY joined_date DESC, name ASC'),
       safeQuery('SELECT * FROM delegation_requests ORDER BY requested_date DESC'),
       safeQuery('SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC'),
-      safeQuery('SELECT * FROM membership_year_snapshots ORDER BY year DESC')
+      safeQuery('SELECT * FROM membership_year_snapshots ORDER BY year DESC'),
+      safeQuery('SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC')
     ]);
     const hogRes = hogQuery.rows.length > 0 ? hogQuery : await client.query('SELECT * FROM afa_igp LIMIT 1');
 
@@ -2019,28 +2100,79 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       status: r.status
     }));
 
-    const transactions = transactionsRes.rows.map(r => ({
+    const financialAudits: FinancialAuditRecord[] = auditsRes.rows.map(r => ({
       id: r.id,
-      type: r.type,
-      category: r.category,
-      amount: Number(r.amount || 0),
-      date: r.date,
-      description: r.description,
-      recordedBy: r.recorded_by,
-      activityId: r.activity_id,
-      meetingId: r.meeting_id || undefined,
-      fundSource: r.fund_source,
-      auditedStatus: r.audited_status,
-      auditedBy: r.audited_by,
-      auditedDate: r.audited_date,
-      auditNotes: r.audit_notes,
-      purpose: r.purpose || undefined,
-      liquidationDeadline: r.liquidation_deadline || undefined,
-      presidentApprovalStatus: r.president_approval_status || undefined,
-      presidentApprovedBy: r.president_approved_by || undefined,
-      presidentApprovedDate: r.president_approved_date || undefined,
-      presidentApprovalRemarks: r.president_approval_remarks || undefined
+      transactionId: r.transaction_id,
+      auditorId: r.auditor_id || undefined,
+      activityId: r.activity_id || undefined,
+      approvedAmount: Number(r.approved_amount ?? 0),
+      liquidatedAmount: r.liquidated_amount == null ? undefined : Number(r.liquidated_amount),
+      varianceAmount: r.variance_amount == null ? undefined : Number(r.variance_amount),
+      receiptNumber: r.receipt_number || undefined,
+      receiptImageUrl: r.receipt_image_url || undefined,
+      additionalReceiptUrls: Array.isArray(r.additional_receipt_urls) ? r.additional_receipt_urls : undefined,
+      receiptHash: r.receipt_hash || undefined,
+      liquidationOpenedDate: r.liquidation_opened_date || '',
+      liquidationDeadline: r.liquidation_deadline || '',
+      receiptSubmittedBy: r.receipt_submitted_by || undefined,
+      receiptSubmittedDate: r.receipt_submitted_date || undefined,
+      auditStatus: (['Pending Receipts', 'Receipts Submitted', 'Audited', 'Flagged'].includes(r.audit_status)
+        ? r.audit_status
+        : 'Pending Receipts') as FinancialAuditRecord['auditStatus'],
+      auditorName: r.auditor_name || undefined,
+      auditedDate: r.audited_date || undefined,
+      auditNotes: r.audit_notes || undefined,
+      checklist: r.checklist && typeof r.checklist === 'object' ? r.checklist : undefined
     }));
+    const auditByTxId = new Map<string, FinancialAuditRecord>();
+    for (const a of financialAudits) {
+      if (a.transactionId) auditByTxId.set(a.transactionId, a);
+    }
+
+    const transactions = transactionsRes.rows.map(r => {
+      const linkedAudit = auditByTxId.get(r.id);
+      const openedDate = linkedAudit?.liquidationOpenedDate || r.date || '';
+      const deadline =
+        linkedAudit?.liquidationDeadline ||
+        r.liquidation_deadline ||
+        (openedDate ? computeLiquidationDeadline(openedDate) : undefined);
+      return {
+        id: r.id,
+        type: r.type,
+        category: r.category,
+        amount: Number(r.amount || 0),
+        date: r.date,
+        description: r.description,
+        recordedBy: r.recorded_by,
+        activityId: r.activity_id,
+        meetingId: r.meeting_id || undefined,
+        fundSource: r.fund_source,
+        auditedStatus: r.audited_status,
+        auditorId: linkedAudit?.auditorId || undefined,
+        auditedBy: r.audited_by || linkedAudit?.auditorName,
+        auditedDate: r.audited_date || linkedAudit?.auditedDate,
+        auditNotes: r.audit_notes || linkedAudit?.auditNotes,
+        purpose: r.purpose || undefined,
+        liquidationOpenedDate: openedDate || undefined,
+        liquidationDeadline: deadline || undefined,
+        auditId: linkedAudit?.id,
+        auditStage: linkedAudit?.auditStatus,
+        approvedAmount: linkedAudit?.approvedAmount ?? Number(r.amount || 0),
+        liquidatedAmount: linkedAudit?.liquidatedAmount,
+        varianceAmount: linkedAudit?.varianceAmount,
+        receiptNumber: linkedAudit?.receiptNumber,
+        receiptImageUrl: linkedAudit?.receiptImageUrl,
+        additionalReceiptUrls: linkedAudit?.additionalReceiptUrls,
+        receiptHash: linkedAudit?.receiptHash,
+        receiptSubmittedBy: linkedAudit?.receiptSubmittedBy,
+        receiptSubmittedDate: linkedAudit?.receiptSubmittedDate,
+        auditChecklist: linkedAudit?.checklist,
+        presidentApprovalStatus: r.president_approval_status || undefined,
+        presidentApprovedBy: r.president_approved_by || undefined,
+        presidentApprovedDate: r.president_approved_date || undefined,
+        presidentApprovalRemarks: r.president_approval_remarks || undefined
+      };
+    });
 
     const announcements = announcementsRes.rows.map(r => ({
       id: r.id,
@@ -2161,6 +2293,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       resolutions,
       transactions,
       financialTransactions: transactions,
+      financialAudits,
       announcements,
       logs,
       systemLogs: logs,
@@ -2813,9 +2946,136 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     // A President push carries approval-only rows (id + presidentApproval*). Those
     // must update the sign-off columns and nothing else, so the Treasurer's
     // amounts and fund sources are never overwritten by an approval action.
+    // Helper to upsert the normalized `financial_audits` row (with FKs to financial_transactions, users, and activities)
+    const upsertFinancialAuditForTx = async (tx: any) => {
+      if (!tx?.id) return;
+      const txRowRes = await client.query(
+        'SELECT id, amount, date, activity_id, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes FROM financial_transactions WHERE id = $1 LIMIT 1',
+        [tx.id]
+      );
+      const dbTx = txRowRes.rows[0];
+      if (!dbTx) return;
+
+      let resolvedAuditorId: string | null = null;
+      const candidateAuditorId = cleanText(tx.auditorId, 100);
+      if (candidateAuditorId) {
+        const uRes = await client.query('SELECT id FROM users WHERE id = $1 LIMIT 1', [candidateAuditorId]);
+        if (uRes.rows[0]?.id) resolvedAuditorId = uRes.rows[0].id;
+      }
+      if (!resolvedAuditorId) {
+        const auditorRes = await client.query(
+          "SELECT id FROM users WHERE lower(replace(role, ' ', '_')) = 'auditor' LIMIT 1"
+        );
+        if (auditorRes.rows[0]?.id) resolvedAuditorId = auditorRes.rows[0].id;
+      }
+
+      let resolvedActivityId: string | null = dbTx.activity_id || null;
+      if (resolvedActivityId) {
+        const actRes = await client.query('SELECT id FROM activities WHERE id = $1 LIMIT 1', [resolvedActivityId]);
+        if (!actRes.rows[0]?.id) resolvedActivityId = null;
+      }
+
+      const approvedAmt = Number(tx.approvedAmount ?? dbTx.amount ?? 0);
+      const rawLiquidated =
+        tx.liquidatedAmount !== undefined && tx.liquidatedAmount !== null && Number.isFinite(Number(tx.liquidatedAmount))
+          ? Number(tx.liquidatedAmount)
+          : null;
+      const variance = rawLiquidated !== null ? computeBudgetVariance(approvedAmt, rawLiquidated) : null;
+      const openedDate = cleanDateString(tx.liquidationOpenedDate || dbTx.date, 50) || dbTx.date || '';
+      const deadline =
+        cleanDateString(tx.liquidationDeadline || dbTx.liquidation_deadline, 50) ||
+        (openedDate ? computeLiquidationDeadline(openedDate) : null);
+
+      const primaryImg = safeImageUrl(tx.receiptImageUrl);
+      const extraImgs = Array.isArray(tx.additionalReceiptUrls)
+        ? tx.additionalReceiptUrls
+            .map((u: unknown) => safeImageUrl(typeof u === 'string' ? u : undefined))
+            .filter((u: string | null): u is string => Boolean(u))
+        : [];
+      const allUrls = [primaryImg, ...extraImgs].filter((u): u is string => Boolean(u));
+      const cleanOrNo = cleanText(tx.receiptNumber, 100);
+      const computedHash =
+        cleanText(tx.receiptHash, 128) ||
+        (allUrls.length > 0
+          ? computeReceiptFingerprint({
+              receiptUrls: allUrls,
+              receiptNumber: cleanOrNo || undefined,
+              liquidatedAmount: variance?.liquidatedAmount,
+              transactionId: tx.id
+            })
+          : null);
+
+      const effectiveAuditedStatus = tx.auditedStatus || dbTx.audited_status || 'Unaudited';
+      const stage = deriveAuditStage({
+        auditedStatus: effectiveAuditedStatus,
+        receiptImageUrl: primaryImg || undefined,
+        additionalReceiptUrls: extraImgs
+      });
+
+      const auditId = cleanText(tx.auditId, 100) || `audit-${tx.id}`;
+      await client.query(
+        `INSERT INTO financial_audits (
+          id, transaction_id, auditor_id, activity_id, approved_amount, liquidated_amount, variance_amount,
+          receipt_number, receipt_image_url, additional_receipt_urls, receipt_hash,
+          liquidation_opened_date, liquidation_deadline, receipt_submitted_by, receipt_submitted_date,
+          audit_status, auditor_name, audited_date, audit_notes, checklist
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10::jsonb, $11,
+          $12, $13, $14, $15,
+          $16, $17, $18, $19, $20::jsonb
+        )
+        ON CONFLICT (transaction_id) DO UPDATE SET
+          auditor_id = COALESCE(EXCLUDED.auditor_id, financial_audits.auditor_id),
+          activity_id = COALESCE(EXCLUDED.activity_id, financial_audits.activity_id),
+          approved_amount = COALESCE(EXCLUDED.approved_amount, financial_audits.approved_amount),
+          liquidated_amount = COALESCE(EXCLUDED.liquidated_amount, financial_audits.liquidated_amount),
+          variance_amount = COALESCE(EXCLUDED.variance_amount, financial_audits.variance_amount),
+          receipt_number = COALESCE(EXCLUDED.receipt_number, financial_audits.receipt_number),
+          receipt_image_url = COALESCE(EXCLUDED.receipt_image_url, financial_audits.receipt_image_url),
+          additional_receipt_urls = CASE
+            WHEN jsonb_array_length(EXCLUDED.additional_receipt_urls) > 0 THEN EXCLUDED.additional_receipt_urls
+            ELSE financial_audits.additional_receipt_urls
+          END,
+          receipt_hash = COALESCE(EXCLUDED.receipt_hash, financial_audits.receipt_hash),
+          liquidation_opened_date = COALESCE(EXCLUDED.liquidation_opened_date, financial_audits.liquidation_opened_date),
+          liquidation_deadline = COALESCE(EXCLUDED.liquidation_deadline, financial_audits.liquidation_deadline),
+          receipt_submitted_by = COALESCE(EXCLUDED.receipt_submitted_by, financial_audits.receipt_submitted_by),
+          receipt_submitted_date = COALESCE(EXCLUDED.receipt_submitted_date, financial_audits.receipt_submitted_date),
+          audit_status = EXCLUDED.audit_status,
+          auditor_name = COALESCE(EXCLUDED.auditor_name, financial_audits.auditor_name),
+          audited_date = COALESCE(EXCLUDED.audited_date, financial_audits.audited_date),
+          audit_notes = COALESCE(EXCLUDED.audit_notes, financial_audits.audit_notes),
+          checklist = COALESCE(EXCLUDED.checklist, financial_audits.checklist);`,
+        [
+          auditId,
+          tx.id,
+          resolvedAuditorId,
+          resolvedActivityId,
+          cleanNumber(approvedAmt),
+          variance ? cleanNumber(variance.liquidatedAmount) : null,
+          variance ? Number(variance.varianceAmount) : null,
+          cleanOrNo,
+          primaryImg,
+          JSON.stringify(extraImgs),
+          computedHash,
+          openedDate || null,
+          deadline || null,
+          cleanText(tx.receiptSubmittedBy, 200),
+          cleanDateString(tx.receiptSubmittedDate, 50),
+          stage,
+          cleanText(tx.auditedBy || dbTx.audited_by, 200),
+          cleanDateString(tx.auditedDate || dbTx.audited_date, 50),
+          cleanText(tx.auditNotes || dbTx.audit_notes, 2000),
+          tx.auditChecklist && typeof tx.auditChecklist === 'object' ? JSON.stringify(tx.auditChecklist) : null
+        ]
+      );
+    };
+
     const rawTxList = state.financialTransactions || state.transactions;
     if (rawTxList && Array.isArray(rawTxList) && state.auditorReviewOnly === true) {
-      // Auditor step: verify the ledger entry. Amounts and fund sources are untouched.
+      // Auditor step: verify the ledger entry and update the linked financial_audits row.
       for (const tx of rawTxList) {
         if (!tx?.id || deletedTxIds.has(tx.id)) continue;
         await client.query(`
@@ -2829,6 +3089,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           tx.id, tx.auditedStatus || null, tx.auditedBy || null,
           tx.auditedDate || null, tx.auditNotes || null
         ]);
+        await upsertFinancialAuditForTx(tx);
       }
       console.log('[DB DEBUG] Auditor financial reviews saved');
     } else if (rawTxList && Array.isArray(rawTxList) && state.presidentApprovalOnly === true) {
@@ -2887,6 +3148,9 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           }
           if (!existingMeetingIds.has(meetingId)) meetingId = null;
         }
+        const resolvedDeadline =
+          cleanDateString(tx.liquidationDeadline, 50) ||
+          (tx.date ? computeLiquidationDeadline(String(tx.date)) : null);
         await client.query(`
           INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id)
   VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
@@ -2910,13 +3174,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           tx.id, txType === 'income' ? 'income' : 'expense', cleanText(tx.category, 100) || 'Uncategorized',
           cleanNumber(txAmount), cleanDateString(tx.date, 50), cleanText(tx.description, 2000),
           cleanText(tx.recordedBy, 200), activityId, cleanText(tx.fundSource, 200),
-          cleanText(tx.purpose, 2000), cleanDateString(tx.liquidationDeadline, 50),
+          cleanText(tx.purpose, 2000), resolvedDeadline,
           AUDITED_STATUSES.includes(String(tx.auditedStatus)) ? String(tx.auditedStatus) : 'Unaudited',
           cleanText(tx.auditedBy, 200), cleanDateString(tx.auditedDate, 50), cleanText(tx.auditNotes, 2000),
           meetingId
         ]);
+        await upsertFinancialAuditForTx({ ...tx, liquidationDeadline: resolvedDeadline });
       }
-      console.log('[DB DEBUG] Transactions saved');
+      console.log('[DB DEBUG] Transactions & financial_audits saved');
     }
 
     // 4. Meetings (filtered to never re-insert deleted meetings)

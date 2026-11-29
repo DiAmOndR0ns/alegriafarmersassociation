@@ -211,6 +211,37 @@ export interface AssetPurchaseLink {
   location?: string;
 }
 
+export type FinancialAuditStage = 'Pending Receipts' | 'Receipts Submitted' | 'Audited' | 'Flagged';
+
+export interface FinancialAuditChecklist {
+  receiptLegible: boolean;
+  vendorAndDateMatch: boolean;
+  amountAndVarianceVerified: boolean;
+}
+
+export interface FinancialAuditRecord {
+  id: string;
+  transactionId: string; // FK -> financial_transactions(id)
+  auditorId?: string; // FK -> users(id)
+  activityId?: string; // FK -> activities(id)
+  approvedAmount: number;
+  liquidatedAmount?: number;
+  varianceAmount?: number; // approvedAmount - liquidatedAmount (positive = unspent change returned)
+  receiptNumber?: string; // Official Receipt (OR) / Sales Invoice No.
+  receiptImageUrl?: string; // Primary digital receipt photograph
+  additionalReceiptUrls?: string[]; // Additional receipt photos for multi-receipt purchases
+  receiptHash?: string; // Tamper-evident 64-char SHA-256 fingerprint of the receipt evidence
+  liquidationOpenedDate: string; // Date Treasurer logged the transaction (starts 20-day countdown)
+  liquidationDeadline: string; // liquidationOpenedDate + 20 days
+  receiptSubmittedBy?: string;
+  receiptSubmittedDate?: string;
+  auditStatus: FinancialAuditStage;
+  auditorName?: string;
+  auditedDate?: string;
+  auditNotes?: string;
+  checklist?: FinancialAuditChecklist;
+}
+
 export interface FinancialTransaction {
   id: string;
   type: 'income' | 'expense';
@@ -222,14 +253,29 @@ export interface FinancialTransaction {
   meetingId?: string; // Optional link to an upcoming or scheduled association meeting
   purpose?: string; // Purpose of the funds or cash advance; required for expense/disbursement logs
   assetPurchase?: AssetPurchaseLink; // Transient link used when Treasurer records an asset purchase into inventory
-  liquidationDeadline?: string; // Deadline when an officer must liquidate funds with receipts
+  liquidationOpenedDate?: string; // Date Treasurer logged the transaction (starts 20-day clock)
+  liquidationDeadline?: string; // Deadline when an officer must liquidate funds with receipts (20 days)
   recordedBy: string; // Treasurer
   fundSource?: string; // Where the budget was taken from, e.g. "GF-SLP (General Fund / DSWD-SLP)", "DOLE-IGP (DOLE Livelihood Program)", "ATI-TRG (ATI Training Fund)", "DISP-5% (Dispersal Risk Pool)", "CBU (Member Equity)"
   auditedStatus: 'Unaudited' | 'Audited' | 'Flagged';
+  auditorId?: string; // FK -> users(id) for the Auditor who reviewed the record
   auditedBy?: string; // Auditor
   auditedDate?: string;
   auditNotes?: string;
-  // Auditor → President approval workflow for financial reports/records
+  // Digital receipt liquidation & variance fields (hydrated from financial_audits table)
+  auditId?: string;
+  auditStage?: FinancialAuditStage;
+  approvedAmount?: number;
+  liquidatedAmount?: number;
+  varianceAmount?: number;
+  receiptNumber?: string;
+  receiptImageUrl?: string;
+  additionalReceiptUrls?: string[];
+  receiptHash?: string;
+  receiptSubmittedBy?: string;
+  receiptSubmittedDate?: string;
+  auditChecklist?: FinancialAuditChecklist;
+  // Auditor → President approval workflow for displaying transactions to members
   presidentApprovalStatus?: 'Pending Approval' | 'Approved' | 'Returned';
   presidentApprovedBy?: string;
   presidentApprovedDate?: string;

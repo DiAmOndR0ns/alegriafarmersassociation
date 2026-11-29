@@ -1,9 +1,10 @@
 
 import React, { useMemo, useState } from 'react';
 import { FinancialTransaction, AssociationActivity, Meeting } from '../types';
+import { getTransactionReceiptUrls } from '../utils/financialAudit';
 import {
   ShieldCheck, CheckCircle, X, Search,
-  ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter
+  ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt
 } from 'lucide-react';
 
 interface ApprovedTransactionsModalProps {
@@ -24,6 +25,7 @@ export default function ApprovedTransactionsModal({
   const [selectedYear, setSelectedYear] = useState<string>('ALL');
   const [selectedType, setSelectedType] = useState<'ALL' | 'income' | 'expense'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
 
   // Strictly only transactions verified by the Auditor AND approved by the President
   const approvedTransactions = useMemo(() => {
@@ -393,6 +395,27 @@ export default function ApprovedTransactionsModal({
                                 )}
                               </div>
                             </div>
+                            {(tx.receiptNumber || getTransactionReceiptUrls(tx).length > 0) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {tx.receiptNumber && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold bg-[#FAF8F5] text-[#1B4332] border border-[#D5CFC1] px-2 py-0.5 rounded-md">
+                                    <Receipt className="w-3 h-3 text-emerald-700" />
+                                    OR #{tx.receiptNumber}
+                                  </span>
+                                )}
+                                {getTransactionReceiptUrls(tx).map((url, idx) => (
+                                  <button
+                                    key={`${tx.id}-member-receipt-${idx}`}
+                                    type="button"
+                                    onClick={() => setPreviewReceiptUrl(url)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 px-2 py-0.5 rounded-md hover:bg-emerald-200 cursor-pointer"
+                                  >
+                                    <Receipt className="w-3 h-3" />
+                                    View Receipt #{idx + 1}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -418,6 +441,37 @@ export default function ApprovedTransactionsModal({
           </button>
         </div>
       </div>
+
+      {previewReceiptUrl && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4"
+          onClick={() => setPreviewReceiptUrl(null)}
+        >
+          <div
+            className="relative max-w-3xl max-h-[90vh] bg-white rounded-2xl p-3 shadow-2xl overflow-auto"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#D5CFC1]">
+              <span className="text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
+                <Receipt className="w-4 h-4 text-emerald-700" />
+                Verified Official Receipt Photo
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewReceiptUrl(null)}
+                className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+              >
+                Close ✕
+              </button>
+            </div>
+            <img
+              src={previewReceiptUrl}
+              alt="Official Receipt Full Size"
+              className="max-h-[78vh] w-auto mx-auto rounded-lg object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
