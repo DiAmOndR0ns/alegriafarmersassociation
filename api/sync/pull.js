@@ -235,6 +235,28 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS avatar_url TEXT;`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS gender VARCHAR(20);`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS birth_date VARCHAR(50);`,
+    `UPDATE members
+       SET status = 'Active',
+           inactive_reason = NULL
+     WHERE status = 'Inactive'
+       AND member_id_number IS NOT NULL
+       AND trim(member_id_number) <> ''
+       AND member_id_number NOT ILIKE 'Pending%'
+       AND (
+         inactive_reason IS NULL
+         OR trim(inactive_reason) = ''
+         OR inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee')
+       );`,
+    `UPDATE users u
+       SET status = 'Active',
+           is_approved = TRUE,
+           member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number)
+      FROM members m
+     WHERE lower(replace(u.role, ' ', '_')) = 'member'
+       AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)))
+       AND m.status = 'Active'
+       AND m.member_id_number IS NOT NULL
+       AND trim(m.member_id_number) <> '';`,
     `CREATE TABLE IF NOT EXISTS pending_members(
       id VARCHAR(100) PRIMARY KEY,
       name TEXT NOT NULL,

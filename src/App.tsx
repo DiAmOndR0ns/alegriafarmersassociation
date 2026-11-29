@@ -1930,7 +1930,13 @@ export default function App() {
       showToastMessage(`${pendingApplicant.name} is still awaiting Secretary registration approval.`, 'warning');
       return false;
     }
-    if (member.status === 'Inactive' && member.inactiveReason && member.inactiveReason !== UNPAID_DUES_REASON) {
+    if (
+      member.status === 'Inactive' &&
+      member.inactiveReason &&
+      member.inactiveReason !== UNPAID_DUES_REASON &&
+      member.inactiveReason !== 'Pending Secretary Approval' &&
+      member.inactiveReason !== 'Awaiting Treasurer Fee'
+    ) {
       showToastMessage(`${member.name} was delisted (${member.inactiveReason}). Reinstate the member before recording dues.`, 'error');
       return false;
     }
@@ -1982,9 +1988,9 @@ export default function App() {
     const confirmedMemberRecord: Member = {
       ...member,
       memberIdNumber: issuedMemberId,
-      status: member.inactiveReason && member.inactiveReason !== UNPAID_DUES_REASON ? member.status : 'Active',
+      status: 'Active',
       membershipPaidThrough: getPaidThroughYear(updatedPayments, member.id),
-      inactiveReason: member.inactiveReason && member.inactiveReason !== UNPAID_DUES_REASON ? member.inactiveReason : undefined,
+      inactiveReason: undefined,
       registrationStatus: 'Approved'
     };
     const updatedMembers = existingMember
@@ -2009,13 +2015,13 @@ export default function App() {
         || (u.role === 'Member' && u.name.trim().toLowerCase() === member.name.trim().toLowerCase());
       if (!linked) return u;
       linkedUserIds.add(u.id);
-      const keepsInactive = u.status === 'Inactive' && u.inactiveReason && u.inactiveReason !== UNPAID_DUES_REASON;
       return {
         ...u,
+        isApproved: true,
         memberIdNumber: issuedMemberId,
-        status: keepsInactive ? 'Inactive' as const : 'Active' as const,
+        status: 'Active' as const,
         membershipPaidThrough: getPaidThroughYear(updatedPayments, member.id),
-        inactiveReason: keepsInactive ? u.inactiveReason : undefined
+        inactiveReason: undefined
       };
     });
     if (linkedUserIds.size > 0) {

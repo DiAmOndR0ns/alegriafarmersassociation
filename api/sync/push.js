@@ -402,6 +402,28 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS avatar_url TEXT;`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS gender VARCHAR(20);`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS birth_date VARCHAR(50);`,
+    `UPDATE members
+       SET status = 'Active',
+           inactive_reason = NULL
+     WHERE status = 'Inactive'
+       AND member_id_number IS NOT NULL
+       AND trim(member_id_number) <> ''
+       AND member_id_number NOT ILIKE 'Pending%'
+       AND (
+         inactive_reason IS NULL
+         OR trim(inactive_reason) = ''
+         OR inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee')
+       );`,
+    `UPDATE users u
+       SET status = 'Active',
+           is_approved = TRUE,
+           member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number)
+      FROM members m
+     WHERE lower(replace(u.role, ' ', '_')) = 'member'
+       AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)))
+       AND m.status = 'Active'
+       AND m.member_id_number IS NOT NULL
+       AND trim(m.member_id_number) <> '';`,
     `CREATE TABLE IF NOT EXISTS pending_members(
       id VARCHAR(100) PRIMARY KEY,
       name TEXT NOT NULL,
@@ -2259,6 +2281,13 @@ async function saveFullStateToPostgres(pool, state) {
         if (!m || typeof m.id !== "string" || !m.id) continue;
         const memberName = cleanText(m.name, 200);
         if (!memberName) continue;
+        const cleanMemberIdNum = cleanText(m.memberIdNumber, 100);
+        const hasIssuedId = Boolean(
+          cleanMemberIdNum && cleanMemberIdNum.trim() !== "" && !/^pending\b/i.test(cleanMemberIdNum.trim())
+        );
+        const rawInactiveReason = m.inactiveReason ? cleanText(m.inactiveReason, 500) : null;
+        const isOnboardingReason = !rawInactiveReason || rawInactiveReason === "Unpaid dues" || rawInactiveReason === "Pending Secretary Approval" || rawInactiveReason === "Awaiting Treasurer Fee";
+        const effectiveMemberStatus = hasIssuedId && isOnboardingReason ? "Active" : m.status === "Inactive" ? "Inactive" : "Active";
         await client.query(`
           INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date)
   VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -2281,9 +2310,9 @@ async function saveFullStateToPostgres(pool, state) {
           cleanText(m.farmLocation, 200),
           cleanTextList(m.primaryCrops),
           cleanText(m.contactNumber, 50),
-          m.status === "Inactive" ? "Inactive" : "Active",
+          effectiveMemberStatus,
           cleanDateString(m.joinedDate, 50),
-          cleanText(m.memberIdNumber, 100),
+          cleanMemberIdNum,
           cleanText(m.rsbsaNumber, 100),
           Boolean(m.isRsbsaRegistered),
           safeImageUrl(m.avatarUrl),
@@ -2298,6 +2327,16 @@ async function saveFullStateToPostgres(pool, state) {
           WHERE m.id = pm.id
              OR lower(trim(m.name)) = lower(trim(pm.name))
         );
+      `);
+      await client.query(`
+        UPDATE users u
+        SET
+          status = m.status,
+          member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number),
+          is_approved = CASE WHEN m.status = 'Active' THEN TRUE ELSE u.is_approved END
+        FROM members m
+        WHERE lower(replace(u.role, ' ', '_')) = 'member'
+          AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)));
       `);
       console.log("[DB DEBUG] Members saved");
     }
@@ -3056,7 +3095,14 @@ async function saveFullStateToPostgres(pool, state) {
           ["farm_location", "farmLocation", (r) => r.farmLocation || null],
           ["primary_crops", "primaryCrops", (r) => r.primaryCrops || []],
           ["contact_number", "contactNumber", (r) => r.contactNumber || null],
-          ["status", "status", (r) => r.status || "Active"],
+          ["status", "status", (r) => {
+            const code = typeof r.memberIdNumber === "string" ? r.memberIdNumber.trim() : "";
+            const hasIssuedId = Boolean(code && !/^pending\b/i.test(code));
+            const reason = typeof r.inactiveReason === "string" ? r.inactiveReason.trim() : "";
+            const isOnboardingReason = !reason || ["Unpaid dues", "Pending Secretary Approval", "Awaiting Treasurer Fee"].includes(reason);
+            if (hasIssuedId && isOnboardingReason) return "Active";
+            return r.status || "Active";
+          }],
           ["joined_date", "joinedDate", (r) => r.joinedDate || null],
           ["member_id_number", "memberIdNumber", (r) => r.memberIdNumber || null],
           ["rsbsa_number", "rsbsaNumber", (r) => r.rsbsaNumber || null],
@@ -3065,7 +3111,14 @@ async function saveFullStateToPostgres(pool, state) {
           ["gender", "gender", (r) => r.gender || null],
           ["birth_date", "birthDate", (r) => r.birthDate || null],
           ["membership_paid_through", "membershipPaidThrough", (r) => r.membershipPaidThrough == null ? null : Math.floor(cleanNumber(r.membershipPaidThrough))],
-          ["inactive_reason", "inactiveReason", (r) => r.inactiveReason ? cleanText(r.inactiveReason, 500) : null]
+          ["inactive_reason", "inactiveReason", (r) => {
+            const code = typeof r.memberIdNumber === "string" ? r.memberIdNumber.trim() : "";
+            const hasIssuedId = Boolean(code && !/^pending\b/i.test(code));
+            const reason = typeof r.inactiveReason === "string" ? r.inactiveReason.trim() : "";
+            const isOnboardingReason = !reason || ["Unpaid dues", "Pending Secretary Approval", "Awaiting Treasurer Fee"].includes(reason);
+            if (hasIssuedId && isOnboardingReason) return null;
+            return r.inactiveReason ? cleanText(r.inactiveReason, 500) : null;
+          }]
         ]
       },
       {
@@ -3850,7 +3903,7 @@ async function handler(req, res) {
     let safeState = { ...state };
     if (!isPresidentRole(user.role)) {
       if (Array.isArray(safeState.users)) {
-        if (isSecretaryRole(user.role)) {
+        if (isSecretaryRole(user.role) || isTreasurerRole(user.role)) {
           safeState.users = safeState.users.filter(
             (u) => u && typeof u === "object" && (u.role === "Member" || u.id === user.id)
           );

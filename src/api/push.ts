@@ -429,11 +429,11 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
     }
     // Accounts, roles, hashes, MFA, lockout, and policy state are managed only by dedicated auth endpoints.
     let safeState: PushSyncState = { ...state };
-    // President can sync all accounts; Secretary can sync Member portal accounts + own profile;
+    // President can sync all accounts; Secretary and Treasurer can sync Member portal accounts + own profile;
     // any other authenticated user (including Members) may sync their own profile row (e.g. avatarUrl).
     if (!isPresidentRole(user.role)) {
       if (Array.isArray(safeState.users)) {
-        if (isSecretaryRole(user.role)) {
+        if (isSecretaryRole(user.role) || isTreasurerRole(user.role)) {
           safeState.users = safeState.users.filter(
             (u: any) => u && typeof u === 'object' && (u.role === 'Member' || u.id === user.id)
           );
