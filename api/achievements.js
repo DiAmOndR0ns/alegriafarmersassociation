@@ -1692,7 +1692,7 @@ async function handler(req, res) {
       console.warn("[Public achievements] Non-fatal schema check warning:", err?.message || err);
     });
     if (resource === "products") {
-      const [result2, harvestsRes, salesRes, igpLegacyRes] = await Promise.all([
+      const [result2, harvestsRes, salesRes] = await Promise.all([
         pool.query(
           `SELECT *
            FROM products
@@ -1705,13 +1705,6 @@ async function handler(req, res) {
         pool.query(
           `SELECT *
            FROM afa_igp_sales`
-        ).catch(() => ({ rows: [] })),
-        pool.query(
-          `SELECT sales, chore_logs
-           FROM afa_igp
-           WHERE id IN ('main_state', 'afa_igp_main', 'hog_raising_main')
-           ORDER BY (id = 'main_state') DESC
-           LIMIT 1`
         ).catch(() => ({ rows: [] }))
       ]);
       const allProducts = result2.rows.map((row) => ({
@@ -1733,23 +1726,6 @@ async function handler(req, res) {
         isPublished: Boolean(row.is_published)
       }));
       const harvestMap = /* @__PURE__ */ new Map();
-      const legacyRow = igpLegacyRes.rows[0];
-      if (legacyRow && Array.isArray(legacyRow.chore_logs)) {
-        for (const h of legacyRow.chore_logs) {
-          if (h && typeof h.id === "string" && h.id) {
-            harvestMap.set(h.id, {
-              id: h.id,
-              produce: h.produce || void 0,
-              date: h.date || "",
-              time: h.time || "",
-              collectedBy: h.collectedBy || h.collected_by || "",
-              eggCount: Number(h.eggCount ?? h.egg_count ?? 0),
-              sizeBreakdown: sanitizeEggSizeBreakdown(h.sizeBreakdown ?? h.size_breakdown),
-              status: h.status || "Pending Audit"
-            });
-          }
-        }
-      }
       for (const row of harvestsRes.rows) {
         if (!row?.id) continue;
         const existing = harvestMap.get(row.id);
@@ -1770,22 +1746,6 @@ async function handler(req, res) {
       }
       const harvests = Array.from(harvestMap.values());
       const salesMap = /* @__PURE__ */ new Map();
-      if (legacyRow && Array.isArray(legacyRow.sales)) {
-        for (const s of legacyRow.sales) {
-          if (s && typeof s.id === "string" && s.id) {
-            salesMap.set(s.id, {
-              id: s.id,
-              produce: s.produce || void 0,
-              date: s.date || "",
-              stage: s.stage || s.hogStage || void 0,
-              eggSize: normalizeEggSize(s.eggSize ?? s.egg_size),
-              quantity: Number(s.quantity ?? s.produceCount ?? s.hogsCount ?? 0),
-              revenue: Number(s.revenue || 0),
-              recordedBy: s.recordedBy || s.recorded_by || ""
-            });
-          }
-        }
-      }
       for (const row of salesRes.rows) {
         if (!row?.id) continue;
         const existing = salesMap.get(row.id);

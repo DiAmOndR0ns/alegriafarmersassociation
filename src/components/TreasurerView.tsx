@@ -502,12 +502,12 @@ export default function TreasurerView({
       purpose: effectivePurpose,
       ...(isExpense
         ? {
-            liquidationOpenedDate: txDate,
-            liquidationDeadline,
-            receiptNumber: txReceiptNumber.trim() || undefined,
-            receiptImageUrl: txReceiptUrls[0] || undefined,
-            additionalReceiptUrls: txReceiptUrls.length > 1 ? txReceiptUrls.slice(1) : undefined,
-          }
+          liquidationOpenedDate: txDate,
+          liquidationDeadline,
+          receiptNumber: txReceiptNumber.trim() || undefined,
+          receiptImageUrl: txReceiptUrls[0] || undefined,
+          additionalReceiptUrls: txReceiptUrls.length > 1 ? txReceiptUrls.slice(1) : undefined,
+        }
         : {}),
       fundSource: getFundSourceValue(selectedFund),
       recordedBy: defaultCustodian,
@@ -666,10 +666,6 @@ export default function TreasurerView({
                 <span>Add Fund Source</span>
               </button>
             )}
-            <div className="flex items-center gap-1.5 bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 px-3 py-1 rounded-xl text-xs font-semibold">
-              <Database className="w-3.5 h-3.5" />
-              <span>PostgreSQL Synchronized</span>
-            </div>
           </div>
         </div>
 
@@ -2393,86 +2389,86 @@ export default function TreasurerView({
 
               {/* DIGITAL RECEIPT PHOTO CAPTURE (PHONE CAMERA / UPLOAD) & OR NUMBER — EXPENSES ONLY */}
               {txType === 'expense' && (
-              <div className="rounded-xl border border-[#8FA99A] bg-white p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="block text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
-                      <Camera className="w-4 h-4 text-emerald-700" />
-                      <span>Official Receipt (OR) Photo &amp; Reference (20-Day Audit Countdown)</span>
-                    </span>
-                    <span className="block text-[11px] text-[#4A5F57]">
-                      Attach the physical receipt photo now using your phone camera, or upload it within <strong>20 calendar days</strong> (Due by <strong>{computeLiquidationDeadline(txDate)}</strong>).
-                    </span>
+                <div className="rounded-xl border border-[#8FA99A] bg-white p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="block text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
+                        <Camera className="w-4 h-4 text-emerald-700" />
+                        <span>Official Receipt (OR) Photo &amp; Reference (20-Day Audit Countdown)</span>
+                      </span>
+                      <span className="block text-[11px] text-[#4A5F57]">
+                        Attach the physical receipt photo now using your phone camera, or upload it within <strong>20 calendar days</strong> (Due by <strong>{computeLiquidationDeadline(txDate)}</strong>).
+                      </span>
+                    </div>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-[#18372D] mb-1">
-                      Official Receipt (OR) / Invoice No.
-                    </label>
-                    <input
-                      type="text"
-                      value={txReceiptNumber}
-                      onChange={(e) => setTxReceiptNumber(e.target.value)}
-                      placeholder="e.g., OR-2026-0412 or SI-8831"
-                      className="w-full px-3 py-2 text-xs bg-[#FAF8F5] border border-[#D5CFC1] rounded-xl font-mono text-[#1B4332]"
-                    />
-                  </div>
-                  <div className="flex items-end gap-2">
-                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#1B4332] hover:bg-[#123326] text-white text-xs font-extrabold cursor-pointer">
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>{txReceiptBusy ? 'Processing...' : 'Use Phone Camera'}</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#18372D] mb-1">
+                        Official Receipt (OR) / Invoice No.
+                      </label>
                       <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        disabled={txReceiptBusy}
-                        onChange={(e) => {
-                          void handleUploadReceiptFiles(e.target.files, 'create');
-                          e.target.value = '';
-                        }}
-                        className="hidden"
+                        type="text"
+                        value={txReceiptNumber}
+                        onChange={(e) => setTxReceiptNumber(e.target.value)}
+                        placeholder="e.g., OR-2026-0412 or SI-8831"
+                        className="w-full px-3 py-2 text-xs bg-[#FAF8F5] border border-[#D5CFC1] rounded-xl font-mono text-[#1B4332]"
                       />
-                    </label>
-                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#EAF6EE] hover:bg-[#D6EFD9] text-[#1B4332] border border-[#2D6A4F] text-xs font-extrabold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Upload Photo(s)</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        disabled={txReceiptBusy}
-                        onChange={(e) => {
-                          void handleUploadReceiptFiles(e.target.files, 'create');
-                          e.target.value = '';
-                        }}
-                        className="hidden"
-                      />
-                    </label>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#1B4332] hover:bg-[#123326] text-white text-xs font-extrabold cursor-pointer">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{txReceiptBusy ? 'Processing...' : 'Use Phone Camera'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          disabled={txReceiptBusy}
+                          onChange={(e) => {
+                            void handleUploadReceiptFiles(e.target.files, 'create');
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                      <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#EAF6EE] hover:bg-[#D6EFD9] text-[#1B4332] border border-[#2D6A4F] text-xs font-extrabold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload Photo(s)</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          disabled={txReceiptBusy}
+                          onChange={(e) => {
+                            void handleUploadReceiptFiles(e.target.files, 'create');
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
+
+                  {txReceiptError && <p role="alert" className="text-xs font-bold text-rose-700">{txReceiptError}</p>}
+
+                  {txReceiptUrls.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {txReceiptUrls.map((url, idx) => (
+                        <div key={`new-rec-${idx}`} className="relative w-16 h-16 rounded-xl overflow-hidden border border-[#1B4332]/30 bg-[#FAF8F5]">
+                          <img src={url} alt={`Receipt ${idx + 1}`} className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => setTxReceiptUrls(prev => prev.filter((_, i) => i !== idx))}
+                            className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-700 text-white text-xs font-black flex items-center justify-center cursor-pointer"
+                            aria-label="Remove receipt photo"
+                          >
+                            &times;
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-
-                {txReceiptError && <p role="alert" className="text-xs font-bold text-rose-700">{txReceiptError}</p>}
-
-                {txReceiptUrls.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {txReceiptUrls.map((url, idx) => (
-                      <div key={`new-rec-${idx}`} className="relative w-16 h-16 rounded-xl overflow-hidden border border-[#1B4332]/30 bg-[#FAF8F5]">
-                        <img src={url} alt={`Receipt ${idx + 1}`} className="w-full h-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setTxReceiptUrls(prev => prev.filter((_, i) => i !== idx))}
-                          className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-700 text-white text-xs font-black flex items-center justify-center cursor-pointer"
-                          aria-label="Remove receipt photo"
-                        >
-                          &times;
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
               )}
 
               <div className="pt-0.5 flex gap-3">
