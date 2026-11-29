@@ -2629,23 +2629,40 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       }
       const pms = d.pendingMembers || d.pending_members;
       if (Array.isArray(pms) && pms.length > 0) {
+        const promotedIds = new Set<string>(
+          Array.isArray(state.members)
+            ? state.members
+                .map((m: any) => (typeof m?.id === 'string' ? m.id.trim() : ''))
+                .filter(Boolean)
+            : []
+        );
+        const rejectedPmIds = pms.filter((id: string) => !promotedIds.has(String(id || '').trim()));
         pms.forEach((id: string) => {
           deletedPendingMemberIds.add(id);
-          deletedUserIds.add(id);
+          if (!promotedIds.has(String(id || '').trim())) {
+            deletedUserIds.add(id);
+          }
         });
-        await client.query(
-          `DELETE FROM users
-           WHERE lower(replace(role, ' ', '_')) = 'member'
-             AND (
-               id = ANY($1)
-               OR EXISTS (
-                 SELECT 1 FROM pending_members pm
-                 WHERE pm.id = ANY($1)
-                   AND lower(trim(users.name)) = lower(trim(pm.name))
+        if (rejectedPmIds.length > 0) {
+          await client.query(
+            `DELETE FROM users
+             WHERE lower(replace(role, ' ', '_')) = 'member'
+               AND NOT EXISTS (
+                 SELECT 1 FROM members cm
+                 WHERE cm.id = users.id
+                    OR lower(trim(cm.name)) = lower(trim(users.name))
                )
-             )`,
-          [pms]
-        );
+               AND (
+                 id = ANY($1)
+                 OR EXISTS (
+                   SELECT 1 FROM pending_members pm
+                   WHERE pm.id = ANY($1)
+                     AND lower(trim(users.name)) = lower(trim(pm.name))
+                 )
+               )`,
+            [rejectedPmIds]
+          );
+        }
         await client.query('DELETE FROM pending_members WHERE id = ANY($1)', [pms]);
         console.log('[DB DELETE] Batch deleted pending_members:', pms);
       }
@@ -2772,29 +2789,46 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     }
 
     if (state.users && Array.isArray(state.users)) {
-      const activeUsers = state.users.filter((u: any) => !deletedUserIds.has(u.id));
+      const seenUsernames = new Set<string>();
+      const seenUserIds = new Set<string>();
+      const activeUsers = state.users.filter((u: any) => {
+        if (!u || typeof u.username !== 'string' || !u.username.trim()) return false;
+        const uid = typeof u.id === 'string' ? u.id.trim() : '';
+        if (uid && deletedUserIds.has(uid)) return false;
+        const uname = u.username.trim().toLowerCase();
+        if (seenUsernames.has(uname) || (uid && seenUserIds.has(uid))) return false;
+        seenUsernames.add(uname);
+        if (uid) seenUserIds.add(uid);
+        return true;
+      });
       console.log('[DB DEBUG] Saving', activeUsers.length, 'users...');
       for (const u of activeUsers) {
         if (!u || typeof u.username !== 'string' || !u.username.trim()) continue;
         // Bound the fields that reach `users` so a sync payload cannot inject markup.
         const cleanUsername = String(u.username).trim().toLowerCase().slice(0, 100);
-        const existingRow = await client.query('SELECT id, role FROM users WHERE lower(username) = lower($1) LIMIT 1', [cleanUsername]);
+        const rowId = typeof u.id === 'string' && u.id.trim() ? u.id.trim() : undefined;
+        const existingRow = await client.query(
+          rowId
+            ? 'SELECT id, role FROM users WHERE lower(username) = lower($1) OR id = $2 ORDER BY (lower(username) = lower($1)) DESC LIMIT 1'
+            : 'SELECT id, role FROM users WHERE lower(username) = lower($1) LIMIT 1',
+          rowId ? [cleanUsername, rowId] : [cleanUsername]
+        );
         const existingRole = existingRow.rows[0]?.role;
-        // Accounts are matched by username only. A client-supplied id must never
-        // be able to overwrite a different account's row.
         const targetId = existingRow.rows[0]?.id || undefined;
         const isNewAccount = !targetId;
         // Only a verified officer-role designation (President issue) may change a
         // role; a plain account sync must not be able to hand out officer seats.
-        // Roles arrive pre-validated: either the server-issued designation or a
-        // new Member account. Anything else is stored as Member at minimum.
-        const incomingRole = ASSIGNABLE_ROLE_VALUES.includes(String(u.role)) ? String(u.role) : 'Member';
+        const incomingRole =
+          u.roleAuthorized === true && ASSIGNABLE_ROLE_VALUES.includes(String(u.role))
+            ? String(u.role)
+            : 'Member';
         const isCurrentPresident = existingRole && existingRole.toLowerCase() === 'president';
-        const targetRole = isCurrentPresident && incomingRole.toLowerCase() !== 'president' ? existingRole : incomingRole;
+        const targetRole = isCurrentPresident && incomingRole.toLowerCase() !== 'president'
+          ? existingRole
+          : (isNewAccount ? incomingRole : (u.roleAuthorized === true ? incomingRole : (existingRole || 'Member')));
         // Sync cannot change approval; new accounts start unapproved and conflicts preserve the database value.
         const isApproved = false;
         const cleanName = cleanText(u.name, 200) || cleanUsername;
-        const rowId = typeof u.id === 'string' && u.id ? u.id : undefined;
         let resolvedId = targetId || rowId;
         if (!resolvedId) {
           console.warn('[Cloud DB Push] Skipping user row without a resolvable account id:', cleanUsername);
@@ -2808,7 +2842,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           INSERT INTO users(id, username, password, name, role, is_approved, joined_date, farm_location, primary_crops, contact_number, status, avatar_url, member_id_number, rsbsa_number, is_rsbsa_registered, mfa_enabled)
   VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
           ON CONFLICT (id) DO UPDATE SET
-  username = EXCLUDED.username,
+  username = CASE
+    WHEN EXISTS (SELECT 1 FROM users u2 WHERE lower(u2.username) = lower(EXCLUDED.username) AND u2.id <> users.id)
+      THEN users.username
+    ELSE EXCLUDED.username
+  END,
     name = EXCLUDED.name,
     role = CASE WHEN $17::boolean THEN EXCLUDED.role ELSE users.role END,
       joined_date = EXCLUDED.joined_date,
@@ -2867,6 +2905,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanDateString(m.birthDate, 50)
         ]);
       }
+      await client.query(`
+        DELETE FROM pending_members pm
+        WHERE EXISTS (
+          SELECT 1 FROM members m
+          WHERE m.id = pm.id
+             OR lower(trim(m.name)) = lower(trim(pm.name))
+        );
+      `);
       console.log('[DB DEBUG] Members saved');
     }
 
@@ -3021,7 +3067,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         additionalReceiptUrls: extraImgs
       });
 
-      const auditId = cleanText(tx.auditId, 100) || `audit-${tx.id}`;
+      const existingAuditRes = await client.query(
+        'SELECT id FROM financial_audits WHERE transaction_id = $1 LIMIT 1',
+        [tx.id]
+      );
+      const auditId = existingAuditRes.rows[0]?.id || `audit-${tx.id}`;
       await client.query(
         `INSERT INTO financial_audits (
           id, transaction_id, auditor_id, activity_id, approved_amount, liquidated_amount, variance_amount,

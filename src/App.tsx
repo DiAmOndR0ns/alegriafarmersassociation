@@ -1994,13 +1994,10 @@ export default function App() {
     updateStorage('bafa_members', updatedMembers);
 
     let updatedPendingMembers = pendingMembers;
-    let deletedIdsOverride: StoredDeletedIds | undefined;
     if (pendingApplicant) {
       updatedPendingMembers = pendingMembers.filter(pm => pm.id !== pendingApplicant.id);
       setPendingMembers(updatedPendingMembers);
       updateStorage('bafa_pending_members', updatedPendingMembers);
-      deletedIdsOverride = storeDeletedId('pendingMembers', pendingApplicant.id);
-      void deleteFromDatabase('pending_member', pendingApplicant.id);
     }
 
     // Mirror the dues and issued Member ID on the member's portal account so sign-in and the
@@ -2054,13 +2051,13 @@ export default function App() {
         'Recorded Membership Dues',
         `${member.name} paid PHP ${amount.toLocaleString()} for membership year ${year}.${wasJustIssuedId ? ` Confirmed into Official Members & issued Member ID ${issuedMemberId}.` : ''}`
       );
+      const changedMemberUsers = updatedUsers.filter(u => linkedUserIds.has(u.id));
       pushAllDataToCloud(
         {
           membershipPayments: updatedPayments,
           members: updatedMembers,
           pendingMembers: updatedPendingMembers,
-          users: updatedUsers,
-          ...(deletedIdsOverride ? { deletedIds: deletedIdsOverride } : {})
+          ...(changedMemberUsers.length > 0 ? { users: changedMemberUsers } : {})
         },
         { silent: true, source: 'Membership Dues Recorded' }
       );
@@ -2259,7 +2256,14 @@ export default function App() {
     logAction('Approved Member Registration', `Secretary approved registration for ${memberLabel} in Pending Registrations. Awaiting Treasurer membership fee confirmation to issue Member ID and move to Members table.`);
     showToastMessage(`Approved registration for ${memberLabel}! Sent to Treasurer for Membership Fee confirmation & Member ID issuance.`, 'success');
     if (isOnline) {
-      pushAllDataToCloud({ pendingMembers: updatedPending, users: updatedUsers }, { silent: true, source: 'Member Registration Approved' });
+      const approvedUserRows = updatedUsers.filter(u => u.id === memberId || u.id === targetUser?.id);
+      pushAllDataToCloud(
+        {
+          pendingMembers: updatedPending,
+          ...(approvedUserRows.length > 0 ? { users: approvedUserRows } : {})
+        },
+        { silent: true, source: 'Member Registration Approved' }
+      );
     }
   };
 
