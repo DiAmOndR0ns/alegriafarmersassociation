@@ -3850,6 +3850,74 @@ export default function App() {
     }
   };
 
+  const handlePresidentApproveTransactionsBatch = (ids: string[], remarks?: string, groupLabel?: string) => {
+    if (currentRole !== 'President' && !hasDelegatedRecordApproval) {
+      showToastMessage('An active record-approval delegation from the President is required to approve financial records.', 'error');
+      return;
+    }
+    const requestedIds = new Set(ids.filter(Boolean));
+    if (requestedIds.size === 0) return;
+
+    const targetTxs = transactions.filter(
+      t =>
+        requestedIds.has(t.id) &&
+        t.auditedStatus === 'Audited' &&
+        t.presidentApprovalStatus !== 'Approved' &&
+        t.presidentApprovalStatus !== 'Returned'
+    );
+    if (targetTxs.length === 0) return;
+
+    if (targetTxs.length === 1) {
+      handlePresidentApproveTransaction(targetTxs[0].id, remarks);
+      return;
+    }
+
+    const approvedIdSet = new Set(targetTxs.map(t => t.id));
+    const approvingOfficer = currentRole === 'Vice_President' ? 'Vice President' : 'President';
+    const approvedBy = `${approvingOfficer} (${currentUser?.name || getOfficerName(currentRole)})`;
+    const approvedDate = new Date().toISOString().split('T')[0];
+
+    const updated = transactions.map(t =>
+      approvedIdSet.has(t.id)
+        ? {
+          ...t,
+          presidentApprovalStatus: 'Approved' as const,
+          presidentApprovedBy: approvedBy,
+          presidentApprovedDate: approvedDate,
+          presidentApprovalRemarks: remarks
+        }
+        : t
+    );
+    setTransactions(updated);
+    updateStorage('bafa_transactions', updated);
+
+    const totalAmount = targetTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const labelStr = groupLabel ? `${groupLabel} ` : '';
+
+    if (isOnline) {
+      logAction(
+        `${approvingOfficer} Approved Compiled Financial Records`,
+        `${approvingOfficer} approved ${targetTxs.length} audited ${labelStr}records totaling PHP ${totalAmount.toLocaleString()}${remarks ? `. Remarks: "${remarks}"` : ''}`
+      );
+      showToastMessage(
+        `${targetTxs.length} financial records approved by the ${approvingOfficer}.`,
+        'success'
+      );
+      pushAllDataToCloud(
+        { financialTransactions: updated.filter(t => approvedIdSet.has(t.id)), presidentApprovalOnly: true },
+        { silent: true, scope: 'presidentApproval' }
+      );
+    } else {
+      for (const tx of targetTxs) {
+        addToSyncQueue('update', 'transaction', { id: tx.id, presidentApprovalStatus: 'Approved', remarks });
+      }
+      showToastMessage(
+        `${targetTxs.length} financial records approved offline and queued for sync.`,
+        'success'
+      );
+    }
+  };
+
   const handlePresidentReturnTransaction = (id: string, remarks: string) => {
     if (currentRole !== 'President' && !hasDelegatedRecordApproval) {
       showToastMessage('An active record-approval delegation from the President is required to return financial records.', 'error');
@@ -5668,6 +5736,7 @@ export default function App() {
                     onReturnMeetingMinutes={currentRole === 'President' || hasDelegatedRecordApproval ? handleReturnMeetingMinutes : undefined}
                     onPresidentReturnTransaction={currentRole === 'President' || hasDelegatedRecordApproval ? handlePresidentReturnTransaction : undefined}
                     onPresidentApproveTransaction={currentRole === 'President' || hasDelegatedRecordApproval ? handlePresidentApproveTransaction : undefined}
+                    onPresidentApproveTransactionsBatch={currentRole === 'President' || hasDelegatedRecordApproval ? handlePresidentApproveTransactionsBatch : undefined}
                     delegationRequests={delegationRequests}
                     isOnline={isOnline}
                     isRefreshingDelegations={isRefreshingDelegations}

@@ -1,7 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { Member, Meeting, Resolution, FinancialTransaction, SystemLog, OfficerRole, User, AssociationActivity, LivestockIgpState, OrganizationFund, PasswordResetResult, DelegationRequest, DelegationScope, MembershipPayment } from '../types';
 import { getDerivedMemberStatus } from '../utils/membership';
+import {
+  FinancialApprovalGroup,
+  formatApprovalDateRange,
+  getAuditedPendingPresidentTransactions,
+  groupAuditedTransactionsForApproval
+} from '../utils/financialAudit';
 import {
   ShieldCheck, Users, Coins, BookOpen, FileCheck, Activity, Check, X,
   KeyRound, Trash2, Clock, Smartphone, AlertTriangle, Printer, Calendar,
@@ -57,6 +63,7 @@ interface ExecutiveViewProps {
   onReturnMeetingMinutes?: (id: string, remarks: string) => void;
   // President approval workflow: audited financial records (Auditor → President)
   onPresidentApproveTransaction?: (id: string, remarks?: string) => void;
+  onPresidentApproveTransactionsBatch?: (ids: string[], remarks?: string, groupLabel?: string) => void;
   onPresidentReturnTransaction?: (id: string, remarks: string) => void;
   onUpdateUser?: (updatedUser: User) => void;
   delegationRequests?: DelegationRequest[];
@@ -103,6 +110,7 @@ export default function ExecutiveView({
   onApproveMeetingMinutes,
   onReturnMeetingMinutes,
   onPresidentApproveTransaction,
+  onPresidentApproveTransactionsBatch,
   onPresidentReturnTransaction,
   onUpdateUser,
   delegationRequests = [],
@@ -230,6 +238,18 @@ export default function ExecutiveView({
   const [financialApprovalTarget, setFinancialApprovalTarget] = useState<FinancialTransaction | null>(null);
   const [financialApprovalRemarks, setFinancialApprovalRemarks] = useState<string>('');
   const [showFinancialApprovalsModal, setShowFinancialApprovalsModal] = useState<boolean>(false);
+  const [expandedApprovalGroups, setExpandedApprovalGroups] = useState<Record<string, boolean>>({});
+  const [batchApprovalTarget, setBatchApprovalTarget] = useState<{
+    title: string;
+    subtitle: string;
+    groupLabel: string;
+    transactions: FinancialTransaction[];
+    totalIncome: number;
+    totalExpense: number;
+    dateRange: string;
+    auditors: string[];
+  } | null>(null);
+  const [batchApprovalRemarks, setBatchApprovalRemarks] = useState<string>('');
 
   // Credentials edit state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -348,10 +368,85 @@ export default function ExecutiveView({
   // Meetings whose Secretary minutes are awaiting President approval.
   const pendingMinutesMeetings = meetings.filter(m => m.minutesApprovalStatus === 'Pending Approval');
 
-  // Audited financial records awaiting the President's final approval (Auditor → President).
-  const auditedPendingTx = transactions.filter(
-    t => t.auditedStatus === 'Audited' && t.presidentApprovalStatus !== 'Approved' && t.presidentApprovalStatus !== 'Returned'
+  // Audited financial records awaiting the President's final approval (Auditor → President),
+  // compiled by Type + Category so high-volume entries (e.g., Membership Dues) can be approved together.
+  const auditedPendingTx = useMemo(
+    () => getAuditedPendingPresidentTransactions(transactions),
+    [transactions]
   );
+  const auditedPendingGroups = useMemo(
+    () => groupAuditedTransactionsForApproval(auditedPendingTx),
+    [auditedPendingTx]
+  );
+  const pendingApprovalTotals = useMemo(() => {
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const tx of auditedPendingTx) {
+      if (tx.type === 'income') totalIncome += Number(tx.amount) || 0;
+      else totalExpense += Number(tx.amount) || 0;
+    }
+    return {
+      totalIncome: Math.round(totalIncome * 100) / 100,
+      totalExpense: Math.round(totalExpense * 100) / 100
+    };
+  }, [auditedPendingTx]);
+
+  const canApproveFinancialRecords = Boolean(
+    onPresidentApproveTransactionsBatch || onPresidentApproveTransaction
+  );
+
+  const toggleApprovalGroupExpanded = (groupKey: string) => {
+    setExpandedApprovalGroups(prev => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  };
+
+  const openGroupBatchApproval = (group: FinancialApprovalGroup) => {
+    setBatchApprovalTarget({
+      title: `${group.category} (${group.type === 'income' ? 'Income' : 'Expense'})`,
+      subtitle: `${group.count} audited ${group.count === 1 ? 'record' : 'records'} compiled for approval`,
+      groupLabel: group.category,
+      transactions: group.transactions,
+      totalIncome: group.type === 'income' ? group.totalAmount : 0,
+      totalExpense: group.type === 'expense' ? group.totalAmount : 0,
+      dateRange: formatApprovalDateRange(group.earliestDate, group.latestDate),
+      auditors: group.auditors
+    });
+    setBatchApprovalRemarks('');
+  };
+
+  const openApproveAllBatch = () => {
+    if (auditedPendingTx.length === 0) return;
+    const dates = auditedPendingTx
+      .map(tx => String(tx.date || '').slice(0, 10))
+      .filter(Boolean)
+      .sort();
+    const auditors = Array.from(
+      new Set(auditedPendingTx.map(tx => (tx.auditedBy || '').trim()).filter(Boolean))
+    );
+    setBatchApprovalTarget({
+      title: 'All Audited Financial Records',
+      subtitle: `${auditedPendingTx.length} audited ${auditedPendingTx.length === 1 ? 'record' : 'records'} across ${auditedPendingGroups.length} ${auditedPendingGroups.length === 1 ? 'group' : 'groups'}`,
+      groupLabel: 'compiled financial',
+      transactions: auditedPendingTx,
+      totalIncome: pendingApprovalTotals.totalIncome,
+      totalExpense: pendingApprovalTotals.totalExpense,
+      dateRange: formatApprovalDateRange(dates[0] || '', dates[dates.length - 1] || ''),
+      auditors
+    });
+    setBatchApprovalRemarks('');
+  };
+
+  const handleConfirmBatchApproval = () => {
+    if (!batchApprovalTarget) return;
+    const ids = batchApprovalTarget.transactions.map(tx => tx.id);
+    const trimmedRemarks = batchApprovalRemarks.trim() || undefined;
+    if (onPresidentApproveTransactionsBatch) {
+      onPresidentApproveTransactionsBatch(ids, trimmedRemarks, batchApprovalTarget.groupLabel);
+    } else if (onPresidentApproveTransaction) {
+      ids.forEach(id => onPresidentApproveTransaction(id, trimmedRemarks));
+    }
+    setBatchApprovalTarget(null);
+    setBatchApprovalRemarks('');
+  };
 
   const totalMembers = members.length;
   // "Active" means dues are settled for the current membership year.
@@ -711,7 +806,14 @@ export default function ExecutiveView({
                 <span className={`${label} group-hover:text-emerald-700`}>Financial Approvals</span>
                 <Coins className="w-5 h-5 shrink-0 text-emerald-700 group-hover:scale-110 transition-transform" />
               </div>
-              <div className={`${value} text-emerald-700`}>{auditedPendingTx.length}</div>
+              <div className={`${value} text-emerald-700 flex items-baseline gap-2`}>
+                <span>{auditedPendingTx.length}</span>
+                {auditedPendingGroups.length > 0 && (
+                  <span className="text-[10px] font-bold text-[#5D6B54] truncate">
+                    {auditedPendingGroups.length} {auditedPendingGroups.length === 1 ? 'group' : 'groups'}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         );
@@ -2415,57 +2517,266 @@ export default function ExecutiveView({
         </div>
       )}
 
-      {/* AUDITED FINANCIAL RECORDS LIST MODAL (Auditor → President) */}
+      {/* AUDITED FINANCIAL RECORDS LIST MODAL (Auditor → President — Compiled by Type + Category) */}
       {showFinancialApprovalsModal && (
         <div className="fixed inset-0 bg-[#1B4332]/40 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in no-print text-left">
-          <div className="bg-white border-[#E9E4D9] w-full max-w-2xl max-h-[85vh] rounded-3xl shadow-2xl overflow-hidden flex flex-col">
-            <div className="bg-[#1B4332] text-[#F4EFE6] px-6 py-4 flex justify-between items-center">
-              <div className="flex items-center gap-2">
-                <Coins className="w-5 h-5 text-[#D8F3DC]" />
-                <h3 className="font-extrabold text-white text-sm">Audited Financial Records for Approval</h3>
+          <div className="bg-white border border-[#E9E4D9] w-full max-w-3xl max-h-[85vh] rounded-3xl shadow-2xl overflow-hidden flex flex-col">
+            <div className="bg-[#1B4332] text-[#F4EFE6] px-6 py-4 flex justify-between items-center gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Coins className="w-5 h-5 text-[#D8F3DC] shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-extrabold text-white text-sm truncate">Audited Financial Records for Approval</h3>
+                  {auditedPendingTx.length > 0 && (
+                    <p className="text-[11px] text-[#B7E4C7] font-medium">
+                      Compiled into {auditedPendingGroups.length} {auditedPendingGroups.length === 1 ? 'group' : 'groups'} ({auditedPendingTx.length} audited {auditedPendingTx.length === 1 ? 'record' : 'records'})
+                    </p>
+                  )}
+                </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowFinancialApprovalsModal(false)}
-                className="text-[#B7E4C7] hover:text-white text-lg font-bold p-1 bg-[#2D6A4F] hover:bg-[#40916C] rounded-xl transition-all cursor-pointer"
+                aria-label="Close financial approvals modal"
+                className="text-[#B7E4C7] hover:text-white text-lg font-bold p-1 bg-[#2D6A4F] hover:bg-[#40916C] rounded-xl transition-all cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-6 space-y-3 overflow-y-auto">
-              {auditedPendingTx.length > 0 ? (
-                auditedPendingTx.map((tx) => (
-                  <div key={tx.id} className="bg-[#FAF8F5] border border-[#E9E4D9] rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 hover:border-[#85947E] transition-all">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`text-sm font-black font-mono ${tx.type === 'income' ? 'text-emerald-700' : 'text-rose-600'}`}>
-                          {tx.type === 'income' ? '+' : '-'} PHP {tx.amount.toLocaleString()}
-                        </span>
-                        <span className="text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
-                          Audited
-                        </span>
-                      </div>
-                      <p className="text-xs font-extrabold text-[#1B4332]">{tx.category}</p>
-                      <p className="text-[11px] text-[#5D6B54] font-medium">{tx.description}</p>
-                      <p className="text-[10px] text-[#5D6B54] font-medium">
-                        {tx.date} • Recorded by {tx.recordedBy}{tx.auditedBy ? ` • Audited by ${tx.auditedBy}` : ''}
-                      </p>
-                    </div>
-                    {onPresidentApproveTransaction && (
-                      <button
-                        onClick={() => { setFinancialApprovalTarget(tx); setFinancialApprovalRemarks(''); }}
-                        className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl transition-all cursor-pointer shadow-sm shrink-0"
-                      >
-                        <FileCheck className="w-3.5 h-3.5" />
-                        <span>Review</span>
-                      </button>
-                    )}
+
+            {auditedPendingTx.length > 0 && (
+              <div className="px-6 py-3.5 bg-[#FAF8F5] border-b border-[#E9E4D9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-4">
+                  <div>
+                    <span className="block text-[10px] font-black uppercase tracking-wider text-[#5D6B54]">Pending Income</span>
+                    <span className="text-sm font-black font-mono text-emerald-700">
+                      + PHP {pendingApprovalTotals.totalIncome.toLocaleString()}
+                    </span>
                   </div>
-                ))
+                  <div className="h-7 w-px bg-[#E9E4D9] hidden sm:block" />
+                  <div>
+                    <span className="block text-[10px] font-black uppercase tracking-wider text-[#5D6B54]">Pending Expenses</span>
+                    <span className="text-sm font-black font-mono text-rose-600">
+                      - PHP {pendingApprovalTotals.totalExpense.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+                {canApproveFinancialRecords && auditedPendingTx.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={openApproveAllBatch}
+                    className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-xl transition-all cursor-pointer shadow-sm shrink-0"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Approve All ({auditedPendingTx.length})</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="p-6 space-y-3 overflow-y-auto">
+              {auditedPendingGroups.length > 0 ? (
+                auditedPendingGroups.map((group) => {
+                  const isExpanded = Boolean(expandedApprovalGroups[group.key]);
+                  const dateRangeLabel = formatApprovalDateRange(group.earliestDate, group.latestDate);
+                  return (
+                    <div
+                      key={group.key}
+                      className="bg-[#FAF8F5] border border-[#E9E4D9] rounded-2xl overflow-hidden hover:border-[#85947E] transition-all"
+                    >
+                      <div className="p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`text-base font-black font-mono ${group.type === 'income' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                              {group.type === 'income' ? '+' : '-'} PHP {group.totalAmount.toLocaleString()}
+                            </span>
+                            <span className={`text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full border ${
+                              group.type === 'income'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-rose-50 text-rose-800 border-rose-200'
+                            }`}>
+                              {group.type === 'income' ? 'Income' : 'Expense'}
+                            </span>
+                            <span className="text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200">
+                              {group.count} {group.count === 1 ? 'record' : 'records'}
+                            </span>
+                            <span className="text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
+                              Audited
+                            </span>
+                          </div>
+                          <p className="text-sm font-extrabold text-[#1B4332]">{group.category}</p>
+                          <p className="text-[11px] text-[#5D6B54] font-medium">
+                            {dateRangeLabel}
+                            {group.fundSources.length > 0 ? ` • ${group.fundSources.join(', ')}` : ''}
+                            {group.auditors.length > 0 ? ` • Audited by ${group.auditors.join(', ')}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+                          <button
+                            type="button"
+                            onClick={() => toggleApprovalGroupExpanded(group.key)}
+                            aria-expanded={isExpanded}
+                            className="flex-1 sm:flex-initial flex items-center justify-center gap-1 px-3 py-2 bg-white hover:bg-[#F4EFE6] text-[#1B4332] border border-[#D5CFC1] text-xs font-bold rounded-xl transition-all cursor-pointer"
+                          >
+                            <span>{isExpanded ? 'Hide Details' : 'View Details'}</span>
+                            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                          </button>
+                          {canApproveFinancialRecords && (
+                            <button
+                              type="button"
+                              onClick={() => openGroupBatchApproval(group)}
+                              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl transition-all cursor-pointer shadow-sm"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{group.count === 1 ? 'Approve' : `Approve Group (${group.count})`}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-[#E9E4D9] bg-white px-4 py-3 space-y-2">
+                          <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-[#5D6B54] px-1">
+                            <span>Individual Records in This Group ({group.count})</span>
+                            <span>Inspect or return individually if needed</span>
+                          </div>
+                          <div className="divide-y divide-[#EFEBE2] max-h-64 overflow-y-auto pr-1">
+                            {group.transactions.map((tx) => (
+                              <div key={tx.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className={`text-xs font-black font-mono ${tx.type === 'income' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                                      {tx.type === 'income' ? '+' : '-'} PHP {tx.amount.toLocaleString()}
+                                    </span>
+                                    <span className="text-[11px] font-bold text-[#1B4332] truncate">{tx.description}</span>
+                                  </div>
+                                  <p className="text-[10px] text-[#5D6B54] font-medium">
+                                    {tx.date} • Recorded by {tx.recordedBy}
+                                    {tx.auditedBy ? ` • Audited by ${tx.auditedBy}` : ''}
+                                  </p>
+                                  {tx.auditNotes && (
+                                    <p className="text-[10px] text-[#5D6B54] italic">Audit notes: {tx.auditNotes}</p>
+                                  )}
+                                </div>
+                                {(onPresidentApproveTransaction || onPresidentReturnTransaction) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => { setFinancialApprovalTarget(tx); setFinancialApprovalRemarks(''); }}
+                                    className="flex items-center justify-center gap-1 px-3 py-1.5 bg-[#FAF8F5] hover:bg-[#EFEBE2] text-[#1B4332] border border-[#D5CFC1] text-[11px] font-bold rounded-lg transition-all cursor-pointer shrink-0 self-start sm:self-center"
+                                  >
+                                    <FileCheck className="w-3 h-3" />
+                                    <span>Review / Return</span>
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               ) : (
                 <p className="text-center text-xs text-[#5D6B54] font-medium py-8">
                   No audited financial records are awaiting approval.
                 </p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* COMPILED BATCH APPROVAL CONFIRMATION MODAL (Auditor → President) */}
+      {batchApprovalTarget && (
+        <div className="fixed inset-0 bg-[#1B4332]/40 backdrop-blur-sm flex items-center justify-center p-4 z-[60] animate-fade-in no-print text-left">
+          <div className="bg-white border border-[#E9E4D9] w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="bg-[#1B4332] text-[#F4EFE6] px-6 py-4 flex justify-between items-center">
+              <div className="flex items-center gap-2">
+                <FileCheck className="w-5 h-5 text-[#D8F3DC]" />
+                <h3 className="font-extrabold text-white text-sm">Approve Compiled Financial Records</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchApprovalTarget(null)}
+                aria-label="Close batch approval confirmation"
+                className="text-[#B7E4C7] hover:text-white text-lg font-bold p-1 bg-[#2D6A4F] hover:bg-[#40916C] rounded-xl transition-all cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 overflow-y-auto">
+              <div className="bg-[#FAF8F5] border border-[#E9E4D9] rounded-2xl p-4 space-y-1.5">
+                <p className="text-sm font-black text-[#1B4332]">{batchApprovalTarget.title}</p>
+                <p className="text-xs font-semibold text-[#5D6B54]">{batchApprovalTarget.subtitle}</p>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {batchApprovalTarget.totalIncome > 0 && (
+                    <span className="text-sm font-black font-mono text-emerald-700">
+                      Income: + PHP {batchApprovalTarget.totalIncome.toLocaleString()}
+                    </span>
+                  )}
+                  {batchApprovalTarget.totalExpense > 0 && (
+                    <span className="text-sm font-black font-mono text-rose-600">
+                      Expense: - PHP {batchApprovalTarget.totalExpense.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#5D6B54] font-medium">
+                  {batchApprovalTarget.dateRange}
+                  {batchApprovalTarget.auditors.length > 0 ? ` • Audited by ${batchApprovalTarget.auditors.join(', ')}` : ''}
+                </p>
+              </div>
+
+              <div className="border border-[#E9E4D9] rounded-2xl overflow-hidden">
+                <div className="bg-[#FAF8F5] px-3.5 py-2 border-b border-[#E9E4D9] text-[10px] font-black uppercase tracking-wider text-[#5D6B54]">
+                  Records Included ({batchApprovalTarget.transactions.length})
+                </div>
+                <div className="divide-y divide-[#EFEBE2] max-h-40 overflow-y-auto px-3.5">
+                  {batchApprovalTarget.transactions.map((tx) => (
+                    <div key={tx.id} className="py-2 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0">
+                        <p className="font-bold text-[#1B4332] truncate">{tx.description}</p>
+                        <p className="text-[10px] text-[#5D6B54]">{tx.date} • {tx.category}</p>
+                      </div>
+                      <span className={`font-black font-mono shrink-0 ${tx.type === 'income' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                        {tx.type === 'income' ? '+' : '-'} PHP {tx.amount.toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-[#5D6B54] uppercase tracking-wider mb-1">
+                  Remarks (optional — applied to all {batchApprovalTarget.transactions.length} records)
+                </label>
+                <textarea
+                  value={batchApprovalRemarks}
+                  onChange={(e) => setBatchApprovalRemarks(e.target.value)}
+                  rows={2}
+                  placeholder="Add remarks for this compiled approval..."
+                  className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#D5CFC1] rounded-xl text-xs font-medium text-[#1B4332] focus:outline-none focus:border-[#2D6A4F]"
+                />
+              </div>
+
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchApprovalTarget(null);
+                    setBatchApprovalRemarks('');
+                  }}
+                  className="flex-1 py-2.5 bg-white border border-[#D5CFC1] hover:bg-[#FAF8F5] text-[#1B4332] text-xs font-bold rounded-xl cursor-pointer text-center"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmBatchApproval}
+                  className="flex-1 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl cursor-pointer text-center"
+                >
+                  Approve {batchApprovalTarget.transactions.length} {batchApprovalTarget.transactions.length === 1 ? 'Record' : 'Records'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

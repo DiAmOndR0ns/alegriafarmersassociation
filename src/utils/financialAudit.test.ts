@@ -6,7 +6,10 @@ import {
   computeLiquidationDeadline,
   computeReceiptFingerprint,
   deriveAuditStage,
+  formatApprovalDateRange,
+  getAuditedPendingPresidentTransactions,
   getLiquidationCountdown,
+  groupAuditedTransactionsForApproval,
   hasAttachedReceipts,
   isAuditChecklistComplete,
 } from './financialAudit';
@@ -167,5 +170,97 @@ describe('financialAudit utilities', () => {
     expect(record.varianceAmount).toBe(200);
     expect(record.auditStatus).toBe('Audited');
     expect(record.receiptHash).toHaveLength(64);
+  });
+
+  it('compiles pending audited transactions by type and category while excluding unaudited, approved, and returned rows', () => {
+    const txs: FinancialTransaction[] = [
+      makeTx({
+        id: 'dues-1',
+        type: 'income',
+        category: 'Membership Dues',
+        amount: 500,
+        date: '2026-01-05',
+        fundSource: 'DUES (Membership Dues)',
+        auditedStatus: 'Audited',
+        auditedBy: 'Auditor (Ramon)',
+        presidentApprovalStatus: undefined,
+      }),
+      makeTx({
+        id: 'dues-2',
+        type: 'income',
+        category: 'membership dues ',
+        amount: 500,
+        date: '2026-01-20',
+        fundSource: 'DUES (Membership Dues)',
+        auditedStatus: 'Audited',
+        auditedBy: 'Auditor (Ramon)',
+        presidentApprovalStatus: 'Pending Approval',
+      }),
+      makeTx({
+        id: 'exp-1',
+        type: 'expense',
+        category: 'Feeds',
+        amount: 3200,
+        date: '2026-01-12',
+        auditedStatus: 'Audited',
+        auditedBy: 'Auditor (Ramon)',
+        presidentApprovalStatus: undefined,
+      }),
+      makeTx({
+        id: 'skip-unaudited',
+        type: 'income',
+        category: 'Membership Dues',
+        amount: 500,
+        date: '2026-01-22',
+        auditedStatus: 'Unaudited',
+      }),
+      makeTx({
+        id: 'skip-approved',
+        type: 'income',
+        category: 'Membership Dues',
+        amount: 500,
+        date: '2026-01-02',
+        auditedStatus: 'Audited',
+        presidentApprovalStatus: 'Approved',
+      }),
+      makeTx({
+        id: 'skip-returned',
+        type: 'expense',
+        category: 'Feeds',
+        amount: 1000,
+        date: '2026-01-03',
+        auditedStatus: 'Audited',
+        presidentApprovalStatus: 'Returned',
+      }),
+    ];
+
+    const pending = getAuditedPendingPresidentTransactions(txs);
+    expect(pending.map(t => t.id)).toEqual(['dues-1', 'dues-2', 'exp-1']);
+
+    const groups = groupAuditedTransactionsForApproval(txs);
+    expect(groups).toHaveLength(2);
+
+    // Income group appears first with normalized category and combined totals
+    expect(groups[0].type).toBe('income');
+    expect(groups[0].category).toBe('Membership Dues');
+    expect(groups[0].count).toBe(2);
+    expect(groups[0].totalAmount).toBe(1000);
+    expect(groups[0].earliestDate).toBe('2026-01-05');
+    expect(groups[0].latestDate).toBe('2026-01-20');
+    expect(groups[0].transactions.map(t => t.id)).toEqual(['dues-2', 'dues-1']);
+    expect(groups[0].fundSources).toEqual(['DUES (Membership Dues)']);
+    expect(groups[0].auditors).toEqual(['Auditor (Ramon)']);
+
+    // Expense group follows
+    expect(groups[1].type).toBe('expense');
+    expect(groups[1].category).toBe('Feeds');
+    expect(groups[1].count).toBe(1);
+    expect(groups[1].totalAmount).toBe(3200);
+  });
+
+  it('formats compiled approval date ranges cleanly', () => {
+    expect(formatApprovalDateRange('2026-01-05', '2026-01-20')).toBe('Jan 5, 2026 – Jan 20, 2026');
+    expect(formatApprovalDateRange('2026-01-15', '2026-01-15')).toBe('Jan 15, 2026');
+    expect(formatApprovalDateRange('', '')).toBe('Date not specified');
   });
 });
