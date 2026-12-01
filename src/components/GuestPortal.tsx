@@ -39,6 +39,7 @@ export type PortalTabId = 'products' | 'announcements' | 'activities' | 'about';
 
 interface GuestPortalProps {
   onEnterLogin: () => void;
+  onOpenAbout?: () => void;
   onOpenPrivacy?: () => void;
   members: Member[];
   livestockIgp: LivestockIgpState;
@@ -305,6 +306,7 @@ const SITIO_PROFILES = [
 
 export default function GuestPortal({
   onEnterLogin,
+  onOpenAbout,
   onOpenPrivacy,
   members,
   livestockIgp,
@@ -723,6 +725,12 @@ export default function GuestPortal({
 
   const activeSitio = SITIO_PROFILES.find(s => s.id === selectedSitioId) || SITIO_PROFILES[0];
 
+  const handleAboutClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!onOpenAbout) return;
+    event.preventDefault();
+    onOpenAbout();
+  };
+
   const handlePrivacyClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!onOpenPrivacy) return;
     event.preventDefault();
@@ -793,8 +801,6 @@ export default function GuestPortal({
         </div>
       </header>
 
-      {activeTab !== 'about' && (
-      <>
       {/* ORGANIC SUNRISE HERO BANNER */}
       <section id="top" className="hero-sunrise">
         <img
@@ -883,8 +889,6 @@ export default function GuestPortal({
           </div>
         </div>
       </nav>
-      </>
-      )}
 
       {/* MAIN PORTAL CONTENT */}
       <main id="portal-main" ref={mainRef} className="flex-1 px-3.5 sm:px-6 py-5 sm:py-8 max-w-7xl mx-auto w-full space-y-6 sm:space-y-8 min-w-0">
@@ -1257,22 +1261,9 @@ export default function GuestPortal({
           </div>
         )}
 
-        {/* ABOUT PAGE */}
-        {activeTab === 'about' && (
+        {/* TAB 4: ABOUT (KPI STATS, 5-SITIO MAP, HISTORY, ACHIEVEMENTS & OFFICERS) */}
+        {false && activeTab === 'about' && (
           <div className="space-y-6 text-left min-w-0 animate-fade-in">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#2D6A4F]">FAMS — AFA</p>
-                <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#1B4332]">{t('Bahin sa AFA', 'About AFA')}</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => selectTab('products', false)}
-                className="btn-bevel-secondary shrink-0 px-4 py-2.5 rounded-xl font-extrabold text-sm cursor-pointer"
-              >
-                {t('Balik sa Portal', 'Back to Portal')}
-              </button>
-            </div>
             {/* HISTORY, MISSION & CORE VALUES */}
             <div className="dim-card rounded-3xl p-5 sm:p-7 space-y-6">
               <div className="border-b border-[#D6EFD9] pb-4 flex items-center gap-3">
@@ -1498,13 +1489,13 @@ export default function GuestPortal({
               <span>DOLE Reg. No. 2315 • LGU & DA</span>
             </span>
             <div className="flex items-center justify-center gap-4">
-              <button
-                type="button"
-                onClick={() => selectTab('about', true)}
-                className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4 bg-transparent border-0 cursor-pointer"
+              <a
+                href="/about"
+                onClick={handleAboutClick}
+                className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline-offset-4"
               >
                 {t('Bahin', 'About')}
-              </button>
+              </a>
               <a
                 href="/privacy"
                 onClick={handlePrivacyClick}

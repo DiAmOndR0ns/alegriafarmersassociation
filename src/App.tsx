@@ -27,6 +27,7 @@ const SyncQueuePanel = lazy(() => import('./components/SyncQueuePanel'));
 const AuthScreen = lazy(() => import('./components/AuthScreen'));
 const MemberDashboard = lazy(() => import('./components/MemberDashboard'));
 const GuestPortal = lazy(() => import('./components/GuestPortal'));
+const About = lazy(() => import('./components/About'));
 const PrivacyPolicy = lazy(() => import('./components/PrivacyPolicy'));
 const OfficerReportModal = lazy(() => import('./components/OfficerReportModal'));
 const PresidentReport = lazy(() => import('./components/PresidentReport'));
@@ -294,9 +295,13 @@ export default function App() {
   const sessionRefreshAbortRef = useRef<AbortController | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [guestMode, setGuestMode] = useState<boolean>(true);
-  const [showPrivacyPage, setShowPrivacyPage] = useState<boolean>(
-    () => typeof window !== 'undefined' && (window.location.pathname === '/privacy' || window.location.pathname === '/privacy/')
-  );
+  const [staticPage, setStaticPage] = useState<'about' | 'privacy' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const path = window.location.pathname;
+    if (path === '/privacy' || path === '/privacy/') return 'privacy';
+    if (path === '/about' || path === '/about/') return 'about';
+    return null;
+  });
   const [cachedPublicSummary, setCachedPublicSummary] = useState<PublicSummary | null>(null);
   const [cachedPublicAchievements, setCachedPublicAchievements] = useState<AssociationAchievement[] | null>(null);
   const [cachedPublicProducts, setCachedPublicProducts] = useState<PublicProduct[] | null>(null);
@@ -306,22 +311,24 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       const path = window.location.pathname;
-      setShowPrivacyPage(path === '/privacy' || path === '/privacy/');
+      if (path === '/privacy' || path === '/privacy/') setStaticPage('privacy');
+      else if (path === '/about' || path === '/about/') setStaticPage('about');
+      else setStaticPage(null);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const openPrivacyInApp = () => {
-    setShowPrivacyPage(true);
+  const openStaticPage = (page: 'about' | 'privacy') => {
+    setStaticPage(page);
     if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
-      window.history.pushState({ view: 'privacy' }, '', '/privacy');
+      window.history.pushState({ view: page }, '', `/${page}`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
-  const closePrivacyInApp = () => {
-    setShowPrivacyPage(false);
+  const closeStaticPage = () => {
+    setStaticPage(null);
     if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
       window.history.pushState({ view: 'portal' }, '', '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -5168,11 +5175,24 @@ export default function App() {
     showToastMessage('System Backup downloaded successfully as a formatted JSON file!', 'success');
   };
 
-  const isPrivacyPage = showPrivacyPage || (typeof window !== 'undefined' && (window.location.pathname === '/privacy' || window.location.pathname === '/privacy/'));
-  if (isPrivacyPage) {
+  const currentStaticPage = staticPage || (typeof window !== 'undefined'
+    ? window.location.pathname === '/about' || window.location.pathname === '/about/'
+      ? 'about'
+      : window.location.pathname === '/privacy' || window.location.pathname === '/privacy/'
+        ? 'privacy'
+        : null
+    : null);
+  if (currentStaticPage === 'about') {
     return (
       <Suspense fallback={<DashboardSkeleton variant="app" />}>
-        <PrivacyPolicy onBack={closePrivacyInApp} />
+        <About onBack={closeStaticPage} />
+      </Suspense>
+    );
+  }
+  if (currentStaticPage === 'privacy') {
+    return (
+      <Suspense fallback={<DashboardSkeleton variant="app" />}>
+        <PrivacyPolicy onBack={closeStaticPage} />
       </Suspense>
     );
   }
@@ -5191,7 +5211,8 @@ export default function App() {
         <Suspense fallback={<DashboardSkeleton variant="guest" />}>
           <GuestPortal
             onEnterLogin={() => setGuestMode(false)}
-            onOpenPrivacy={openPrivacyInApp}
+            onOpenAbout={() => openStaticPage('about')}
+            onOpenPrivacy={() => openStaticPage('privacy')}
             members={members}
             livestockIgp={livestockIgp}
             products={products}
