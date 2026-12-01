@@ -298,7 +298,7 @@ export default function MemberDashboard({
             </span>
           </div>
           <h2 className="text-xl sm:text-2xl md:text-3xl font-bold text-[#1B4332] font-display break-words leading-tight">
-            Maayong Pag-abot, {currentUser.name}!
+            Welcome, {currentUser.name}!
           </h2>
         </div>
       </div>
@@ -318,7 +318,7 @@ export default function MemberDashboard({
               }`}
           >
             <UserIcon className="w-4 h-4 shrink-0" />
-            <span>Akong Profile & ID</span>
+            <span>Profile & ID</span>
           </button>
 
           {isMemberPortalMode && (
@@ -384,7 +384,7 @@ export default function MemberDashboard({
               }`}
           >
             <Calendar className="w-4 h-4 shrink-0" />
-            <span>Kalihokan</span>
+            <span>Activities</span>
             {activities.length > 0 && (
               <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono ${activeTab === 'activities' ? 'bg-[#D6EFD9] text-[#1B4332]' : 'bg-[#EAF4EC] text-[#1B4332]'
                 }`}>
@@ -395,18 +395,18 @@ export default function MemberDashboard({
 
           {onOpenApprovedLedger && (
             <button
-              id="member-open-approved-ledger-btn"
-              type="button"
-              onClick={onOpenApprovedLedger}
-              className="flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 bg-[#EAF4EC] text-[#1B4332] border border-[#7EC79F] hover:bg-[#1B4332] hover:text-white ml-auto"
-              title="Tan-awa ang mga transaksyon nga gi-audit sa Auditor ug gi-aprobahan sa Presidente"
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Approved Financial Ledger</span>
-              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono bg-[#1B4332] text-[#FFF0C2]">
-                {approvedTransactionsCount}
-              </span>
-            </button>
+            id="member-open-approved-ledger-btn"
+            type="button"
+            onClick={onOpenApprovedLedger}
+            className="group flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 bg-[#1B4332] hover:bg-[#2D6A4F] text-white border border-[#52B788]/50 shadow-sm ml-auto"
+            title="Tan-awa ang mga transaksyon nga gi-audit sa Auditor ug gi-aprobahan sa Presidente"
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0 text-[#95D5B2]" aria-hidden="true" />
+            <span className="tracking-wide">Approved Financial Ledger</span>
+            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full font-mono bg-[#0B2219] text-[#E9F5EE] border border-[#95D5B2]/30">
+              {approvedTransactionsCount}
+            </span>
+          </button>
           )}
         </div>
       </nav>
@@ -422,7 +422,7 @@ export default function MemberDashboard({
             <div className="bg-white border border-[#E9E4D9] hover:border-[#1B4332] hover:shadow-md transition-all duration-200 rounded-3xl p-5 space-y-4 shadow-sm">
               <h3 className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5 border-b border-[#F0EBE1] pb-2">
                 <ImageIcon className="w-4.5 h-4.5 text-[#1B4332]" />
-                <span>Imong Hulagway (Official Photograph)</span>
+                <span>Official Photograph</span>
               </h3>
 
               <div className="flex flex-col sm:flex-row items-center gap-4">
@@ -479,13 +479,13 @@ export default function MemberDashboard({
                       className="hidden"
                     />
                     <Upload className="w-4 h-4 text-[#85947E] mx-auto mb-1" />
-                    <p className="text-[10px] text-[#1B4332] font-extrabold">Pindota diri para mag-upload</p>
-                    <p className="text-[8px] text-[#85947E] mt-0.5">PNG, JPG, o WebP • Awtomatikong gi-compress.</p>
+                    <p className="text-[10px] text-[#1B4332] font-extrabold">Press here to upload</p>
+                    <p className="text-[8px] text-[#85947E] mt-0.5">PNG, JPG, or WebP.</p>
                   </div>
 
                   {/* Preset selectors for easier testing */}
                   <div className="space-y-1">
-                    <p className="text-[9px] text-[#85947E] font-bold text-center">O pagpili og dali nga hulagway sa ubos:</p>
+                    <p className="text-[9px] text-[#85947E] font-bold text-center">Or quickly select an image below:</p>
                     <div className="flex justify-center gap-1.5">
                       {PRESET_AVATARS.map((url, i) => (
                         <button
@@ -725,16 +725,16 @@ export default function MemberDashboard({
             <div className="bg-[#FFF8E1] border border-[#FFE082] p-4 rounded-2xl flex gap-3 text-left">
               <AlertCircle className="w-5.5 h-5.5 text-[#FFB300] shrink-0 mt-0.5" />
               <div className="space-y-1 text-xs text-[#5D4037]">
-                <h4 className="font-black">Tinuig nga Amot ug DOLE Official Roster (January 1 – January 31 Cutoff)</h4>
+                <h4 className="font-black">Annual Contribution and DOLE Official Roster (January 1 – January 31 Cutoff)</h4>
                 <p className="leading-relaxed text-[#6D4C41]">
-                  Ang membership ug pagkolekta sa tinuig nga amot abli lamang matag <strong>Enero (Enero 1 hangtod Enero 31)</strong> tungod kay ang asosasyon mosumite sa opisyal nga report ug listahan sa mga miyembro ngadto sa <strong>Department of Labor and Employment (DOLE) matag Enero 31</strong>. Ang atong Tesorero ({resolveOfficerName(users, 'Treasurer')}) mangolekta og **PHP {duesAmount.toLocaleString()}.00** (**PHP {ANNUAL_MEMBERSHIP_FEE}.00** tinuig nga membership fee + **PHP {ANNUAL_SINKING_FUND}.00** sinking fund nga tag-PHP {MONTHLY_SINKING_FUND}.00 matag bulan). Ang asosasyon dili manirado, apan kung dili ka makabayad sa imong amot sa dili pa ang <strong>Enero 31</strong>, ang imong ngalan <strong>dili maapil sa opisyal nga listahan sa mga miyembro (Official Roster of Members) nga isumite ngadto sa DOLE</strong>.
+                  Membership and the collection of annual contributions are open only every <strong>January (January 1 to January 31)</strong> because the association submits its official report and list of members to the <strong>Department of Labor and Employment (DOLE) every January 31</strong>. Our Treasurer ({resolveOfficerName(users, 'Treasurer')}) collects **PHP {duesAmount.toLocaleString()}.00** (**PHP {ANNUAL_MEMBERSHIP_FEE}.00** annual membership fee + **PHP {ANNUAL_SINKING_FUND}.00** sinking fund at PHP {MONTHLY_SINKING_FUND}.00 per month). The association will not close, but if you fail to pay your contribution before <strong>January 31</strong>, your name <strong>will not be included in the official list of members (Official Roster of Members) submitted to DOLE</strong>.
                 </p>
                 <div className={`pt-1 text-[10px] font-black flex items-center gap-1 uppercase ${membershipStanding === 'Paid' ? 'text-[#1B4332]' : 'text-rose-800'}`}>
                   <span className={`w-2 h-2 rounded-full inline-block ${membershipStanding === 'Paid' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                   <span>
                     {membershipStanding === 'Paid'
-                      ? `Karon nga Status: Bayad na • Apil sa ${currentMembershipYear} Official DOLE Roster${myPayment ? ` · OR ${myPayment.referenceNo || myPayment.id}` : ''}`
-                      : `Karon nga Status: Wala pa mabayran sa dili pa ang Enero 31 — Dili maapil sa ${currentMembershipYear} Official DOLE Roster hangtod mabayran sa Tesorero`}
+                      ? `Current Status: Paid • Included in ${currentMembershipYear} Official DOLE Roster${myPayment ? ` · OR ${myPayment.referenceNo || myPayment.id}` : ''}`
+                      : `Current Status: Not yet paid before January 31 — Will not be included in ${currentMembershipYear} Official DOLE Roster until paid to the Treasurer`}
                   </span>
                 </div>
               </div>
@@ -1069,14 +1069,11 @@ export default function MemberDashboard({
             <div>
               <h3 className="text-xl font-black text-[#1B4332] font-display flex items-center gap-2">
                 <Calendar className="w-6 h-6 text-[#1B4332]" />
-                <span>Mga Katilingbanong Kalihokan (Activities)</span>
+                <span>Activities</span>
               </h3>
-              <p className="text-xs text-slate-600 mt-1 font-semibold">
-                Susiha ang mga gieskedyul nga bayanihan, tigum, pagbansay, ug mga aktibidad sa atong asosasyon sa Tuburan.
-              </p>
             </div>
             <div className="bg-[#D8F3DC] text-[#1B4332] px-3.5 py-1.5 rounded-xl text-xs font-black border border-[#1B4332]/20">
-              {activities.length} Ka Kalihokan
+              {activities.length} Activity
             </div>
           </div>
 
@@ -1118,7 +1115,7 @@ export default function MemberDashboard({
                       <MapPin className="w-3.5 h-3.5 text-[#1B4332]" />
                       Lugar: {act.location}
                     </span>
-                    <span className="text-slate-500">Gi-organisar ni: {act.organizer}</span>
+                    <span className="text-slate-500">Organized by: {act.organizer}</span>
                   </div>
 
                   {act.documentedNotes && (

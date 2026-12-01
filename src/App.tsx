@@ -4215,7 +4215,7 @@ export default function App() {
       if (cleanUser.role !== 'Member') {
         setCurrentRole(cleanUser.role as OfficerRole);
       }
-      showToastMessage(`Maayong adlaw, ${cleanUser.name}! Successful login.`, 'success');
+      showToastMessage(`Successful login.`, 'success');
       if (isOnline) void refreshCloudDataAfterLogin();
       return;
     }
@@ -4244,7 +4244,7 @@ export default function App() {
     if (user.role !== 'Member') {
       setCurrentRole(user.role as OfficerRole);
     }
-    showToastMessage(`Maayong adlaw, ${user.name}! Successful login.`, 'success');
+    showToastMessage(`Successful login.`, 'success');
   };
 
   const handleChangeOwnPassword = async (newPassword: string) => {
@@ -5353,18 +5353,18 @@ export default function App() {
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               <button
-                id="header-member-approved-ledger-btn"
-                type="button"
-                onClick={() => setShowApprovedLedgerModal(true)}
-                className="bg-[#2D6A4F] hover:bg-[#40916C] text-[#FFF0C2] border border-[#7EC79F]/40 px-2.5 sm:px-3 py-2 rounded-xl font-extrabold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 transition-colors"
-                title="View Auditor-Verified & President-Approved Financial Transactions"
-              >
-                <Coins className="w-4 h-4 shrink-0 text-[#F4C76D]" aria-hidden="true" />
-                <span className="hidden md:inline">Approved Ledger</span>
-                <span className="text-[10px] font-mono bg-[#0F2D24] text-[#D6EFD9] px-1.5 py-0.5 rounded-full">
-                  {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
-                </span>
-              </button>
+              id="header-member-approved-ledger-btn"
+              type="button"
+              onClick={() => setShowApprovedLedgerModal(true)}
+              className="bg-[#1E4D38] hover:bg-[#2D6A4F] text-white border border-[#95D5B2]/50 px-2.5 sm:px-3 py-2 rounded-xl font-bold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm transition-colors"
+              title="View Auditor-Verified & President-Approved Financial Transactions"
+            >
+              <Coins className="w-4 h-4 shrink-0 text-[#FFD166]" aria-hidden="true" />
+              <span className="hidden md:inline tracking-wide">Approved Ledger</span>
+              <span className="text-[11px] font-semibold font-mono bg-[#0B2219] text-[#E9F5EE] border border-[#95D5B2]/30 px-1.5 py-0.5 rounded-full">
+                {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
+              </span>
+            </button>
               <div className="hidden md:block">
                 <OfflineIndicator dbStatus={dbStatus} />
               </div>
@@ -5987,7 +5987,7 @@ export default function App() {
                     className="btn-bevel-forest px-4 py-2 text-xs font-extrabold rounded-xl flex items-center gap-1.5 cursor-pointer"
                   >
                     <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-6 h-6 object-contain rounded-full bg-white shrink-0" />
-                    <span>Back to Officer Suite</span>
+                    <span>Back to Dashboard</span>
                   </button>
                 </div>
 
