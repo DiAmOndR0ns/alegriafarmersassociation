@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Award, BookOpen, Heart, Sprout, Users } from 'lucide-react';
+import { ArrowLeft, Award, BookOpen, Heart, Users } from 'lucide-react';
 import type { AssociationAchievement } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -55,8 +55,12 @@ export default function About({ onBack }: AboutProps) {
         </a>
 
         <header className="mb-8 flex items-start gap-3">
-          <div className="shrink-0 rounded-2xl bg-[#D6EFD9] p-3 text-[#1B4332]">
-            <Sprout className="h-6 w-6" />
+          <div className="shrink-0 overflow-hidden rounded-full border-2 border-[#1B4332]/20 bg-white p-1 shadow-sm">
+            <img
+              src="/afa-logo.png"
+              alt="Alegria Farmers Association logo"
+              className="h-12 w-12 object-contain"
+            />
           </div>
           <div>
             <p className="text-sm font-bold uppercase tracking-wide text-[#2D6A4F]">FAMS — Alegria Farmers Association</p>
