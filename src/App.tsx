@@ -4214,7 +4214,7 @@ export default function App() {
       if (cleanUser.role !== 'Member') {
         setCurrentRole(cleanUser.role as OfficerRole);
       }
-      showToastMessage(`Maayong adlaw, ${cleanUser.name}! Successful login.`, 'success');
+      showToastMessage(`Successful login.`, 'success');
       if (isOnline) void refreshCloudDataAfterLogin();
       return;
     }
@@ -4243,7 +4243,7 @@ export default function App() {
     if (user.role !== 'Member') {
       setCurrentRole(user.role as OfficerRole);
     }
-    showToastMessage(`Maayong adlaw, ${user.name}! Successful login.`, 'success');
+    showToastMessage(`Successful login.`, 'success');
   };
 
   const handleChangeOwnPassword = async (newPassword: string) => {
