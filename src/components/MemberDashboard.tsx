@@ -492,7 +492,7 @@ export default function MemberDashboard({
               <div className="flex justify-between items-center border-b border-[#F0EBE1] pb-2">
                 <h3 className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5">
                   <FileText className="w-4.5 h-4.5 text-[#1B4332]" />
-                  <span>Rehistro sa imong Uma (Agricultural Registry)</span>
+                  <span>Agricultural Registry</span>
                 </h3>
 
                 {!isEditing && (
@@ -506,7 +506,7 @@ export default function MemberDashboard({
                     }}
                     className="text-xs text-[#E65100] hover:underline font-extrabold cursor-pointer"
                   >
-                    Usaba (Edit)
+                    Edit
                   </button>
                 )}
               </div>
@@ -514,7 +514,7 @@ export default function MemberDashboard({
               {isEditing ? (
                 <form onSubmit={handleSaveProfile} className="space-y-3.5 text-left">
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Tibuok Ngalan (Full Name)</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Full Name</label>
                     <input
                       type="text"
                       required
@@ -525,7 +525,7 @@ export default function MemberDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Telepono (Contact Number)</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Contact Number</label>
                     <input
                       type="text"
                       value={contact}
@@ -536,7 +536,7 @@ export default function MemberDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Sitio / Lokasyon</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Sitio / Location</label>
                     <select
                       value={sitio}
                       onChange={(e) => setSitio(e.target.value)}
@@ -549,7 +549,7 @@ export default function MemberDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase mb-1">Unsay imong Gipananom / Buhi?</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase mb-1">Type of Crops/Livestock</label>
                     <div className="grid grid-cols-2 gap-1.5 bg-[#FAF8F5] p-2.5 rounded-xl border border-[#D5CFC1] max-h-28 overflow-y-auto">
                       {CROPS_AND_LIVESTOCK.map((crop) => (
                         <label key={crop} className="flex items-center gap-1.5 cursor-pointer text-xs text-[#2D3A22] hover:text-[#1B4332] select-none font-medium">
@@ -578,14 +578,14 @@ export default function MemberDashboard({
                       type="submit"
                       className="flex-1 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm text-center"
                     >
-                      I-save Detalye
+                      Save Details
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsEditing(false)}
                       className="px-4 py-2 bg-white border border-[#D5CFC1] hover:bg-[#FAF8F5] text-[#85947E] rounded-xl text-xs font-bold transition-all cursor-pointer text-center"
                     >
-                      Kansela
+                      Cancel
                     </button>
                   </div>
                 </form>
@@ -593,12 +593,12 @@ export default function MemberDashboard({
                 <div className="space-y-4 text-left text-sm">
                   <div className="grid grid-cols-2 gap-4 bg-[#FAF8F5] p-4 rounded-2xl border border-[#D5CFC1]">
                     <div>
-                      <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider mb-1">Ngalan sa Mag-uuma (Name)</span>
+                      <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider mb-1">Name</span>
                       <span className="font-extrabold text-[#1B4332] text-base">{currentUser.name}</span>
                     </div>
                     <div>
                       <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider mb-1">Contact Number</span>
-                      <span className="font-bold text-slate-900 text-sm">{currentUser.contactNumber || 'Walay Telepono'}</span>
+                      <span className="font-bold text-slate-900 text-sm">{currentUser.contactNumber || 'No Telephone Number'}</span>
                     </div>
                   </div>
 
@@ -606,7 +606,7 @@ export default function MemberDashboard({
                     <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#D5CFC1]">
                       <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider flex items-center gap-1 mb-1">
                         <MapPin className="w-3.5 h-3.5 text-[#1B4332]" />
-                        Sitio / Dapit
+                        Sitio / Location
                       </span>
                       <span className="font-bold text-slate-900 text-sm">{currentUser.farmLocation}</span>
                     </div>
@@ -626,7 +626,7 @@ export default function MemberDashboard({
                     <div className="flex items-center justify-between">
                       <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider flex items-center gap-1">
                         <Award className="w-3.5 h-3.5 text-[#1B4332]" />
-                        Ubang mga ID ug Organisasyon
+                        Other IDs and Organizations
                       </span>
                       {(!currentUser.affiliations || currentUser.affiliations.length === 0) && (
                         <button
@@ -642,7 +642,7 @@ export default function MemberDashboard({
                           className="text-[10px] font-black text-[#1B4332] hover:underline flex items-center gap-0.5 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>Magdugang (Add)</span>
+                          <span>Add</span>
                         </button>
                       )}
                     </div>
@@ -656,14 +656,14 @@ export default function MemberDashboard({
                                 ID: {aff.idNumber}
                               </span>
                             ) : (
-                              <span className="text-[10px] text-slate-500 font-semibold mt-0.5">Miyembro / Rehistrado</span>
+                              <span className="text-[10px] text-slate-500 font-semibold mt-0.5">Member / Registered</span>
                             )}
                           </div>
                         ))}
                       </div>
                     ) : (
                       <p className="text-xs text-slate-600 italic font-medium">
-                        Wala pay dugang nga ID o organisasyon. I-click ang "Usaba" aron makadugang.
+                        No additional IDs or organizations.
                       </p>
                     )}
                   </div>
@@ -671,7 +671,7 @@ export default function MemberDashboard({
                   <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#D5CFC1] space-y-2">
                     <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider flex items-center gap-1 mb-1">
                       <Tag className="w-3.5 h-3.5 text-[#1B4332]" />
-                      Mga Produkto nga Gipang-uma
+                      Agricultural Product
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {currentUser.primaryCrops && currentUser.primaryCrops.length > 0 ? (
@@ -681,19 +681,19 @@ export default function MemberDashboard({
                           </span>
                         ))
                       ) : (
-                        <span className="text-slate-700 italic font-medium">Wala pay natala nga produkto.</span>
+                        <span className="text-slate-700 italic font-medium">No agricultural products listed.</span>
                       )}
                     </div>
                   </div>
 
                   <div className="bg-[#FFF8E1] border border-[#FFE082] p-4 rounded-2xl text-xs text-[#5D4037] space-y-2">
-                    <span className="font-black text-[#5D4037] block text-xs">Koda sa Membership (ID Code):</span>
+                    <span className="font-black text-[#5D4037] block text-xs">ID Code:</span>
                     <div className="bg-white px-3 py-2 rounded-lg border border-[#FFE082] font-mono text-sm text-center text-[#BF360C] select-all font-black shadow-inner">
                       {memberCode}
                     </div>
                     <div className="flex items-center gap-1.5 mt-1 text-xs text-[#5D4037] font-semibold">
                       <Calendar className="w-4 h-4 text-[#BF360C]" />
-                      <span>Nagsugod: {currentUser.joinedDate}</span>
+                      <span>Joined: {currentUser.joinedDate}</span>
                     </div>
                   </div>
                 </div>
@@ -730,7 +730,7 @@ export default function MemberDashboard({
                 <div className="text-left">
                   <h3 className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5">
                     <Award className="w-4.5 h-4.5 text-[#1B4332]" />
-                    <span>Imong Opisyal nga ID ug Sertipiko</span>
+                    <span>Your Official ID and Certificate</span>
                   </h3>
                 </div>
 
@@ -739,7 +739,7 @@ export default function MemberDashboard({
                   className="flex items-center gap-1.5 px-4.5 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl shadow-md transition-all cursor-pointer shrink-0"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>I-print ang mga Dokumento</span>
+                  <span>Print Documents</span>
                 </button>
               </div>
 
@@ -907,11 +907,11 @@ export default function MemberDashboard({
             <div>
               <h3 className="text-xl font-black text-[#1B4332] font-display flex items-center gap-2">
                 <ShoppingBag className="w-6 h-6 text-[#1B4332]" />
-                <span>Mga Produkto ug Abot sa Asosasyon (Association Produce & Products)</span>
+                <span>Association Produce & Products</span>
               </h3>
             </div>
             <div className="bg-[#D8F3DC] text-[#1B4332] px-3.5 py-1.5 rounded-xl text-xs font-black border border-[#1B4332]/20">
-              {publishedProducts.length} Ka Produkto
+              {publishedProducts.length} Agricultural Products
             </div>
           </div>
 
@@ -1020,7 +1020,7 @@ export default function MemberDashboard({
 
                       <div className="bg-[#EAF4EC] border border-[#1B4332]/20 p-2.5 rounded-xl space-y-1 text-xs">
                         <span className="block text-[10px] text-[#1B4332] uppercase font-black tracking-wider">
-                          Mag-uuma nga Nagbaligya (Selling Farmer):
+                          Selling Farmer:
                         </span>
                         <div className="font-extrabold text-[#1B4332] flex items-center justify-between flex-wrap gap-1">
                           <span>{prod.farmerName || prod.contactPerson || 'AFA Member Farmer'}</span>
@@ -1028,7 +1028,7 @@ export default function MemberDashboard({
                         </div>
                         {(prod.farmerPhone || prod.contactPerson) && (
                           <div className="text-xs font-mono font-black text-[#BF360C] pt-0.5">
-                            📞 Kontak: {prod.farmerPhone || prod.contactPerson}
+                            📞 Contact: {prod.farmerPhone || prod.contactPerson}
                           </div>
                         )}
                       </div>
@@ -1040,7 +1040,7 @@ export default function MemberDashboard({
           ) : (
             <div className="text-center py-12 bg-[#FAF8F5] border-2 border-dashed border-[#D5CFC1] rounded-2xl">
               <ShoppingBag className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-black text-slate-600">Walay produkto nga gi-publish sa pagkakaron.</p>
+              <p className="text-sm font-black text-slate-600">No agricultural products listed.</p>
             </div>
           )}
         </div>
@@ -1104,7 +1104,7 @@ export default function MemberDashboard({
 
                   {act.documentedNotes && (
                     <div className="bg-[#EAF4EC] border-l-4 border-[#1B4332] p-3 rounded-r-xl text-xs text-slate-800 mt-2">
-                      <strong className="block text-[#1B4332] font-black">Dokumentasyon / Note:</strong>
+                      <strong className="block text-[#1B4332] font-black">Documentation / Note:</strong>
                       {act.documentedNotes}
                     </div>
                   )}
@@ -1115,7 +1115,7 @@ export default function MemberDashboard({
           ) : (
             <div className="text-center py-12 bg-[#FAF8F5] border-2 border-dashed border-[#D5CFC1] rounded-2xl">
               <Calendar className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-black text-slate-600">Walay gieskedyul nga kalihokan sa pagkakaron.</p>
+              <p className="text-sm font-black text-slate-600">No scheduled activities for the current date.</p>
             </div>
           )}
         </div>
