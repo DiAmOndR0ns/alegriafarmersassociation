@@ -48,7 +48,7 @@ import {
 } from './utils/financialAudit';
 import type { FinancialAuditChecklist } from './types';
 import { generateInitialPassword, getPasswordExpiryStatus, hashPassword as hashPolicyPassword, isLegacyPasswordHash, validatePasswordPolicy } from './utils/passwordPolicy';
-import { LanguageToggle } from './i18n/LanguageContext';
+
 import { clearSecureItems, getSecureItem, migrateSecureItems, removeSecureItem, setSecureItem } from './utils/secureStorage';
 import { runNightlyBackupCheck } from './utils/backupSystem';
 import { computeFundBalances, getInitialFund } from './utils/fundBalance';
@@ -5307,7 +5307,6 @@ export default function App() {
               <div className="hidden md:block">
                 <OfflineIndicator dbStatus={dbStatus} />
               </div>
-              <LanguageToggle onDark />
               <div className="hidden sm:flex items-center gap-2 bg-[#0F2D24]/80 px-2.5 py-1 rounded-xl border border-[#7EC79F]/30">
                 <div className="w-7 h-7 rounded-lg bg-[#FFF0C2] text-[#163327] font-mono font-extrabold flex items-center justify-center text-xs shrink-0 uppercase overflow-hidden">
                   {currentUser?.avatarUrl ? (
@@ -5482,7 +5481,6 @@ export default function App() {
             <div className="hidden sm:block">
               <OfflineIndicator dbStatus={dbStatus} />
             </div>
-            <LanguageToggle onDark />
             {/* Active officer chip */}
             <div className="hidden md:flex items-center gap-2 bg-[#0F2D24]/80 px-2.5 py-1 rounded-xl border border-[#7EC79F]/30 shrink-0">
               <div className="w-7 h-7 rounded-lg bg-[#FFF0C2] text-[#163327] font-mono font-extrabold flex items-center justify-center text-xs shrink-0 uppercase overflow-hidden">

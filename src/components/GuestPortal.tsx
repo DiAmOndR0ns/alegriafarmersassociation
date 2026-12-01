@@ -320,7 +320,7 @@ export default function GuestPortal({
   cachedProducts = null,
   onPublicDataLoaded
 }: GuestPortalProps) {
-  const { isEnglish: en, setLanguage, t } = useLanguage();
+  const { isEnglish: en, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<PortalTabId>('products');
   const [selectedSitioId, setSelectedSitioId] = useState<string>(SITIO_PROFILES[0].id);
   const [announcementFilter, setAnnouncementFilter] = useState<string>('All');
@@ -763,32 +763,6 @@ export default function GuestPortal({
           </button>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {/* Recessed Inline CEB | EN Segmented Control */}
-            <div
-              role="group"
-              aria-label={t('Pinulongan sa portal', 'Portal language')}
-              className="recessed-control inline-flex items-center p-0.5 rounded-xl"
-            >
-              <button
-                type="button"
-                onClick={() => setLanguage('mixed')}
-                aria-pressed={!en}
-                className={`min-h-[38px] px-2.5 sm:px-3 py-1 rounded-[10px] text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${!en ? 'recessed-pill-active' : 'text-[#455C50] hover:text-[#1B4332]'
-                  }`}
-              >
-                CEB
-              </button>
-              <button
-                type="button"
-                onClick={() => setLanguage('en')}
-                aria-pressed={en}
-                className={`min-h-[38px] px-2.5 sm:px-3 py-1 rounded-[10px] text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${en ? 'recessed-pill-active' : 'text-[#455C50] hover:text-[#1B4332]'
-                  }`}
-              >
-                EN
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={onEnterLogin}

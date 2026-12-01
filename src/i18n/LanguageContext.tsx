@@ -24,15 +24,14 @@ interface LanguageContextValue {
   t: (bisaya: string, english: string) => string;
 }
 
-export const DEFAULT_LANGUAGE: LanguageMode = 'mixed';
+export const DEFAULT_LANGUAGE: LanguageMode = 'en';
 const STORAGE_KEY = 'bafa_language_mode';
 
 const LanguageContext = createContext<LanguageContextValue | undefined>(undefined);
 
 function readStoredLanguage(): LanguageMode {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === 'en' || stored === 'mixed') return stored;
+    localStorage.setItem(STORAGE_KEY, 'en');
   } catch {
     /* ignore */
   }
@@ -53,17 +52,17 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     }
   }, [language]);
 
-  const setLanguage = (mode: LanguageMode) => setLanguageState(mode);
+  const setLanguage = (_mode: LanguageMode) => setLanguageState('en');
 
   const value = useMemo<LanguageContextValue>(() => {
     const isEnglish = language === 'en';
     return {
       language,
-      setLanguage: (mode: LanguageMode) => setLanguageState(mode),
-      toggleLanguage: () => setLanguageState((prev) => (prev === 'en' ? 'mixed' : 'en')),
-      resetToDefault: () => setLanguageState(DEFAULT_LANGUAGE),
-      isEnglish,
-      t: (bisaya: string, english: string) => (isEnglish ? english : bisaya),
+      setLanguage: (_mode: LanguageMode) => setLanguageState('en'),
+      toggleLanguage: () => setLanguageState('en'),
+      resetToDefault: () => setLanguageState('en'),
+      isEnglish: true,
+      t: (_bisaya: string, english: string) => english,
     };
   }, [language]);
 
@@ -78,12 +77,12 @@ export function useLanguage(): LanguageContextValue {
   const ctx = useContext(LanguageContext);
   if (ctx) return ctx;
   return {
-    language: DEFAULT_LANGUAGE,
+    language: 'en',
     setLanguage: () => undefined,
     toggleLanguage: () => undefined,
     resetToDefault: () => undefined,
-    isEnglish: false,
-    t: (bisaya: string) => bisaya,
+    isEnglish: true,
+    t: (_bisaya: string, english?: string) => english ?? _bisaya,
   };
 }
 

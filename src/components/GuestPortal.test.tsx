@@ -197,7 +197,9 @@ describe('GuestPortal product catalog', () => {
     expect(html).toContain('/assets/hero-alegria.jpg');
     expect(html).toContain('hero-banig-border');
     expect(html).toContain('Organic Eggs');
-    expect(html).toContain('Bahin');
+    expect(html).toContain('About');
+    expect(html).not.toContain('Portal language');
+    expect(html).not.toContain('>CEB<');
     expect(html).toContain('FAMS');
   });
 
