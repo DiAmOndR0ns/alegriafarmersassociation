@@ -23,50 +23,6 @@ export default function SyncQueuePanel({
 }: SyncQueuePanelProps) {
   return (
     <div id="sync-queue-panel-container" className="dim-card rounded-3xl p-4 sm:p-5 space-y-3.5 text-left">
-      {/* HEADER SECTION */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-[#E3EFE6] pb-3.5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[#FFF0C2] text-[#8A5404] flex items-center justify-center shrink-0">
-            <Layers className="w-5 h-5" aria-hidden="true" />
-          </div>
-          <div>
-            <h3 className="font-display font-bold text-[#1B4332] text-base">Offline PWA Sync Engine</h3>
-            <p className="text-xs sm:text-sm text-[#455C50] font-medium">
-              Queue tracking pending mutations while server is disconnected
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {queue.length > 0 && (
-            <button
-              id="clear-queue-btn"
-              type="button"
-              onClick={onClearQueue}
-              className="btn-bevel-secondary text-xs font-extrabold text-rose-700 px-3 py-2 rounded-xl w-full sm:w-auto text-center cursor-pointer"
-            >
-              Clear Queue
-            </button>
-          )}
-
-          <button
-            id="sync-trigger-panel-btn"
-            type="button"
-            disabled={!isOnline || (queue.length === 0 && !hasPendingCloudSync) || isSyncing}
-            onClick={onSync}
-            className={`flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all w-full sm:w-auto ${!isOnline || (queue.length === 0 && !hasPendingCloudSync)
-                ? 'bg-[#EAF3EC] text-[#5B7266] border border-[#CFE2D4] cursor-not-allowed'
-                : isSyncing
-                  ? 'bg-[#D6EFD9] text-[#1B4332] border border-[#1B4332]/25'
-                  : 'btn-bevel-forest cursor-pointer'
-              }`}
-            title="Retry pending database synchronization"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{isSyncing ? 'Synchronizing...' : 'Force Sync Now (Optional)'}</span>
-          </button>
-        </div>
-      </div>
 
       {/* QUEUE MAIN STATE DISPLAY */}
       {queue.length > 0 ? (

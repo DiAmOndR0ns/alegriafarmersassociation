@@ -5581,20 +5581,7 @@ export default function App() {
                 {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
               </span>
             </button>
-            <button
-              id="sidebar-nav-sync"
-              type="button"
-              onClick={() => jumpToDashboardSection('sync-queue-panel-window')}
-              className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-bold text-left bg-transparent text-[#D6EFD9] border border-transparent hover:bg-white/10 hover:text-white transition-all cursor-pointer"
-            >
-              <Layers className="w-4.5 h-4.5 shrink-0 text-[#95D5B2]" />
-              <span className="truncate">Sync Queue</span>
-              {(syncQueue.length > 0 || hasPendingCloudSync) && (
-                <span className="ml-auto min-w-6 text-center bg-[#F4C76D] text-[#163327] text-[11px] font-extrabold px-1.5 py-0.5 rounded-full">
-                  {syncQueue.length || 1}
-                </span>
-              )}
-            </button>
+            
 
             <button
               id="sidebar-nav-logout"
@@ -5997,17 +5984,6 @@ export default function App() {
 
         </div>
       </main>
-
-      {/* LOWER FOOTER */}
-      <footer className="bg-[#FAF8F5] border-t border-[#D5CFC1] py-4 px-6 text-center text-xs text-[#455C50] font-semibold shrink-0">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-center gap-2">
-          <span>© 2026 Alegria Farmers Association (AFA) • Tuburan, Cebu</span>
-          <span className="flex items-center gap-1.5 text-[#1B4332]">
-            <span className="w-2 h-2 rounded-full bg-emerald-600" />
-            Offline-First Progressive Web App (PWA) Standard Certified
-          </span>
-        </div>
-      </footer>
 
       {/* OFFICER REPORT & EXPORT MODAL */}
       {showReportModal && (
