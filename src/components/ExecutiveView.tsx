@@ -142,6 +142,7 @@ export default function ExecutiveView({
   const adminTasksWasOpenRef = React.useRef(false);
   const [fundSourcesOpen, setFundSourcesOpen] = useState(false);
   const [livestockOpen, setLivestockOpen] = useState(false);
+  const [showFundBalanceModal, setShowFundBalanceModal] = useState(false);
 
 
   useEffect(() => {
@@ -732,19 +733,20 @@ export default function ExecutiveView({
 
             {/* Association Funds */}
             {(() => {
-              const fundNumber = totalRegisteredFundBalance.toLocaleString('en-US', {
-                maximumFractionDigits: 0,
-              });
-
-              // Shrink the font as the number gets longer so it never gets cut off
-              const fundSize =
-                fundNumber.length <= 7 ? "text-2xl" :
-                  fundNumber.length <= 9 ? "text-xl" :
-                    fundNumber.length <= 11 ? "text-lg" :
-                      "text-base";
+              const fundNumber = totalRegisteredFundBalance.toLocaleString('en-US');
+              const compactFundNumber = new Intl.NumberFormat('en-US', {
+                notation: 'compact',
+                maximumFractionDigits: 1
+              }).format(totalRegisteredFundBalance);
 
               return (
-                <div className={card} title={`PHP ${fundNumber}`}>
+                <button
+                  type="button"
+                  onClick={() => setShowFundBalanceModal(true)}
+                  className={`${card}${clickable} w-full hover:border-[#1B4332] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1B4332]`}
+                  title={`View exact fund balance: PHP ${fundNumber}`}
+                  aria-label={`Fund balances: PHP ${compactFundNumber}. View exact amount.`}
+                >
                   <div className="flex justify-between items-start gap-2 text-[#5D6B54]">
                     <span className="text-[10px] font-bold uppercase tracking-wider leading-tight line-clamp-2">
                       Fund Balances
@@ -753,11 +755,11 @@ export default function ExecutiveView({
                   </div>
                   <div className="flex items-baseline gap-1 whitespace-nowrap text-[#1B4332]">
                     <span className="text-xs font-bold text-[#5D6B54]">PHP</span>
-                    <span className={`${fundSize} font-black font-display tracking-tight tabular-nums`}>
-                      {fundNumber}
+                    <span className="text-2xl font-black font-display tracking-tight tabular-nums">
+                      {compactFundNumber}
                     </span>
                   </div>
-                </div>
+                </button>
               );
             })()}
 
@@ -2126,6 +2128,43 @@ export default function ExecutiveView({
                   )}
                 </div>
               </section>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EXACT FUND BALANCE MODAL */}
+      {showFundBalanceModal && (
+        <div
+          className="fixed inset-0 bg-[#1B4332]/40 backdrop-blur-sm flex items-center justify-center p-4 z-[60] animate-fade-in no-print text-left"
+          onClick={() => setShowFundBalanceModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fund-balance-modal-title"
+            className="bg-white border-[#E9E4D9] w-full max-w-md rounded-3xl shadow-2xl overflow-hidden"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="bg-[#1B4332] text-[#F4EFE6] px-6 py-4 flex justify-between items-center">
+              <div className="flex items-center gap-2">
+                <Coins className="w-5 h-5 text-[#D8F3DC]" />
+                <h3 id="fund-balance-modal-title" className="font-extrabold text-white text-sm">Fund Balances</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFundBalanceModal(false)}
+                aria-label="Close fund balance details"
+                className="text-[#B7E4C7] hover:text-white p-1 bg-[#2D6A4F] hover:bg-[#40916C] rounded-xl transition-all cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 text-center">
+              <p className="text-[10px] font-black uppercase tracking-wider text-[#5D6B54]">Total registered fund balance</p>
+              <p className="mt-2 text-2xl sm:text-3xl font-black font-mono text-[#1B4332] tabular-nums break-all">
+                PHP {totalRegisteredFundBalance.toLocaleString('en-US')}
+              </p>
             </div>
           </div>
         </div>
