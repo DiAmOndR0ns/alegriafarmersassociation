@@ -793,6 +793,8 @@ export default function GuestPortal({
         </div>
       </header>
 
+      {activeTab !== 'about' && (
+      <>
       {/* ORGANIC SUNRISE HERO BANNER */}
       <section id="top" className="hero-sunrise">
         <img
@@ -881,6 +883,8 @@ export default function GuestPortal({
           </div>
         </div>
       </nav>
+      </>
+      )}
 
       {/* MAIN PORTAL CONTENT */}
       <main id="portal-main" ref={mainRef} className="flex-1 px-3.5 sm:px-6 py-5 sm:py-8 max-w-7xl mx-auto w-full space-y-6 sm:space-y-8 min-w-0">
@@ -1253,9 +1257,22 @@ export default function GuestPortal({
           </div>
         )}
 
-        {/* TAB 4: ABOUT (KPI STATS, 5-SITIO MAP, HISTORY, ACHIEVEMENTS & OFFICERS) */}
+        {/* ABOUT PAGE */}
         {activeTab === 'about' && (
           <div className="space-y-6 text-left min-w-0 animate-fade-in">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#2D6A4F]">FAMS — AFA</p>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#1B4332]">{t('Bahin sa AFA', 'About AFA')}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => selectTab('products', false)}
+                className="btn-bevel-secondary shrink-0 px-4 py-2.5 rounded-xl font-extrabold text-sm cursor-pointer"
+              >
+                {t('Balik sa Portal', 'Back to Portal')}
+              </button>
+            </div>
             {/* HISTORY, MISSION & CORE VALUES */}
             <div className="dim-card rounded-3xl p-5 sm:p-7 space-y-6">
               <div className="border-b border-[#D6EFD9] pb-4 flex items-center gap-3">
