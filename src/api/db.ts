@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { EggHarvestLog, IgpLivestockInventory, IgpSale } from '../types';
+import { EggHarvestLog, FundChannel, IgpLivestockInventory, IgpSale } from '../types';
 import {
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
@@ -16,8 +16,20 @@ import {
   computeReceiptFingerprint,
   deriveAuditStage
 } from '../utils/financialAudit';
-import { getInitialFund } from '../utils/fundBalance';
+import { getInitialFund, normalizeFundChannel } from '../utils/fundBalance';
 import { cleanDateString, cleanNumber, cleanText, cleanTextList, safeImageUrl } from './sanitize';
+
+function cleanOptionalSignedNumber(value: unknown, max = 1_000_000_000): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(Math.max(parsed, -max), max);
+}
+
+function cleanOptionalFundChannel(value: unknown): FundChannel | null {
+  if (value === undefined || value === null || value === '') return null;
+  return normalizeFundChannel(value);
+}
 
 /** Audit states a ledger row may carry. */
 const AUDITED_STATUSES: readonly string[] = ['Unaudited', 'Audited', 'Flagged'];
@@ -252,6 +264,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
       WHERE lower(replace(role, ' ', '_')) NOT IN ('member', 'board_member');`,
 
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_source TEXT;`,
+    `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash';`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS activity_id VARCHAR(100);`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS meeting_id VARCHAR(100);`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS audited_status VARCHAR(50) DEFAULT 'Unaudited';`,
@@ -447,6 +460,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS amount NUMERIC; `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS recorded_by TEXT; `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_source TEXT; `,
+    `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30); `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS stage TEXT; `,
     `DO $$
   BEGIN
@@ -486,6 +500,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
   ); `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS stage TEXT; `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS quantity NUMERIC NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30); `,
     `DO $$
   BEGIN
         IF EXISTS(
@@ -938,6 +953,12 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS category TEXT; `,
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS source_origin TEXT; `,
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_fcct NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_cash NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_collectibles NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS savings_deposit_fcct NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS collectibles NUMERIC; `,
     // Legacy databases still carry allocated_amount; newer ones only have initial_fund.
     // Guard the backfill so a missing legacy column cannot fail the whole migration.
     `DO $$
@@ -1210,6 +1231,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     // President sign-off on audited financial records (Auditor → President).
     await client.query(`
       ALTER TABLE financial_transactions
+        ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash',
         ADD COLUMN IF NOT EXISTS president_approval_status VARCHAR(50),
     ADD COLUMN IF NOT EXISTS president_approved_by TEXT,
       ADD COLUMN IF NOT EXISTS president_approved_date VARCHAR(50),
@@ -1452,7 +1474,13 @@ export async function initDatabaseSchema(pool: pg.Pool) {
       ALTER TABLE organization_funds
         ADD COLUMN IF NOT EXISTS category TEXT,
     ADD COLUMN IF NOT EXISTS source_origin TEXT,
-      ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0;
+      ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS initial_fcct NUMERIC,
+      ADD COLUMN IF NOT EXISTS initial_cash NUMERIC,
+      ADD COLUMN IF NOT EXISTS initial_collectibles NUMERIC,
+      ADD COLUMN IF NOT EXISTS savings_deposit_fcct NUMERIC,
+      ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC,
+      ADD COLUMN IF NOT EXISTS collectibles NUMERIC;
   `);
     // Backfill the initial fund from the legacy allocated_amount column, but only
     // when that column exists: fresh databases are created with initial_fund only.
@@ -1749,6 +1777,7 @@ export function mergeIgpExpenses(
     amount?: number | string | null;
     recorded_by?: string | null;
     fund_source?: string | null;
+    fund_channel?: string | null;
     stage?: string | null;
     expense_data?: Record<string, unknown> | null;
   }>
@@ -1763,6 +1792,7 @@ export function mergeIgpExpenses(
       return Number.isFinite(parsed) ? parsed : undefined;
     };
 
+    const resolvedChannel = row.fund_channel || legacyString('fundChannel');
     return {
       id: row.id,
       ...(row.produce || legacyString('produce') ? { produce: row.produce || legacyString('produce') } : {}),
@@ -1783,6 +1813,7 @@ export function mergeIgpExpenses(
       ...(row.fund_source || legacyString('fundSource')
         ? { fundSource: row.fund_source || legacyString('fundSource') }
         : {}),
+      ...(resolvedChannel ? { fundChannel: normalizeFundChannel(resolvedChannel) } : {}),
       ...(row.stage || legacyString('stage') || legacyString('hogStage')
         ? { stage: row.stage || legacyString('stage') || legacyString('hogStage') }
         : {})
@@ -2000,7 +2031,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         ...(r.stage ? { stage: r.stage } : {}),
         ...(parsedEggSize ? { eggSize: parsedEggSize } : {}),
         ...(r.notes ? { notes: r.notes } : {}),
-        ...(r.fund_source ? { fundSource: r.fund_source } : {})
+        ...(r.fund_source ? { fundSource: r.fund_source } : {}),
+        ...(r.fund_channel ? { fundChannel: normalizeFundChannel(r.fund_channel) } : {})
       };
     });
     const normalizedHarvests: EggHarvestLog[] = igpHarvestRows.rows.map((r) => {
@@ -2180,6 +2212,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         activityId: r.activity_id,
         meetingId: r.meeting_id || undefined,
         fundSource: r.fund_source,
+        fundChannel: r.fund_channel ? normalizeFundChannel(r.fund_channel) : undefined,
         auditedStatus: r.audited_status,
         auditorId: linkedAudit?.auditorId || undefined,
         auditedBy: r.audited_by || linkedAudit?.auditorName,
@@ -2311,6 +2344,12 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       code: r.code,
       initialFund: Number(r.initial_fund ?? r.allocated_amount ?? 0),
       currentBalance: Number(r.current_balance || 0),
+      ...(r.initial_fcct != null ? { initialFcct: Number(r.initial_fcct) } : {}),
+      ...(r.initial_cash != null ? { initialCash: Number(r.initial_cash) } : {}),
+      ...(r.initial_collectibles != null ? { initialCollectibles: Number(r.initial_collectibles) } : {}),
+      ...(r.savings_deposit_fcct != null ? { savingsDepositFcct: Number(r.savings_deposit_fcct) } : {}),
+      ...(r.cash_on_hand != null ? { cashOnHand: Number(r.cash_on_hand) } : {}),
+      ...(r.collectibles != null ? { collectibles: Number(r.collectibles) } : {}),
       category: r.category || '',
       source: r.source_origin || '',
       description: r.description,
@@ -2401,9 +2440,9 @@ async function saveIgpExpenseSegments(
     ids.push(expense.id);
     await client.query(`
       INSERT INTO afa_igp_expenses(
-                                              id, produce, date, category, quantity, description, amount, recorded_by, fund_source, stage, expense_data
+                                              id, produce, date, category, quantity, description, amount, recorded_by, fund_source, fund_channel, stage, expense_data
                                             )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       ON CONFLICT (id) DO UPDATE SET
   produce = EXCLUDED.produce,
     date = EXCLUDED.date,
@@ -2413,6 +2452,7 @@ async function saveIgpExpenseSegments(
     amount = EXCLUDED.amount,
     recorded_by = EXCLUDED.recorded_by,
     fund_source = EXCLUDED.fund_source,
+    fund_channel = EXCLUDED.fund_channel,
     stage = EXCLUDED.stage,
     expense_data = EXCLUDED.expense_data;
   `, [
@@ -2425,6 +2465,7 @@ async function saveIgpExpenseSegments(
       cleanNumber(expense.amount),
       cleanText(expense.recordedBy, 200),
       cleanText(expense.fundSource, 200),
+      cleanOptionalFundChannel(expense.fundChannel),
       cleanText(expense.stage, 100),
       JSON.stringify(expense)
     ]);
@@ -2451,9 +2492,9 @@ async function saveIgpSales(
     ids.push(sale.id);
     await client.query(`
       INSERT INTO afa_igp_sales(
-    id, produce, date, stage, quantity, revenue, recorded_by, fund_source, notes, egg_size
+    id, produce, date, stage, quantity, revenue, recorded_by, fund_source, fund_channel, notes, egg_size
   )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       ON CONFLICT (id) DO UPDATE SET
   produce = EXCLUDED.produce,
     date = EXCLUDED.date,
@@ -2462,6 +2503,7 @@ async function saveIgpSales(
     revenue = EXCLUDED.revenue,
     recorded_by = EXCLUDED.recorded_by,
     fund_source = EXCLUDED.fund_source,
+    fund_channel = EXCLUDED.fund_channel,
     notes = EXCLUDED.notes,
     egg_size = EXCLUDED.egg_size;
   `, [
@@ -2473,6 +2515,7 @@ async function saveIgpSales(
       cleanNumber(sale.revenue),
       cleanText(sale.recordedBy, 200),
       cleanText(sale.fundSource, 200),
+      cleanOptionalFundChannel(sale.fundChannel),
       cleanText(sale.notes, 2000),
       cleanEggSize
     ]);
@@ -3267,8 +3310,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanDateString(tx.liquidationDeadline, 50) ||
           (tx.date ? computeLiquidationDeadline(String(tx.date)) : null);
         await client.query(`
-          INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, fund_channel, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
           ON CONFLICT (id) DO UPDATE SET
   type = EXCLUDED.type,
     category = EXCLUDED.category,
@@ -3278,6 +3321,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     recorded_by = EXCLUDED.recorded_by,
     activity_id = EXCLUDED.activity_id,
     fund_source = EXCLUDED.fund_source,
+    fund_channel = COALESCE(EXCLUDED.fund_channel, financial_transactions.fund_channel),
     purpose = COALESCE(EXCLUDED.purpose, financial_transactions.purpose),
     liquidation_deadline = COALESCE(EXCLUDED.liquidation_deadline, financial_transactions.liquidation_deadline),
     audited_status = CASE
@@ -3301,6 +3345,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           tx.id, txType === 'income' ? 'income' : 'expense', cleanText(tx.category, 100) || 'Uncategorized',
           cleanNumber(txAmount), cleanDateString(tx.date, 50), cleanText(tx.description, 2000),
           cleanText(tx.recordedBy, 200), activityId, cleanText(tx.fundSource, 200),
+          cleanOptionalFundChannel(tx.fundChannel) || 'cash',
           cleanText(tx.purpose, 2000), resolvedDeadline,
           AUDITED_STATUSES.includes(String(tx.auditedStatus)) ? String(tx.auditedStatus) : 'Unaudited',
           cleanText(tx.auditedBy, 200), cleanDateString(tx.auditedDate, 50), cleanText(tx.auditNotes, 2000),
@@ -3644,13 +3689,19 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         // A fund code is printed on statements; keep it short and alphanumeric.
         const fundCode = (cleanText(f.code, 50) || fundName).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 50) || 'FUND';
         await client.query(`
-          INSERT INTO organization_funds(id, name, code, initial_fund, current_balance, description, custodian, last_updated, category, source_origin)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          INSERT INTO organization_funds(id, name, code, initial_fund, current_balance, initial_fcct, initial_cash, initial_collectibles, savings_deposit_fcct, cash_on_hand, collectibles, description, custodian, last_updated, category, source_origin)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     code = EXCLUDED.code,
     initial_fund = EXCLUDED.initial_fund,
     current_balance = EXCLUDED.current_balance,
+    initial_fcct = EXCLUDED.initial_fcct,
+    initial_cash = EXCLUDED.initial_cash,
+    initial_collectibles = EXCLUDED.initial_collectibles,
+    savings_deposit_fcct = EXCLUDED.savings_deposit_fcct,
+    cash_on_hand = EXCLUDED.cash_on_hand,
+    collectibles = EXCLUDED.collectibles,
     description = EXCLUDED.description,
     custodian = EXCLUDED.custodian,
     last_updated = EXCLUDED.last_updated,
@@ -3658,6 +3709,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     source_origin = EXCLUDED.source_origin;
   `, [
           f.id, fundName, fundCode, cleanNumber(getInitialFund(f)), cleanNumber(f.currentBalance),
+          cleanOptionalSignedNumber(f.initialFcct),
+          cleanOptionalSignedNumber(f.initialCash),
+          cleanOptionalSignedNumber(f.initialCollectibles),
+          cleanOptionalSignedNumber(f.savingsDepositFcct),
+          cleanOptionalSignedNumber(f.cashOnHand),
+          cleanOptionalSignedNumber(f.collectibles),
           cleanText(f.description, 2000) || '', cleanText(f.custodian, 200) || '',
           cleanDateString(f.lastUpdated, 50) || new Date().toISOString().split('T')[0],
           cleanText(f.category, 100), cleanText(f.source, 200)
@@ -3847,7 +3904,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       {
         table: 'organization_funds', deletedIds: deletedFundIds, fields: [
           ['name', 'name', (r) => r.name], ['code', 'code', (r) => r.code], ['initial_fund', 'initialFund', (r) => getInitialFund(r)],
-          ['current_balance', 'currentBalance', (r) => r.currentBalance || 0], ['description', 'description', (r) => r.description || ''],
+          ['current_balance', 'currentBalance', (r) => r.currentBalance || 0],
+          ['initial_fcct', 'initialFcct', (r) => cleanOptionalSignedNumber(r.initialFcct)],
+          ['initial_cash', 'initialCash', (r) => cleanOptionalSignedNumber(r.initialCash)],
+          ['initial_collectibles', 'initialCollectibles', (r) => cleanOptionalSignedNumber(r.initialCollectibles)],
+          ['savings_deposit_fcct', 'savingsDepositFcct', (r) => cleanOptionalSignedNumber(r.savingsDepositFcct)],
+          ['cash_on_hand', 'cashOnHand', (r) => cleanOptionalSignedNumber(r.cashOnHand)],
+          ['collectibles', 'collectibles', (r) => cleanOptionalSignedNumber(r.collectibles)],
+          ['description', 'description', (r) => r.description || ''],
           ['custodian', 'custodian', (r) => r.custodian || ''], ['last_updated', 'lastUpdated', (r) => r.lastUpdated || new Date().toISOString().split('T')[0]],
           ['category', 'category', (r) => r.category || null], ['source_origin', 'source', (r) => r.source || null]
         ]

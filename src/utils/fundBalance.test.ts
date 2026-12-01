@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import type { FinancialTransaction, OrganizationFund } from '../types';
 import {
+  applyFundChannelTransfer,
   computeFundBalances,
   findFundForSource,
+  getFundChannelBreakdown,
   getInitialFund,
+  getTotalChannelBreakdown,
   getTotalCurrentBalance,
-  getTotalInitialFund
+  getTotalInitialFund,
+  reconcileFundBreakdown
 } from './fundBalance';
 
 const fund = (overrides: Partial<OrganizationFund> = {}): OrganizationFund => ({
@@ -117,5 +121,62 @@ describe('totals', () => {
     ];
     expect(getTotalInitialFund(funds)).toBe(60000);
     expect(getTotalCurrentBalance(funds)).toBe(32005);
+  });
+});
+
+describe('channel breakdown (Savings Deposit FCCT, Cash on Hand, Collectibles)', () => {
+  it('defaults legacy funds without an opening split to Cash on Hand', () => {
+    const breakdown = getFundChannelBreakdown(fund({ initialFund: 50000 }), []);
+    expect(breakdown).toEqual({ fcct: 0, cash: 50000, collectibles: 0, total: 50000 });
+  });
+
+  it('tracks income and expenses across fcct, cash, and collectibles channels', () => {
+    const dileep = fund({
+      id: 'dileep',
+      code: 'DILEEP',
+      name: 'DILEEP / DOLE',
+      initialFund: 474444.85,
+      initialFcct: 350000,
+      initialCash: 40000,
+      initialCollectibles: 84444.85,
+    });
+    const ledger: FinancialTransaction[] = [
+      tx({ id: 't1', fundSource: 'DILEEP (DILEEP / DOLE)', type: 'income', amount: 17441.95, fundChannel: 'fcct' }),
+      tx({ id: 't2', fundSource: 'DILEEP (DILEEP / DOLE)', type: 'income', amount: 1947, fundChannel: 'cash' }),
+      tx({ id: 't3', fundSource: 'DILEEP (DILEEP / DOLE)', type: 'income', amount: 19102.05, fundChannel: 'collectibles' }),
+    ];
+
+    const [updated] = computeFundBalances([dileep], ledger);
+    expect(updated.currentBalance).toBe(512935.85);
+    expect(updated.savingsDepositFcct).toBe(367441.95);
+    expect(updated.cashOnHand).toBe(41947);
+    expect(updated.collectibles).toBe(103546.9);
+    expect(getTotalChannelBreakdown([updated], ledger)).toEqual({
+      fcct: 367441.95,
+      cash: 41947,
+      collectibles: 103546.9,
+      total: 512935.85,
+    });
+  });
+
+  it('transfers balances between channels without changing total fund balance', () => {
+    const f = fund({ initialFund: 50000, initialFcct: 10000, initialCash: 35000, initialCollectibles: 5000 });
+    const transferred = applyFundChannelTransfer(f, 'cash', 'fcct', 20000);
+    const [computed] = computeFundBalances([transferred], []);
+    expect(computed.currentBalance).toBe(50000);
+    expect(computed.savingsDepositFcct).toBe(30000);
+    expect(computed.cashOnHand).toBe(15000);
+    expect(computed.collectibles).toBe(5000);
+  });
+
+  it('reconciles a fund breakdown cleanly even with existing ledger transactions', () => {
+    const f = fund({ initialFund: 50000 });
+    const ledger = [tx({ id: 't1', type: 'income', amount: 10000, fundChannel: 'cash' })];
+    const reconciled = reconcileFundBreakdown(f, ledger, { fcct: 40000, cash: 15000, collectibles: 5000 });
+    const [computed] = computeFundBalances([reconciled], ledger);
+    expect(computed.currentBalance).toBe(60000);
+    expect(computed.savingsDepositFcct).toBe(40000);
+    expect(computed.cashOnHand).toBe(15000);
+    expect(computed.collectibles).toBe(5000);
   });
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  EGG_SIZES, EggSize, EggSizeBreakdown, LivestockIgpState, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
+  EGG_SIZES, EggSize, EggSizeBreakdown, FundChannel, LivestockIgpState, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
 } from '../types';
 import {
   Briefcase, Plus, Trash2, Printer, Calculator, Lock, ArrowDownRight, ArrowUpRight,
@@ -319,6 +319,7 @@ export default function LivestockMonitor({
   const [expAmount, setExpAmount] = useState('');
   const [expDate, setExpDate] = useState(today());
   const [expFundSource, setExpFundSource] = useState('');
+  const [expFundChannel, setExpFundChannel] = useState<FundChannel>('cash');
 
   // Sale Form Fields
   const [saleStage, setSaleStage] = useState<IgpStage>('Fattening');
@@ -329,6 +330,7 @@ export default function LivestockMonitor({
   const [saleDate, setSaleDate] = useState(today());
   const [saleNotes, setSaleNotes] = useState('');
   const [saleFundSource, setSaleFundSource] = useState('');
+  const [saleFundChannel, setSaleFundChannel] = useState<FundChannel>('cash');
 
   useEffect(() => {
     if (!funds.some(fund => fundSourceValue(fund) === expFundSource)) {
@@ -414,6 +416,7 @@ export default function LivestockMonitor({
     setExpAmount('');
     setExpDate(today());
     setExpFundSource(funds[0] ? fundSourceValue(funds[0]) : '');
+    setExpFundChannel('cash');
     setFormError('');
     setShowExpenseModal(true);
   };
@@ -434,6 +437,7 @@ export default function LivestockMonitor({
     setExpAmount(String(expense.amount));
     setExpDate(expense.date);
     setExpFundSource(expense.fundSource || (funds[0] ? fundSourceValue(funds[0]) : ''));
+    setExpFundChannel(expense.fundChannel || 'cash');
     setFormError('');
     setShowExpenseModal(true);
   };
@@ -448,6 +452,7 @@ export default function LivestockMonitor({
     setSaleNotes('');
     setSaleDate(today());
     setSaleFundSource(funds[0] ? fundSourceValue(funds[0]) : '');
+    setSaleFundChannel('cash');
     setFormError('');
     setShowSaleModal(true);
   };
@@ -483,6 +488,7 @@ export default function LivestockMonitor({
     setSaleNotes(sale.notes || '');
     setSaleDate(sale.date);
     setSaleFundSource(sale.fundSource || (funds[0] ? fundSourceValue(funds[0]) : ''));
+    setSaleFundChannel(sale.fundChannel || 'cash');
     setFormError('');
     setShowSaleModal(true);
   };
@@ -521,6 +527,7 @@ export default function LivestockMonitor({
         amount,
         date: expDate,
         fundSource: expFundSource,
+        fundChannel: expFundChannel,
       });
     } else {
       onAddExpense({
@@ -532,6 +539,7 @@ export default function LivestockMonitor({
         amount,
         date: expDate,
         fundSource: expFundSource,
+        fundChannel: expFundChannel,
       });
     }
     setShowExpenseModal(false);
@@ -593,6 +601,7 @@ export default function LivestockMonitor({
         revenue,
         notes: saleNotes.trim() || undefined,
         fundSource: saleFundSource,
+        fundChannel: saleFundChannel,
       });
     } else {
       onAddSale({
@@ -604,6 +613,7 @@ export default function LivestockMonitor({
         revenue,
         notes: saleNotes.trim() || undefined,
         fundSource: saleFundSource,
+        fundChannel: saleFundChannel,
       });
     }
     setShowSaleModal(false);
@@ -1336,6 +1346,22 @@ export default function LivestockMonitor({
             </div>
 
             <div>
+              <label className={labelCls} htmlFor="livestock-expense-channel">
+                Custody Channel
+              </label>
+              <select
+                id="livestock-expense-channel"
+                value={expFundChannel}
+                onChange={(e) => setExpFundChannel(e.target.value as FundChannel)}
+                className={inputCls}
+              >
+                <option value="cash">Cash on Hand</option>
+                <option value="fcct">Savings Deposit (FCCT)</option>
+                <option value="collectibles">Collectibles</option>
+              </select>
+            </div>
+
+            <div>
               <label className={labelCls}>Description / Purpose</label>
               <input
                 type="text"
@@ -1552,6 +1578,22 @@ export default function LivestockMonitor({
                 ))}
               </select>
               {!funds.length && <p className="mt-1 text-sm text-rose-800">Register a deposit destination in the Treasurer dashboard first.</p>}
+            </div>
+
+            <div>
+              <label className={labelCls} htmlFor="livestock-sale-channel">
+                Custody Channel
+              </label>
+              <select
+                id="livestock-sale-channel"
+                value={saleFundChannel}
+                onChange={(e) => setSaleFundChannel(e.target.value as FundChannel)}
+                className={inputCls}
+              >
+                <option value="cash">Cash on Hand</option>
+                <option value="fcct">Savings Deposit (FCCT)</option>
+                <option value="collectibles">Collectibles (Unpaid / Receivable)</option>
+              </select>
             </div>
 
             <div>

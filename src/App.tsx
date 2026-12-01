@@ -2190,6 +2190,7 @@ export default function App() {
         description: label,
         purpose: `Annual January collection for ${year} (PHP ${ANNUAL_MEMBERSHIP_FEE} Annual Membership + PHP ${ANNUAL_SINKING_FUND} Sinking Fund @ PHP ${MONTHLY_SINKING_FUND}/month)`,
         fundSource: `${duesFund.code} (${duesFund.name})`,
+        fundChannel: /bank|fcct|transfer/i.test(input.method || '') ? 'fcct' : 'cash',
         recordedBy: currentUser?.name || 'Treasurer'
       });
     }
@@ -2666,6 +2667,7 @@ export default function App() {
         : undefined;
     const newTx: FinancialTransaction = {
       ...cleanTxData,
+      fundChannel: cleanTxData.fundChannel || 'cash',
       id: txId,
       ...(isExpense
         ? {
@@ -2819,6 +2821,33 @@ export default function App() {
     } else {
       addToSyncQueue('create', 'fund', newFund);
       showToastMessage(`Fund source "${newFund.name}" saved to offline storage.`, 'info');
+    }
+  };
+
+  const handleUpdateFund = (updatedFund: OrganizationFund, auditDetail?: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may update fund breakdowns or transfers.', 'error');
+      return;
+    }
+    const stampedFund: OrganizationFund = {
+      ...updatedFund,
+      lastUpdated: new Date().toISOString().split('T')[0]
+    };
+    const updated = computeFundBalances(
+      funds.map(f => (f.id === stampedFund.id ? stampedFund : f)),
+      transactions
+    );
+    setFunds(updated);
+    updateStorage('bafa_funds', updated);
+
+    const details = auditDetail || `Updated Savings Deposit (FCCT), Cash on Hand, and Collectibles breakdown for "${stampedFund.name}" (${stampedFund.code}).`;
+    if (isOnline) {
+      logAction('Updated Fund Breakdown', details);
+      showToastMessage(`Fund breakdown for "${stampedFund.name}" updated.`, 'success');
+      pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Breakdown Updated' });
+    } else {
+      addToSyncQueue('update', 'fund', stampedFund);
+      showToastMessage(`Fund breakdown for "${stampedFund.name}" saved to offline storage.`, 'info');
     }
   };
 
@@ -3189,6 +3218,7 @@ export default function App() {
       date: expData.date,
       description: `[${projectLabel} IGP${stageLabel}] ${expData.category}${expData.quantity ? ` (${expData.quantity})` : ''}: ${expData.description}`,
       fundSource: expData.fundSource,
+      fundChannel: expData.fundChannel || 'cash',
       recordedBy: officerLabel
     });
 
@@ -3231,6 +3261,7 @@ export default function App() {
       date: saleData.date,
       description: `[${projectLabel} IGP] Revenue (${saleData.quantity} unit/head${stageLabel}): ${saleData.notes || `${projectLabel} sale/rental income.`}`,
       fundSource: saleData.fundSource,
+      fundChannel: saleData.fundChannel || 'cash',
       recordedBy: officerLabel
     });
 
@@ -5954,6 +5985,7 @@ export default function App() {
                     onSubmitReceipt={handleSubmitTransactionReceipt}
                     onDeleteTransaction={handleDeleteTransaction}
                     onAddFund={handleAddFund}
+                    onUpdateFund={handleUpdateFund}
                     onDeleteFund={handleDeleteFund}
                     onOpenReportModal={() => setShowReportModal(true)}
                     users={users}

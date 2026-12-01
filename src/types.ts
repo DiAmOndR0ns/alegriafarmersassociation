@@ -231,6 +231,8 @@ export interface FinancialAuditRecord {
   checklist?: FinancialAuditChecklist;
 }
 
+export type FundChannel = 'fcct' | 'cash' | 'collectibles';
+
 export interface FinancialTransaction {
   id: string;
   type: 'income' | 'expense';
@@ -246,6 +248,7 @@ export interface FinancialTransaction {
   liquidationDeadline?: string; // Deadline when an officer must liquidate funds with receipts (20 days)
   recordedBy: string; // Treasurer
   fundSource?: string; // Where the budget was taken from, e.g. "GF-SLP (General Fund / DSWD-SLP)", "DOLE-IGP (DOLE Livelihood Program)", "ATI-TRG (ATI Training Fund)", "DISP-5% (Dispersal Risk Pool)", "CBU (Member Equity)"
+  fundChannel?: FundChannel; // Asset/cash channel affected: Savings Deposit (FCCT), Cash on Hand, or Collectibles
   auditedStatus: 'Unaudited' | 'Audited' | 'Flagged';
   auditorId?: string; // FK -> users(id) for the Auditor who reviewed the record
   auditedBy?: string; // Auditor
@@ -398,6 +401,7 @@ export interface IgpExpense {
   date: string;
   recordedBy: string;
   fundSource?: string; // Where budget was taken from, e.g. "DOLE-DILP Program", "5% Livestock Insurance Pool", "AFA General Fund"
+  fundChannel?: FundChannel; // Savings Deposit (FCCT), Cash on Hand, or Collectibles
 }
 
 export interface IgpSale {
@@ -411,6 +415,7 @@ export interface IgpSale {
   recordedBy: string;
   notes?: string;
   fundSource?: string;
+  fundChannel?: FundChannel; // Savings Deposit (FCCT), Cash on Hand, or Collectibles
 }
 
 // EGG HARVEST SUBMISSION (replaces the old IGP chore log).
@@ -448,8 +453,16 @@ export interface OrganizationFund {
   source?: string;
   /** The initial fund placed into this account. Never mutated by transactions. */
   initialFund: number;
+  /** Opening breakdown across channels (Savings Deposit FCCT, Cash on Hand, Collectibles). */
+  initialFcct?: number;
+  initialCash?: number;
+  initialCollectibles?: number;
   /** Live balance = initialFund + income - expenses. Derived, never stored as truth. */
   currentBalance: number;
+  /** Live derived channel balances (fcct + cash + collectibles = currentBalance). */
+  savingsDepositFcct?: number;
+  cashOnHand?: number;
+  collectibles?: number;
   description: string;
   custodian: string;
   lastUpdated: string;

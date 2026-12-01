@@ -18,7 +18,7 @@
 import { useEffect, useRef } from 'react';
 import { AssociationActivity, FinancialTransaction, LivestockIgpState, InventoryItem, OfficerRole, OrganizationFund, User } from '../types';
 import { resolveOfficerName } from '../utils/officers';
-import { getInitialFund } from '../utils/fundBalance';
+import { getFundChannelBreakdown, getInitialFund, getTotalChannelBreakdown } from '../utils/fundBalance';
 import { downloadElementAsPdf } from '../utils/pdfExport';
 
 interface TreasurerFinancialReportProps {
@@ -80,9 +80,10 @@ export default function TreasurerFinancialReport({
   const totalExpense = yearTransactions.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const netBalance = totalIncome - totalExpense;
 
-  // Fund accounts: cash on hand per treasury account
+  // Fund accounts: live balances + custody breakdown per treasury account
   const totalFundBalance = funds.reduce((s, f) => s + f.currentBalance, 0);
   const totalAllocated = funds.reduce((s, f) => s + getInitialFund(f), 0);
+  const totalBreakdown = getTotalChannelBreakdown(funds, transactions);
 
   // Income & expenditure by category (per association ledger categories)
   const incomeCategoryTotals: Record<string, number> = {};
@@ -212,17 +213,42 @@ export default function TreasurerFinancialReport({
           <div className="report-title">FINANCIAL STATEMENT (Year Ended: Dec. 31, {year})</div>
         </header>
 
-        <Section title="I. CASH BALANCE">
+        <Section title="I. CASH BALANCE & CUSTODY BREAKDOWN">
           <p className="note">
-            Cash balances and allocated capital are current account snapshots; historical year-end balances are not stored.
+            Cash balances, FCCT savings deposits, collectibles, and allocated capital are current account snapshots; historical year-end balances are not stored.
           </p>
           {funds.length === 0 ? (
             <Line label="No treasury accounts registered." value="—" indent />
-          ) : funds.map(f => (
-            <Line key={f.id} label={`${f.code} — ${f.name}`} value={peso(f.currentBalance)} indent />
-          ))}
-          <div className="rule" />
-          <Line label="TOTAL CASH BALANCE, ALL ACCOUNTS" value={peso(totalFundBalance)} bold />
+          ) : (
+            <>
+              <div className="subheading">Summary by Fund Account</div>
+              {funds.map(f => (
+                <Line key={f.id} label={`${f.code} — ${f.name}`} value={peso(f.currentBalance)} indent />
+              ))}
+              <div className="rule" />
+              <Line label="TOTAL CASH BALANCE, ALL ACCOUNTS" value={peso(totalFundBalance)} bold />
+
+              <div className="subheading">Consolidated Custody Breakdown (All Funds)</div>
+              <Line label="Savings Deposit (FCCT)" value={peso(totalBreakdown.fcct)} indent />
+              <Line label="Cash on Hand" value={peso(totalBreakdown.cash)} indent />
+              <Line label="Collectibles" value={peso(totalBreakdown.collectibles)} indent />
+              <div className="rule" />
+              <Line label="TOTAL CUSTODY BREAKDOWN" value={peso(totalBreakdown.total)} bold />
+
+              <div className="subheading">Breakdown per Fund</div>
+              {funds.map(f => {
+                const b = getFundChannelBreakdown(f, transactions);
+                return (
+                  <div key={`${f.id}-breakdown`} style={{ marginTop: 8 }}>
+                    <Line label={`${f.code} — ${f.name}`} value={peso(f.currentBalance)} bold />
+                    <Line label="Savings Deposit (FCCT)" value={peso(b.fcct)} indent />
+                    <Line label="Cash on Hand" value={peso(b.cash)} indent />
+                    <Line label="Collectibles" value={peso(b.collectibles)} indent />
+                  </div>
+                );
+              })}
+            </>
+          )}
         </Section>
 
         <Section title="II. INCOME / RECEIPTS">
