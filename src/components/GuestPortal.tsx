@@ -746,9 +746,9 @@ export default function GuestPortal({
           <button
             type="button"
             onClick={() => selectTab('products', false)}
-            className="flex items-center gap-2 sm:gap-3 min-w-0 text-left cursor-pointer bg-transparent border-0 p-0"
+            className="flex items-center gap-2.5 sm:gap-3 min-w-0 text-left cursor-pointer bg-transparent border-0 p-0"
           >
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white p-0.5 shadow-sm border-2 border-[#1B4332]/80 shrink-0 overflow-hidden">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white p-0.5 shadow-sm border-2 border-[#1B4332]/80 shrink-0 overflow-hidden">
               <img
                 src="/afa-logo.png"
                 alt="Alegria Farmers Association official emblem"
