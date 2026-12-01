@@ -399,9 +399,22 @@ export default function App() {
 
   // Ref to prevent overlapping push requests and track synchronization status
   const isSyncingRef = useRef<boolean>(false);
+  const hasPendingCloudSyncRef = useRef<boolean>(false);
+  // Monotonic counter incremented on every local mutation/push so slow background
+  // pulls that started before an edit can never overwrite fresher local state.
+  const localMutationEpochRef = useRef<number>(0);
+  const pendingScopedRetriesRef = useRef<Array<{
+    overrides: Record<string, any> | undefined;
+    options: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' } | undefined;
+  }>>([]);
   const syncQueueRef = useRef<SyncQueueItem[]>([]);
   const deletedIdsRef = useRef<StoredDeletedIds>({});
   const pendingSyncsRef = useRef<Array<{ run: () => Promise<boolean>; resolve: (synced: boolean) => void }>>([]);
+
+  const updatePendingCloudSync = (pending: boolean) => {
+    hasPendingCloudSyncRef.current = pending;
+    setHasPendingCloudSync(pending);
+  };
   const appDataRef = useRef({
     users: [] as User[],
     members: [] as Member[],
@@ -490,7 +503,7 @@ export default function App() {
         ]);
         deletedIdsRef.current = storedDeletedIds || {};
         const hasStoredDeletions = Object.values(deletedIdsRef.current).some(ids => Array.isArray(ids) && ids.length > 0);
-        setHasPendingCloudSync(Boolean(storedPendingCloudSync) || Boolean(storedQueue?.length) || hasStoredDeletions);
+        updatePendingCloudSync(Boolean(storedPendingCloudSync) || Boolean(storedQueue?.length) || hasStoredDeletions);
 
         // Detect and clear legacy dummy seed data from previous versions (e.g. Roberto Cañete / m-001)
         const storedMembersText = JSON.stringify(storedMembers || []);
@@ -705,6 +718,7 @@ export default function App() {
         void runNightlyBackupCheck();
 
         // Attempt pulling fresh data from PostgreSQL Cloud Database if online
+        const bootPullEpoch = localMutationEpochRef.current;
         fetch('/api/sync/pull')
           .then(async res => {
             const text = await res.text();
@@ -715,7 +729,26 @@ export default function App() {
             }
           })
           .then(res => {
+            if (cancelled) return;
             if (res?.success && res.data) {
+              // If the user made any local edit or started a push while this slow
+              // cold-start boot pull was in flight, do NOT overwrite live state with
+              // the stale pre-edit snapshot from Postgres.
+              if (
+                localMutationEpochRef.current !== bootPullEpoch ||
+                isSyncingRef.current ||
+                pendingSyncsRef.current.length > 0 ||
+                pendingScopedRetriesRef.current.length > 0
+              ) {
+                console.log('[Cloud DB] Skipping stale boot pull because local changes occurred while pull was in flight.');
+                setDbStatus(prev => ({
+                  ...prev,
+                  connected: true,
+                  configured: true,
+                  checking: false,
+                }));
+                return;
+              }
               // Pending deletes are derived from the encrypted sync queue.
               let bootDeletedIds: StoredDeletedIds = {};
               try {
@@ -1048,7 +1081,8 @@ export default function App() {
     }
     deletedIdsRef.current = current;
     void updateStorage('bafa_deleted_ids', current);
-    setHasPendingCloudSync(true);
+    localMutationEpochRef.current += 1;
+    updatePendingCloudSync(true);
     return current;
   };
 
@@ -1201,7 +1235,8 @@ export default function App() {
     syncQueueRef.current = updatedQueue;
     setSyncQueue(updatedQueue);
     updateStorage('bafa_sync_queue', updatedQueue);
-    setHasPendingCloudSync(true);
+    localMutationEpochRef.current += 1;
+    updatePendingCloudSync(true);
 
     // Also record a pending log
     logAction(
@@ -1264,19 +1299,29 @@ export default function App() {
     const canWriteInventory = canWriteFinancials || senderRole === 'auditor' || senderRole === 'president';
     const markFullSyncPending = async () => {
       if (!tracksFullSnapshot) return;
-      setHasPendingCloudSync(true);
+      updatePendingCloudSync(true);
       await updateStorage('bafa_pending_cloud_sync', true);
     };
+    const queueScopedRetryIfNeeded = () => {
+      if (!scopedWrite) return;
+      pendingScopedRetriesRef.current.push({ overrides, options });
+    };
+
+    if (overrides !== undefined || scopedWrite) {
+      localMutationEpochRef.current += 1;
+    }
 
     if (!currentUser) {
       return false;
     }
     if (!navigator.onLine) {
       await markFullSyncPending();
+      queueScopedRetryIfNeeded();
       return false;
     }
     if (await refreshDatabaseConfiguration() !== true) {
       await markFullSyncPending();
+      queueScopedRetryIfNeeded();
       return false;
     }
     if (isSyncingRef.current) {
@@ -1365,8 +1410,8 @@ export default function App() {
           // Scoped pushes (auditorReview / presidentApproval / eggHarvests / roleUpdate)
           // still represent a completed write. Recompute the pending flag from the
           // real sources instead of leaving it stuck at `true` forever.
-          const stillPending = syncQueueRef.current.length > 0 || hasPendingDeletions();
-          setHasPendingCloudSync(stillPending);
+          const stillPending = syncQueueRef.current.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0;
+          updatePendingCloudSync(stillPending);
           await updateStorage('bafa_pending_cloud_sync', stillPending);
         } else if (partialWrite) {
           const remainingQueue = syncQueueRef.current.filter(item => !queuedIdsAtStart.has(item.id));
@@ -1384,8 +1429,8 @@ export default function App() {
             updateStorage('bafa_logs', updated);
             return updated;
           });
-          const pending = remainingQueue.length > 0 || hasPendingDeletions();
-          setHasPendingCloudSync(pending);
+          const pending = remainingQueue.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0;
+          updatePendingCloudSync(pending);
           await updateStorage('bafa_pending_cloud_sync', pending);
         } else {
           const remainingQueue = syncQueueRef.current.filter(item => !queuedIdsAtStart.has(item.id));
@@ -1404,8 +1449,8 @@ export default function App() {
             updateStorage('bafa_logs', updated);
             return updated;
           });
-          const pending = remainingQueue.length > 0;
-          setHasPendingCloudSync(pending);
+          const pending = remainingQueue.length > 0 || pendingScopedRetriesRef.current.length > 0;
+          updatePendingCloudSync(pending);
           await updateStorage('bafa_pending_cloud_sync', pending);
         }
 
@@ -1422,13 +1467,19 @@ export default function App() {
       }
       if (!res.ok) {
         console.warn(`[Cloud DB Sync Rejected] ${res.status}: ${result?.message || 'Unable to sync state.'}`);
-        if (options?.scope === 'eggHarvests') {
-          showToastMessage(result?.message || 'Egg harvest could not be synced. It remains saved locally.', 'error');
+        // Retry transient server errors (5xx/429) for scoped writes instead of dropping them silently.
+        if (res.status >= 500 || res.status === 429) {
+          queueScopedRetryIfNeeded();
+          showToastMessage('Temporary cloud sync error — your changes are saved locally and will retry automatically.', 'warning');
+        } else {
+          showToastMessage(result?.message || 'Changes could not be saved to the cloud database.', 'error');
         }
       }
       return false;
     } catch (err: any) {
       console.warn('[Cloud DB Sync Warning]:', err?.message || err);
+      queueScopedRetryIfNeeded();
+      showToastMessage('Cloud sync interrupted — your changes are saved locally and will retry automatically.', 'warning');
       return false;
     } finally {
       isSyncingRef.current = false;
@@ -1473,8 +1524,9 @@ export default function App() {
     clearSecureItems(['bafa_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_hog_raising', 'bafa_logs', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync']);
     syncQueueRef.current = [];
     deletedIdsRef.current = {};
+    pendingScopedRetriesRef.current = [];
     setSyncQueue([]);
-    setHasPendingCloudSync(false);
+    updatePendingCloudSync(false);
     showToastMessage('Local browser cache cleared! Operating in Zero-Residual Cloud Database mode.', 'success');
   };
 
@@ -1497,11 +1549,32 @@ export default function App() {
   // Automatically detects internet connection recovery or offline queue presence,
   // syncs all offline changes directly to the database without requiring officers to click any button.
   useEffect(() => {
+    const flushPendingSyncWork = (source: string, silent = true) => {
+      if (!navigator.onLine || isSyncingRef.current) return;
+      if (pendingScopedRetriesRef.current.length > 0) {
+        const nextScoped = pendingScopedRetriesRef.current.shift()!;
+        void pushAllDataToCloud(nextScoped.overrides, { ...nextScoped.options, silent, source });
+        return;
+      }
+      const hasWork =
+        hasPendingCloudSyncRef.current ||
+        syncQueueRef.current.length > 0 ||
+        hasPendingDeletions() ||
+        appDataRef.current.logs.some(l => l.syncStatus === 'pending');
+      if (hasWork) {
+        void pushAllDataToCloud(undefined, { silent, source });
+      }
+    };
+
     const handleOnline = () => {
       setIsOnline(true);
       checkDatabaseConnection();
       console.log('[Auto-Sync]: Connection online. Syncing all offline changes to database...');
-      pushAllDataToCloud(undefined, { silent: false, source: 'Auto-Sync (Reconnected)' });
+      if (pendingScopedRetriesRef.current.length > 0) {
+        flushPendingSyncWork('Auto-Sync (Reconnected)', false);
+      } else {
+        void pushAllDataToCloud(undefined, { silent: false, source: 'Auto-Sync (Reconnected)' });
+      }
     };
 
     const handleOffline = () => {
@@ -1509,9 +1582,16 @@ export default function App() {
     };
 
     const handleWindowFocus = () => {
-      if (navigator.onLine && !isSyncingRef.current && (syncQueueRef.current.length > 0 || hasPendingDeletions())) {
+      if (
+        navigator.onLine &&
+        !isSyncingRef.current &&
+        (hasPendingCloudSyncRef.current ||
+          syncQueueRef.current.length > 0 ||
+          hasPendingDeletions() ||
+          pendingScopedRetriesRef.current.length > 0)
+      ) {
         console.log('[Auto-Sync]: Window focused with pending items. Triggering auto-sync...');
-        pushAllDataToCloud(undefined, { silent: true, source: 'Auto-Sync (Focus)' });
+        flushPendingSyncWork('Auto-Sync (Focus)', true);
       }
     };
 
@@ -1522,25 +1602,19 @@ export default function App() {
     // Fast reactive sync: If online and there are pending items or deletions, trigger auto-sync after ultra-fast debounce.
     // Reads the ref (not the closed-over state) so it stays correct without re-running this effect.
     let reactiveTimer: any = null;
-    if (isOnline && (syncQueueRef.current.length > 0 || hasPendingDeletions())) {
+    if (isOnline && (syncQueueRef.current.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0)) {
       reactiveTimer = setTimeout(() => {
         if (isSyncingRef.current) return;
         console.log('[Auto-Sync Reactive]: Detected pending queue while online. Automatically syncing to database...');
-        pushAllDataToCloud(undefined, { silent: true, source: 'Auto-Sync (Reactive)' });
+        flushPendingSyncWork('Auto-Sync (Reactive)', true);
       }, 150);
     }
 
     // Periodic auto-sync heartbeat: ensures officers never have to push a button.
-    // Only fires when there is real unsynced work, and never while a push is in flight.
+    // Retries any failed online pushes (including scoped writes) and offline queues.
     const intervalId = setInterval(() => {
       if (!currentUser || !navigator.onLine || isSyncingRef.current) return;
-      const hasWork = syncQueueRef.current.length > 0
-        || hasPendingDeletions()
-        || logs.some(l => l.syncStatus === 'pending');
-      if (hasWork) {
-        console.log('[Auto-Sync Heartbeat]: Automatically synchronizing pending items to database...');
-        pushAllDataToCloud(undefined, { silent: true, source: 'Auto-Sync (Heartbeat)' });
-      }
+      flushPendingSyncWork('Auto-Sync (Heartbeat)', true);
     }, 15000);
 
     return () => {
@@ -4185,6 +4259,7 @@ export default function App() {
 
   // USER AUTHENTICATION & MANAGEMENT ACTIONS
   const refreshCloudDataAfterLogin = async () => {
+    const loginPullEpoch = localMutationEpochRef.current;
     try {
       const response = await fetch('/api/sync/pull', { credentials: 'same-origin' });
       const text = await response.text();
@@ -4202,10 +4277,21 @@ export default function App() {
         return;
       }
 
+      if (
+        localMutationEpochRef.current !== loginPullEpoch ||
+        isSyncingRef.current ||
+        pendingSyncsRef.current.length > 0 ||
+        pendingScopedRetriesRef.current.length > 0
+      ) {
+        console.log('[Cloud DB Pull After Login]: Skipping stale pull because local mutations occurred while pull was in flight.');
+        return;
+      }
+
       const data = result.data;
       const local = appDataRef.current;
       const pendingDeletes = deletedIdsRef.current;
       const hasPendingLocalChanges =
+        hasPendingCloudSyncRef.current ||
         hasPendingCloudSync ||
         syncQueueRef.current.length > 0 ||
         Object.values(pendingDeletes).some(ids => Array.isArray(ids) && ids.length > 0);

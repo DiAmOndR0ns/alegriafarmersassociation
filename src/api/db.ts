@@ -41,32 +41,13 @@ const PgPool = (pg as any)?.Pool || (pg as any)?.default?.Pool || (pg as any)?.d
 let poolInstance: pg.Pool | null = null;
 let lastUsedConnectionString: string | null = null;
 
-// Pools are cached per connection string so that a changed DATABASE_URL never
-// forces us to end a pool that in-flight requests are still using. The previous
-// single-slot cache called poolInstance.end() whenever the URL changed, which
-// could tear down a pool mid-query under concurrent serverless invocations.
+// Pools are cached per connection string and kept alive for the lifetime of the
+// serverless container. pg.Pool already closes idle TCP connections after
+// `idleTimeoutMillis` and lets Node exit cleanly via `allowExitOnIdle: true`.
+// Never call `pool.end()` from an idle timer: under serverless freeze/thaw, a
+// timer can fire right as a new invocation acquires the cached pool, causing
+// "Cannot use a pool after calling end on the pool".
 const poolCache = new Map<string, pg.Pool>();
-const poolIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-const POOL_IDLE_TTL_MS = 60_000;
-
-function scheduleIdleEviction(connectionString: string) {
-  const existing = poolIdleTimers.get(connectionString);
-  if (existing) clearTimeout(existing);
-
-  const timer = setTimeout(() => {
-    poolIdleTimers.delete(connectionString);
-    const cached = poolCache.get(connectionString);
-    if (!cached) return;
-    poolCache.delete(connectionString);
-    // Safe to end here: the pool sat idle for the whole TTL, so no request is using it.
-    cached.end().catch(() => { });
-  }, POOL_IDLE_TTL_MS);
-
-  // Don't keep a Node process alive just for pool cleanup.
-  if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
-  poolIdleTimers.set(connectionString, timer);
-}
 export const DATABASE_URL_ERROR = 'DATABASE_URL must point at the hosted Supabase PostgreSQL project.';
 
 /** True when the URL targets a loopback host, i.e. a local database instead of Supabase. */
@@ -168,11 +149,13 @@ export function getPool(): pg.Pool {
   // Reuse the cached pool for this connection string and keep it alive: ending a
   // pool here could abort queries other concurrent requests are still running.
   const cached = poolCache.get(connectionString);
-  if (cached) {
-    scheduleIdleEviction(connectionString);
+  if (cached && !(cached as any).ending && !(cached as any).ended) {
     poolInstance = cached;
     lastUsedConnectionString = connectionString;
     return cached;
+  }
+  if (cached) {
+    poolCache.delete(connectionString);
   }
 
   // Supabase's pooler may present a self-signed certificate chain. Keep TLS
@@ -182,6 +165,7 @@ export function getPool(): pg.Pool {
     ssl: getDatabaseSslOptions(),
     connectionTimeoutMillis: 7000,
     idleTimeoutMillis: 10000,
+    allowExitOnIdle: true,
     max: 6,
   });
 
@@ -190,7 +174,6 @@ export function getPool(): pg.Pool {
   });
 
   poolCache.set(connectionString, pool);
-  scheduleIdleEviction(connectionString);
   poolInstance = pool;
   lastUsedConnectionString = connectionString;
 
@@ -1838,15 +1821,59 @@ function normalizeLegacyIgpSale(sale: any): IgpSale {
 
 export async function fetchAllDataFromPostgres(pool: pg.Pool) {
   await ensureDatabaseSchema(pool);
-  const client = await pool.connect();
+  const usePoolQuery = typeof (pool as any)?.query === 'function';
+  const client = usePoolQuery ? null : await pool.connect();
   try {
+    const runQuery = (sql: string) =>
+      usePoolQuery ? pool.query(sql) : client!.query(sql);
+
     const safeQuery = async (sql: string) => {
       try {
-        return await client.query(sql);
+        return await runQuery(sql);
       } catch {
         return { rows: [] as any[] };
       }
     };
+
+    const querySpecs: Array<{ sql: string; safe?: boolean }> = [
+      { sql: 'SELECT * FROM users ORDER BY name ASC' },
+      { sql: 'SELECT * FROM members ORDER BY name ASC' },
+      { sql: 'SELECT * FROM meetings ORDER BY date DESC' },
+      { sql: 'SELECT * FROM resolutions ORDER BY date_agreed DESC' },
+      { sql: 'SELECT * FROM financial_transactions ORDER BY date DESC' },
+      { sql: 'SELECT * FROM announcements ORDER BY date_posted DESC' },
+      { sql: 'SELECT * FROM system_logs ORDER BY timestamp DESC' },
+      { sql: "SELECT * FROM afa_igp WHERE id IN ('main_state', 'afa_igp_main', 'hog_raising_main') ORDER BY (id = 'main_state') DESC LIMIT 1" },
+      { sql: 'SELECT produce, stage, head_count FROM afa_igp_livestocks ORDER BY produce ASC, stage ASC' },
+      { sql: 'SELECT * FROM afa_igp_expenses ORDER BY date DESC, id ASC' },
+      { sql: 'SELECT * FROM afa_igp_sales ORDER BY date DESC, id ASC' },
+      { sql: 'SELECT * FROM afa_igp_harvests ORDER BY date DESC, time DESC, id ASC' },
+      { sql: 'SELECT * FROM products ORDER BY name ASC' },
+      { sql: 'SELECT * FROM inventory ORDER BY name ASC' },
+      { sql: 'SELECT * FROM activities ORDER BY scheduled_date DESC' },
+      { sql: 'SELECT * FROM achievements ORDER BY year DESC, title ASC' },
+      { sql: 'SELECT * FROM organization_funds ORDER BY name ASC' },
+      { sql: 'SELECT * FROM pending_members ORDER BY joined_date DESC, name ASC', safe: true },
+      { sql: 'SELECT * FROM delegation_requests ORDER BY requested_date DESC', safe: true },
+      { sql: 'SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC', safe: true },
+      { sql: 'SELECT * FROM membership_year_snapshots ORDER BY year DESC', safe: true },
+      { sql: 'SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC', safe: true }
+    ];
+
+    // On a real pg.Pool, dispatch queries via `pool.query` so pg-pool distributes
+    // them across pooled connections without queuing concurrent calls on a single
+    // checked-out client (which is deprecated and removed in pg@9.0).
+    let queryResults: Array<{ rows: any[] }>;
+    if (usePoolQuery) {
+      queryResults = await Promise.all(
+        querySpecs.map(spec => (spec.safe ? safeQuery(spec.sql) : runQuery(spec.sql)))
+      );
+    } else {
+      queryResults = [];
+      for (const spec of querySpecs) {
+        queryResults.push(spec.safe ? await safeQuery(spec.sql) : await runQuery(spec.sql));
+      }
+    }
 
     const [
       usersRes,
@@ -1871,31 +1898,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       payRes,
       snapRes,
       auditsRes
-    ] = await Promise.all([
-      client.query('SELECT * FROM users ORDER BY name ASC'),
-      client.query('SELECT * FROM members ORDER BY name ASC'),
-      client.query('SELECT * FROM meetings ORDER BY date DESC'),
-      client.query('SELECT * FROM resolutions ORDER BY date_agreed DESC'),
-      client.query('SELECT * FROM financial_transactions ORDER BY date DESC'),
-      client.query('SELECT * FROM announcements ORDER BY date_posted DESC'),
-      client.query('SELECT * FROM system_logs ORDER BY timestamp DESC'),
-      client.query("SELECT * FROM afa_igp WHERE id IN ('main_state', 'afa_igp_main', 'hog_raising_main') ORDER BY (id = 'main_state') DESC LIMIT 1"),
-      client.query('SELECT produce, stage, head_count FROM afa_igp_livestocks ORDER BY produce ASC, stage ASC'),
-      client.query('SELECT * FROM afa_igp_expenses ORDER BY date DESC, id ASC'),
-      client.query('SELECT * FROM afa_igp_sales ORDER BY date DESC, id ASC'),
-      client.query('SELECT * FROM afa_igp_harvests ORDER BY date DESC, time DESC, id ASC'),
-      client.query('SELECT * FROM products ORDER BY name ASC'),
-      client.query('SELECT * FROM inventory ORDER BY name ASC'),
-      client.query('SELECT * FROM activities ORDER BY scheduled_date DESC'),
-      client.query('SELECT * FROM achievements ORDER BY year DESC, title ASC'),
-      client.query('SELECT * FROM organization_funds ORDER BY name ASC'),
-      safeQuery('SELECT * FROM pending_members ORDER BY joined_date DESC, name ASC'),
-      safeQuery('SELECT * FROM delegation_requests ORDER BY requested_date DESC'),
-      safeQuery('SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC'),
-      safeQuery('SELECT * FROM membership_year_snapshots ORDER BY year DESC'),
-      safeQuery('SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC')
-    ]);
-    const hogRes = hogQuery.rows.length > 0 ? hogQuery : await client.query('SELECT * FROM afa_igp LIMIT 1');
+    ] = queryResults;
+    const hogRes = hogQuery.rows.length > 0 ? hogQuery : await runQuery('SELECT * FROM afa_igp LIMIT 1');
 
     const pendingMembers: any[] = pmRes.rows.map(r => ({
       id: r.id,
@@ -2338,7 +2342,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       membershipYearSnapshots
     };
   } finally {
-    client.release();
+    client?.release();
   }
 }
 
@@ -3150,7 +3154,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           liquidation_deadline = COALESCE(EXCLUDED.liquidation_deadline, financial_audits.liquidation_deadline),
           receipt_submitted_by = COALESCE(EXCLUDED.receipt_submitted_by, financial_audits.receipt_submitted_by),
           receipt_submitted_date = COALESCE(EXCLUDED.receipt_submitted_date, financial_audits.receipt_submitted_date),
-          audit_status = EXCLUDED.audit_status,
+          audit_status = CASE
+            WHEN financial_audits.audit_status = 'Audited' AND $21 = FALSE THEN financial_audits.audit_status
+            ELSE EXCLUDED.audit_status
+          END,
           auditor_name = COALESCE(EXCLUDED.auditor_name, financial_audits.auditor_name),
           audited_date = COALESCE(EXCLUDED.audited_date, financial_audits.audited_date),
           audit_notes = COALESCE(EXCLUDED.audit_notes, financial_audits.audit_notes),
@@ -3175,7 +3182,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(tx.auditedBy || dbTx.audited_by, 200),
           cleanDateString(tx.auditedDate || dbTx.audited_date, 50),
           cleanText(tx.auditNotes || dbTx.audit_notes, 2000),
-          tx.auditChecklist && typeof tx.auditChecklist === 'object' ? JSON.stringify(tx.auditChecklist) : null
+          tx.auditChecklist && typeof tx.auditChecklist === 'object' ? JSON.stringify(tx.auditChecklist) : null,
+          Boolean(state.auditorReviewOnly)
         ]
       );
     };
@@ -3272,10 +3280,22 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     fund_source = EXCLUDED.fund_source,
     purpose = COALESCE(EXCLUDED.purpose, financial_transactions.purpose),
     liquidation_deadline = COALESCE(EXCLUDED.liquidation_deadline, financial_transactions.liquidation_deadline),
-    audited_status = EXCLUDED.audited_status,
-    audited_by = EXCLUDED.audited_by,
-    audited_date = EXCLUDED.audited_date,
-    audit_notes = EXCLUDED.audit_notes,
+    audited_status = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audited_status
+      ELSE EXCLUDED.audited_status
+    END,
+    audited_by = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audited_by
+      ELSE COALESCE(EXCLUDED.audited_by, financial_transactions.audited_by)
+    END,
+    audited_date = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audited_date
+      ELSE COALESCE(EXCLUDED.audited_date, financial_transactions.audited_date)
+    END,
+    audit_notes = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audit_notes
+      ELSE COALESCE(EXCLUDED.audit_notes, financial_transactions.audit_notes)
+    END,
     meeting_id = EXCLUDED.meeting_id;
   `, [
           tx.id, txType === 'income' ? 'income' : 'expense', cleanText(tx.category, 100) || 'Uncategorized',
@@ -3311,7 +3331,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     minutes = EXCLUDED.minutes,
     officer_in_charge = EXCLUDED.officer_in_charge,
     attendance_record = EXCLUDED.attendance_record,
-    minutes_approval_status = COALESCE(EXCLUDED.minutes_approval_status, meetings.minutes_approval_status),
+    minutes_approval_status = CASE
+      WHEN meetings.minutes_approval_status = 'Approved' AND EXCLUDED.minutes_approval_status = 'Pending Approval'
+        THEN meetings.minutes_approval_status
+      ELSE COALESCE(EXCLUDED.minutes_approval_status, meetings.minutes_approval_status)
+    END,
     approved_by = COALESCE(EXCLUDED.approved_by, meetings.approved_by),
     approved_date = COALESCE(EXCLUDED.approved_date, meetings.approved_date),
     approval_remarks = COALESCE(EXCLUDED.approval_remarks, meetings.approval_remarks);
@@ -3524,7 +3548,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     vote_in_favor = EXCLUDED.vote_in_favor,
     vote_against = EXCLUDED.vote_against,
     vote_abstain = EXCLUDED.vote_abstain,
-    status = EXCLUDED.status;
+    status = CASE
+      WHEN resolutions.status IN ('Approved', 'Archived') AND EXCLUDED.status = 'Pending Approval'
+        THEN resolutions.status
+      ELSE EXCLUDED.status
+    END;
   `, [
           r.id, cleanText(r.resolutionNumber, 100), cleanText(r.title, 300), cleanText(r.description, 20000),
           cleanDateString(r.dateAgreed, 50), cleanText(r.movedBy, 200), cleanText(r.secondedBy, 200),

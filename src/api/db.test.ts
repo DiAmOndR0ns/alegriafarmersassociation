@@ -715,3 +715,64 @@ describe('storage mode reporting', () => {
     expect(payload.message).not.toContain('192.0.2.1');
   }, 20000);
 });
+
+describe('pool lifecycle and pg@9 client concurrency safety', () => {
+  it('replaces a cached pool if it is ever marked ended and sets allowExitOnIdle', () => {
+    delete process.env.SUPABASE_CA_CERT_BASE64;
+    process.env.DATABASE_URL = 'postgresql://u:p@aws-pool-guard.pooler.supabase.com:6543/postgres';
+
+    const first = getPool() as any;
+    expect(first.options.allowExitOnIdle).toBe(true);
+    expect(getPool()).toBe(first);
+
+    first.ended = true;
+    const second = getPool() as any;
+    expect(second).not.toBe(first);
+  });
+
+  it('uses pool.query in fetchAllDataFromPostgres when available so no single client executes concurrent queries', async () => {
+    let connectCalls = 0;
+    const poolQueries: string[] = [];
+    const pool = {
+      query: async (sql: string) => {
+        poolQueries.push(sql);
+        return { rows: [] };
+      },
+      connect: async () => {
+        connectCalls += 1;
+        return {
+          query: async () => ({ rows: [] }),
+          release: () => undefined,
+        };
+      },
+    };
+
+    await fetchAllDataFromPostgres(pool as any);
+
+    expect(poolQueries.length).toBeGreaterThan(10);
+    // Only schema initialization (if not already cached) may call connect(); the data fetch itself uses pool.query.
+    expect(connectCalls).toBeLessThanOrEqual(2);
+  });
+
+  it('never executes concurrent client.query calls on a connect-only fallback client', async () => {
+    let activeOnClient = 0;
+    let maxConcurrentOnClient = 0;
+
+    const pool = {
+      connect: async () => ({
+        query: async () => {
+          activeOnClient += 1;
+          maxConcurrentOnClient = Math.max(maxConcurrentOnClient, activeOnClient);
+          await new Promise(resolve => setTimeout(resolve, 1));
+          activeOnClient -= 1;
+          return { rows: [] };
+        },
+        release: () => undefined,
+      }),
+    };
+
+    await fetchAllDataFromPostgres(pool as any);
+
+    expect(maxConcurrentOnClient).toBe(1);
+  });
+});
