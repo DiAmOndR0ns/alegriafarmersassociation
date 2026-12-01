@@ -4,7 +4,7 @@ import {
   FinancialTransaction, Announcement, SyncQueueItem, SystemLog, User, LivestockIgpState,
   IgpExpense, IgpSale, EggHarvestLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
   PasswordResetResult, DelegationRequest, DelegationScope,
-  MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot, DeletedRecordArchive
+  MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot
 } from './types';
 import type { PublicSummary } from './components/GuestPortal';
 import {
@@ -382,7 +382,6 @@ export default function App() {
   const [membershipPayments, setMembershipPayments] = useState<MembershipPayment[]>([]);
   const [membershipYearSnapshots, setMembershipYearSnapshots] = useState<MembershipYearSnapshot[]>([]);
   const [duesAmount, setDuesAmount] = useState<number>(DEFAULT_MEMBERSHIP_DUES);
-  const [deletedArchive, setDeletedArchive] = useState<DeletedRecordArchive[]>([]);
   const [delegationRequests, setDelegationRequests] = useState<DelegationRequest[]>([]);
   const [isRefreshingDelegations, setIsRefreshingDelegations] = useState(false);
   const activeDelegationScopes = getActiveDelegationScopes(delegationRequests, currentUser?.id || '');
@@ -473,11 +472,11 @@ export default function App() {
     let cancelled = false;
     const loadLocalData = async () => {
       try {
-        const storageKeys = ['bafa_members', 'bafa_pending_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_afa_igp', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_membership_payments', 'bafa_membership_year_snapshots', 'bafa_membership_dues_amount', 'bafa_deleted_archive', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync', 'bafa_logs', 'bafa_users', 'bafa_current_user', 'bafa_read_announcements', 'bafa_closed_log_years', 'bafa_treasurer_categories'];
-        clearSecureItems(['bafa_hog_raising']);
+        const storageKeys = ['bafa_members', 'bafa_pending_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_afa_igp', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_membership_payments', 'bafa_membership_year_snapshots', 'bafa_membership_dues_amount', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync', 'bafa_logs', 'bafa_users', 'bafa_current_user', 'bafa_read_announcements', 'bafa_closed_log_years', 'bafa_treasurer_categories'];
+        clearSecureItems(['bafa_hog_raising', 'bafa_deleted_archive']);
         await migrateSecureItems(storageKeys);
         if (cancelled) return;
-        const [storedMembers, storedPendingMembers, storedMeetings, storedResolutions, storedTransactions, storedAnnouncements, storedLivestockIgp, storedProducts, storedActivities, storedAchievements, storedFunds, storedInventory, storedQueue, storedLogs, storedUsers, storedPendingCloudSync, storedDeletedIds, storedDelegationRequests, storedMembershipPayments, storedMembershipYearSnapshots, storedDuesAmount, storedDeletedArchive] = await Promise.all([
+        const [storedMembers, storedPendingMembers, storedMeetings, storedResolutions, storedTransactions, storedAnnouncements, storedLivestockIgp, storedProducts, storedActivities, storedAchievements, storedFunds, storedInventory, storedQueue, storedLogs, storedUsers, storedPendingCloudSync, storedDeletedIds, storedDelegationRequests, storedMembershipPayments, storedMembershipYearSnapshots, storedDuesAmount] = await Promise.all([
           getSecureItem<Member[]>('bafa_members'),
           getSecureItem<PendingMember[]>('bafa_pending_members'),
           getSecureItem<Meeting[]>('bafa_meetings'),
@@ -498,8 +497,7 @@ export default function App() {
           getSecureItem<DelegationRequest[]>('bafa_delegation_requests'),
           getSecureItem<MembershipPayment[]>('bafa_membership_payments'),
           getSecureItem<MembershipYearSnapshot[]>('bafa_membership_year_snapshots'),
-          getSecureItem<number>('bafa_membership_dues_amount'),
-          getSecureItem<DeletedRecordArchive[]>('bafa_deleted_archive')
+          getSecureItem<number>('bafa_membership_dues_amount')
         ]);
         deletedIdsRef.current = storedDeletedIds || {};
         const hasStoredDeletions = Object.values(deletedIdsRef.current).some(ids => Array.isArray(ids) && ids.length > 0);
@@ -553,7 +551,6 @@ export default function App() {
         }
         setMembershipPayments(Array.isArray(storedMembershipPayments) ? storedMembershipPayments : []);
         setMembershipYearSnapshots(Array.isArray(storedMembershipYearSnapshots) ? storedMembershipYearSnapshots : []);
-        setDeletedArchive(Array.isArray(storedDeletedArchive) ? storedDeletedArchive : []);
         const storedDues = Number(storedDuesAmount);
         // Migrate legacy default of PHP 100 to the updated PHP 145 annual collection (PHP 25 membership + PHP 120 sinking fund).
         const resolvedDues = Number.isFinite(storedDues) && storedDues > 0 && storedDues !== 100
@@ -2304,30 +2301,6 @@ export default function App() {
     logAction('Set Annual Dues', `Annual membership dues set to PHP ${next.toLocaleString()}.`);
   };
 
-  const recordDeletedArchive = (
-    entityType: DeletedRecordArchive['entityType'],
-    entityId: string,
-    title: string,
-    details: string,
-    snapshot?: Record<string, unknown>
-  ) => {
-    const entry: DeletedRecordArchive = {
-      id: `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      entityType,
-      entityId,
-      title,
-      details,
-      deletedBy: `${currentRole.replace('_', ' ')} (${currentUser?.name || getOfficerName(currentRole)})`,
-      deletedAt: new Date().toISOString(),
-      snapshot
-    };
-    setDeletedArchive(prev => {
-      const next = [entry, ...prev];
-      updateStorage('bafa_deleted_archive', next);
-      return next;
-    });
-  };
-
   const handleApproveMemberRegistration = async (memberId: string) => {
     const targetPending = pendingMembers.find(pm => pm.id === memberId);
     const targetMember = members.find(m => m.id === memberId);
@@ -2396,15 +2369,6 @@ export default function App() {
   const handleDeletePendingMember = async (id: string) => {
     const targetPending = pendingMembers.find(pm => pm.id === id);
     const mName = targetPending ? targetPending.name : 'Pending Applicant';
-    if (targetPending) {
-      recordDeletedArchive(
-        'Pending Registration',
-        id,
-        `${targetPending.name} (Pending Registration)`,
-        `Sitio: ${targetPending.farmLocation} • Contact: ${targetPending.contactNumber || 'None'} • Status: ${targetPending.registrationStatus}`,
-        targetPending as unknown as Record<string, unknown>
-      );
-    }
 
     const updatedPending = pendingMembers.filter(pm => pm.id !== id);
     setPendingMembers(updatedPending);
@@ -2441,15 +2405,6 @@ export default function App() {
   const handleDeleteMember = async (id: string) => {
     const targetMember = members.find(m => m.id === id);
     const mName = targetMember ? targetMember.name : 'Farmer';
-    if (targetMember) {
-      recordDeletedArchive(
-        'Member',
-        id,
-        `${targetMember.name} (${targetMember.memberIdNumber || 'No ID'})`,
-        `Sitio: ${targetMember.farmLocation} • Contact: ${targetMember.contactNumber || 'None'} • Crops: ${(targetMember.primaryCrops || []).join(', ')}`,
-        targetMember as unknown as Record<string, unknown>
-      );
-    }
 
     // 1. Immediately remove from local state and storage
     const updated = members.filter(m => m.id !== id);
@@ -2515,15 +2470,6 @@ export default function App() {
   const handleDeleteMeeting = (id: string) => {
     const targetMeeting = meetings.find(m => m.id === id);
     const title = targetMeeting ? targetMeeting.title : 'Assembly Record';
-    if (targetMeeting) {
-      recordDeletedArchive(
-        'Meeting',
-        id,
-        targetMeeting.title,
-        `Date: ${targetMeeting.date} • Location: ${targetMeeting.location} • Present: ${targetMeeting.attendanceCount}`,
-        targetMeeting as unknown as Record<string, unknown>
-      );
-    }
     const updated = meetings.filter(m => m.id !== id);
     setMeetings(updated);
     updateStorage('bafa_meetings', updated);
@@ -2546,15 +2492,6 @@ export default function App() {
   const handleDeleteResolution = (id: string) => {
     const targetRes = resolutions.find(r => r.id === id);
     const title = targetRes ? `${targetRes.resolutionNumber}: ${targetRes.title}` : 'Resolution';
-    if (targetRes) {
-      recordDeletedArchive(
-        'Resolution',
-        id,
-        `${targetRes.resolutionNumber}: ${targetRes.title}`,
-        `Date Agreed: ${targetRes.dateAgreed} • Status: ${targetRes.status}`,
-        targetRes as unknown as Record<string, unknown>
-      );
-    }
     const updated = resolutions.filter(r => r.id !== id);
     setResolutions(updated);
     updateStorage('bafa_resolutions', updated);
@@ -2582,15 +2519,6 @@ export default function App() {
     }
     const targetTx = transactions.find(t => t.id === id);
     const desc = targetTx ? `${targetTx.description} (PHP ${targetTx.amount.toLocaleString()})` : 'Transaction';
-    if (targetTx) {
-      recordDeletedArchive(
-        'Transaction',
-        id,
-        `${targetTx.category} — PHP ${targetTx.amount.toLocaleString()}`,
-        `${targetTx.type.toUpperCase()} on ${targetTx.date}: ${targetTx.description} (Fund: ${targetTx.fundSource || 'General'})`,
-        targetTx as unknown as Record<string, unknown>
-      );
-    }
     const updated = transactions.filter(t => t.id !== id);
     setTransactions(updated);
     updateStorage('bafa_transactions', updated);
@@ -2871,15 +2799,6 @@ export default function App() {
 
   const handleDeleteFund = (id: string) => {
     const target = funds.find(f => f.id === id);
-    if (target) {
-      recordDeletedArchive(
-        'Fund',
-        id,
-        `${target.code} — ${target.name}`,
-        `Balance: PHP ${target.currentBalance.toLocaleString()} • Custodian: ${target.custodian}`,
-        target as unknown as Record<string, unknown>
-      );
-    }
     const updated = funds.filter(f => f.id !== id);
     setFunds(updated);
     updateStorage('bafa_funds', updated);
@@ -3320,15 +3239,6 @@ export default function App() {
 
   const handleDeletePigExpense = (expenseId: string) => {
     const target = (livestockIgp.expenses || []).find((e) => e.id === expenseId);
-    if (target) {
-      recordDeletedArchive(
-        'IGP Expense',
-        expenseId,
-        `${target.produce || 'IGP'} — ${target.category} (PHP ${target.amount.toLocaleString()})`,
-        `Date: ${target.date} • ${target.description}`,
-        target as unknown as Record<string, unknown>
-      );
-    }
     const updatedExpenses = (livestockIgp.expenses || []).filter((e) => e.id !== expenseId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
@@ -3368,15 +3278,6 @@ export default function App() {
 
   const handleDeleteHogSale = (saleId: string) => {
     const target = (livestockIgp.sales || []).find((s) => s.id === saleId);
-    if (target) {
-      recordDeletedArchive(
-        'IGP Sale',
-        saleId,
-        `${target.produce || 'IGP'} Sale — PHP ${target.revenue.toLocaleString()}`,
-        `Date: ${target.date} • Qty: ${target.quantity} • Stage: ${target.stage || 'General'}`,
-        target as unknown as Record<string, unknown>
-      );
-    }
     const updatedSales = (livestockIgp.sales || []).filter((s) => s.id !== saleId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
@@ -6002,7 +5903,6 @@ export default function App() {
                     onDeleteMember={handleDeleteMember}
                     onDeletePendingMember={handleDeletePendingMember}
                     onApproveMemberRegistration={handleApproveMemberRegistration}
-                    deletedArchive={deletedArchive}
                     onManageMemberLogin={handleManageMemberLogin}
                     onResetMemberPassword={handleResetPassword}
                     meetings={meetings}
@@ -6043,7 +5943,6 @@ export default function App() {
                     onVoidMembershipPayment={handleVoidMembershipPayment}
                     onCloseMembershipYear={handleCloseMembershipYear}
                     onUpdateDuesAmount={handleUpdateDuesAmount}
-                    deletedArchive={deletedArchive}
                   />
                 )}
 

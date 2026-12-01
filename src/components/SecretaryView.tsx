@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Member, PendingMember, Meeting, Resolution, User, MemberAffiliation, OfficerRole, PasswordResetResult, MembershipPayment, DeletedRecordArchive } from '../types';
+import { Member, PendingMember, Meeting, Resolution, User, MemberAffiliation, OfficerRole, PasswordResetResult, MembershipPayment } from '../types';
 import {
   Users, BookOpen, FileText, Plus, Search,
   MapPin, CheckCircle, FilePlus, Calendar,
   Trash2, UserPlus, Info, Tag, Printer, UserCheck,
   CheckCircle2, AlertCircle, XCircle, Award, Sparkles, ShieldCheck, Clock,
-  Key, KeyRound, Copy, Check, Eye, EyeOff, RefreshCw, Edit3, Archive
+  Key, KeyRound, Copy, Check, Eye, EyeOff, RefreshCw, Edit3
 } from 'lucide-react';
 import PrintMinutesModal from './PrintMinutesModal';
 import PrintAttendanceModal from './PrintAttendanceModal';
@@ -33,7 +33,6 @@ interface SecretaryViewProps {
   onDeleteMember: (id: string) => void;
   onDeletePendingMember?: (id: string) => void;
   onApproveMemberRegistration?: (memberId: string) => void | Promise<void>;
-  deletedArchive?: DeletedRecordArchive[];
   onManageMemberLogin?: (memberId: string, username: string, initialPassword: string) => boolean | void | Promise<boolean | void>;
   onResetMemberPassword?: (userId: string, newPass: string, currentPassword?: string) => void | Promise<PasswordResetResult | boolean | void>;
 
@@ -99,7 +98,6 @@ export default function SecretaryView({
   onDeleteMember,
   onDeletePendingMember,
   onApproveMemberRegistration,
-  deletedArchive = [],
   onManageMemberLogin,
   onResetMemberPassword,
   meetings,
@@ -114,7 +112,7 @@ export default function SecretaryView({
   membershipPayments = [],
   membershipYear
 }: SecretaryViewProps) {
-  const [activeTab, setActiveTab] = useState<'members' | 'meetings' | 'resolutions' | 'history'>('members');
+  const [activeTab, setActiveTab] = useState<'members' | 'meetings' | 'resolutions'>('members');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSitio, setSelectedSitio] = useState('All');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Unpaid' | 'Pending Approval' | 'Inactive'>('All');
@@ -592,18 +590,6 @@ export default function SecretaryView({
           >
             <FileText className="w-3.5 h-3.5 shrink-0" />
             <span>Resolutions ({resolutions.length})</span>
-          </button>
-          <button
-            id="tab-history"
-            onClick={() => setActiveTab('history')}
-            className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-              activeTab === 'history'
-                ? 'bg-[#1B4332] text-white shadow-sm'
-                : 'text-[#1B4332] hover:bg-[#D8F3DC]'
-            }`}
-          >
-            <Archive className="w-3.5 h-3.5 shrink-0" />
-            <span>Deleted History ({deletedArchive.length})</span>
           </button>
         </div>
       </div>
@@ -1208,65 +1194,6 @@ export default function SecretaryView({
                 </div>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* HISTORICAL DELETION ARCHIVE TAB */}
-      {activeTab === 'history' && (
-        <div id="history-tab-content" className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#F7F4EF] border border-[#D5CFC1] p-4 rounded-2xl">
-            <div>
-              <h3 className="text-sm font-black uppercase tracking-wider text-[#1B4332] flex items-center gap-2">
-                <Archive className="w-4 h-4 text-[#1B4332]" />
-                <span>Historical Data for Deleted Records</span>
-              </h3>
-              <p className="text-xs text-[#4A5F57] mt-0.5">
-                Permanent audit archive of removed members, meetings, resolutions, transactions, and IGP records.
-              </p>
-            </div>
-            <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-[#EAF4EC] text-[#1B4332] border border-[#B8CDBE]">
-              {deletedArchive.length} Archived Deletion{deletedArchive.length === 1 ? '' : 's'}
-            </span>
-          </div>
-
-          <div className="bg-white border border-[#D5CFC1] rounded-2xl overflow-hidden shadow-sm">
-            {deletedArchive.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[#4A5F57]">
-                No deleted records in historical archive yet.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-[#F0EAE1] border-b border-[#D5CFC1] text-[#4A5F57] font-extrabold uppercase tracking-wider">
-                      <th className="px-3.5 py-2.5">Date &amp; Time Deleted</th>
-                      <th className="px-3.5 py-2.5">Record Type</th>
-                      <th className="px-3.5 py-2.5">Record Title / Name</th>
-                      <th className="px-3.5 py-2.5">Historical Snapshot Details</th>
-                      <th className="px-3.5 py-2.5">Deleted By</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#D5CFC1] text-[#1B4332]">
-                    {deletedArchive.map((item) => (
-                      <tr key={item.id} className="hover:bg-[#FAF8F5]">
-                        <td className="px-3.5 py-3 font-mono whitespace-nowrap text-[#4A5F57]">
-                          {new Date(item.deletedAt).toLocaleString()}
-                        </td>
-                        <td className="px-3.5 py-3 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 font-bold uppercase text-[10px]">
-                            {item.entityType}
-                          </span>
-                        </td>
-                        <td className="px-3.5 py-3 font-bold text-[#1B4332]">{item.title}</td>
-                        <td className="px-3.5 py-3 text-[#3A4A42]">{item.details}</td>
-                        <td className="px-3.5 py-3 font-semibold whitespace-nowrap">{item.deletedBy}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </div>
         </div>
       )}

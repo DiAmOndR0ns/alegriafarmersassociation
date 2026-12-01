@@ -103,17 +103,6 @@ export interface PendingMember {
   approvedBySecretaryDate?: string;
 }
 
-export interface DeletedRecordArchive {
-  id: string;
-  entityType: 'Member' | 'Meeting' | 'Resolution' | 'Transaction' | 'Announcement' | 'Activity' | 'Inventory' | 'Product' | 'IGP Expense' | 'IGP Sale' | 'Officer' | 'Fund' | string;
-  entityId: string;
-  title: string;
-  details: string;
-  deletedBy: string;
-  deletedAt: string;
-  snapshot?: Record<string, unknown>;
-}
-
 // ANNUAL MEMBERSHIP DUES
 // The book closes every 31 December. A member is only "Active" for a year when
 // a verified payment exists for it, so status is derived from these records

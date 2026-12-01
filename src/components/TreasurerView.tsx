@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   FinancialTransaction, OrganizationFund, LivestockIgpState, User, OfficerRole, InventoryItem, InventoryAssetType, AssociationActivity, Meeting,
-  Member, PendingMember, MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot, DeletedRecordArchive
+  Member, PendingMember, MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot
 } from '../types';
 import { getInventoryAssetType } from '../utils/inventory';
 import {
@@ -98,7 +98,6 @@ interface TreasurerViewProps {
   onVoidMembershipPayment?: (paymentId: string, reason: string) => void;
   onCloseMembershipYear?: (year: number, remarks?: string) => void;
   onUpdateDuesAmount?: (amount: number) => void;
-  deletedArchive?: DeletedRecordArchive[];
 }
 
 const getFundSourceValue = (fund: OrganizationFund) => `${fund.code} (${fund.name})`;
@@ -127,8 +126,7 @@ export default function TreasurerView({
   onRecordMembershipPayment,
   onVoidMembershipPayment,
   onCloseMembershipYear,
-  onUpdateDuesAmount,
-  deletedArchive = []
+  onUpdateDuesAmount
 }: TreasurerViewProps) {
   // Membership dues year selector + payment form state
   const [duesYear, setDuesYear] = useState<number>(new Date().getFullYear());
