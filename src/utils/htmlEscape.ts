@@ -50,17 +50,68 @@ export function triggerPrintWindow(printWindow: Window, waitForImages = false): 
   });
 }
 
+function sanitizePdfTitle(title: string): string {
+  return title
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '') || 'AFA-Official-Report';
+}
+
+function injectPdfPreviewHint(html: string, pdfTitle: string): string {
+  const safeName = escapeHtml(`${sanitizePdfTitle(pdfTitle)}.pdf`);
+  const bannerStyle =
+    '<style>.afa-pdf-hint{font-family:system-ui,-apple-system,sans-serif;background:#1B4332;color:#F4EFE6;padding:10px 16px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:3px solid #F4C76D;}@media print{.afa-pdf-hint{display:none!important;}}</style>';
+  const bannerMarkup =
+    `<div class="afa-pdf-hint"><span><strong>PDF Export Ready:</strong> Select <em>"Save as PDF"</em> as the Destination in the print dialog to save <strong>${safeName}</strong>.</span></div>`;
+
+  let out = html;
+  if (/<\/head>/i.test(out)) {
+    out = out.replace(/<\/head>/i, `${bannerStyle}</head>`);
+  }
+  if (/<body([^>]*)>/i.test(out)) {
+    out = out.replace(/<body([^>]*)>/i, `<body$1>${bannerMarkup}`);
+  }
+  return out;
+}
+
 /**
- * Prints a standalone HTML document without inline <script> tags (safe under
- * strict CSP `script-src 'self'`). Opens a dedicated print tab when popups are
- * allowed, and falls back to a hidden same-origin iframe when a popup blocker
- * prevents `window.open`.
+ * Triggers the browser's Print / Save as PDF dialog for the current page with a
+ * clean suggested PDF filename, restoring `document.title` afterward.
+ */
+export function exportCurrentPageAsPdf(pdfFilename: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const previousTitle = document.title;
+  const cleanTitle = sanitizePdfTitle(pdfFilename);
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const restore = () => {
+    document.title = previousTitle;
+    window.removeEventListener('afterprint', restore);
+    if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+  };
+
+  document.title = cleanTitle;
+  window.addEventListener('afterprint', restore, { once: true });
+  fallbackTimer = setTimeout(restore, 60_000);
+  window.print();
+}
+
+/**
+ * Prints or exports a standalone HTML document as PDF without inline <script>
+ * tags (safe under strict CSP `script-src 'self'`). Opens a dedicated print tab
+ * when popups are allowed, and falls back to a hidden same-origin iframe when a
+ * popup blocker prevents `window.open`.
  */
 export function openPrintDocument(
   html: string,
-  options: { features?: string; waitForImages?: boolean } = {}
+  options: { features?: string; waitForImages?: boolean; documentTitle?: string; pdfMode?: boolean } = {}
 ): boolean {
-  const { features, waitForImages = false } = options;
+  const { features, waitForImages = false, documentTitle, pdfMode = false } = options;
+  const cleanTitle = documentTitle ? sanitizePdfTitle(documentTitle) : undefined;
+  const renderedHtml = pdfMode && cleanTitle ? injectPdfPreviewHint(html, cleanTitle) : html;
+
   const printWindow = typeof window !== 'undefined'
     ? (features ? window.open('', '_blank', features) : window.open('', '_blank'))
     : null;
@@ -68,8 +119,11 @@ export function openPrintDocument(
   if (printWindow) {
     try {
       printWindow.document.open();
-      printWindow.document.write(html);
+      printWindow.document.write(renderedHtml);
       printWindow.document.close();
+      if (cleanTitle) {
+        printWindow.document.title = cleanTitle;
+      }
       triggerPrintWindow(printWindow, waitForImages);
       return true;
     } catch {
@@ -80,6 +134,7 @@ export function openPrintDocument(
   if (typeof document === 'undefined' || !document.body) return false;
 
   try {
+    const previousTitle = document.title;
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.position = 'fixed';
@@ -99,10 +154,17 @@ export function openPrintDocument(
     }
 
     frameDoc.open();
-    frameDoc.write(html);
+    frameDoc.write(renderedHtml);
     frameDoc.close();
+    if (cleanTitle) {
+      frameDoc.title = cleanTitle;
+      document.title = cleanTitle;
+    }
 
     const cleanup = () => {
+      if (cleanTitle) {
+        document.title = previousTitle;
+      }
       try {
         frameWin.removeEventListener('afterprint', cleanup);
       } catch {
@@ -120,7 +182,7 @@ export function openPrintDocument(
     return true;
   } catch {
     if (typeof window !== 'undefined' && typeof window.alert === 'function') {
-      window.alert('Please allow popups in your browser to print this document.');
+      window.alert('Please allow popups in your browser to print or export this document as PDF.');
     }
     return false;
   }

@@ -25,6 +25,7 @@ import { Member, User, OfficerRole, MembershipPayment } from "../types";
 import { resolveOfficerName, OFFICER_ROLES, OFFICER_ROLE_LABELS } from "../utils/officers";
 import { getSurname } from "../utils/names";
 import { getDerivedMemberStatus } from "../utils/membership";
+import { exportCurrentPageAsPdf } from "../utils/htmlEscape";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -495,7 +496,10 @@ export default function AFAMemberLists({
             <option value="Inactive">Excluded from DOLE Roster (Unpaid Before Jan 31)</option>
           </select>
         </label>
-        <button type="button" onClick={() => window.print()}>
+        <button type="button" onClick={() => exportCurrentPageAsPdf(`AFA-DOLE-Member-Rosters-${membershipYear}`)}>
+          Export PDF
+        </button>
+        <button type="button" onClick={() => exportCurrentPageAsPdf(`AFA-DOLE-Member-Rosters-${membershipYear}`)}>
           Print
         </button>
         {onClose && (

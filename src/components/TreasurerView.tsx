@@ -30,6 +30,7 @@ import { compressImageFile } from '../utils/imageUpload';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { INITIAL_FUNDS, INITIAL_LIVESTOCK_IGP } from '../initialData';
 import FinancialStatement from './FinancialStatement';
+import { exportCurrentPageAsPdf } from '../utils/htmlEscape';
 import { getTreasurerAnalytics } from '../utils/treasurerAnalytics';
 import { getInitialFund } from '../utils/fundBalance';
 import {
@@ -2916,8 +2917,21 @@ export default function TreasurerView({
       {showFinancialStatement && (
         <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm p-4 print-modal-shell">
           <div className="mx-auto max-w-5xl rounded-2xl bg-white p-4 shadow-2xl print-modal-shell">
-            <div className="mb-3 flex justify-end gap-2 no-print">
-              <button type="button" onClick={() => window.print()} className="rounded-xl bg-[#1B4332] px-4 py-2 text-sm font-bold text-white cursor-pointer">Print / Save PDF</button>
+            <div className="mb-3 flex flex-wrap justify-end gap-2 no-print">
+              <button
+                type="button"
+                onClick={() => exportCurrentPageAsPdf(`AFA-Financial-Statement-${new Date().getFullYear()}`)}
+                className="rounded-xl bg-[#1B4332] hover:bg-[#143326] px-4 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                Export PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => exportCurrentPageAsPdf(`AFA-Financial-Statement-${new Date().getFullYear()}`)}
+                className="rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                Print
+              </button>
               <button type="button" onClick={() => setShowFinancialStatement(false)} className="rounded-xl border border-[#D5CFC1] px-4 py-2 text-sm font-bold text-[#1B4332] cursor-pointer">Close</button>
             </div>
             <FinancialStatement

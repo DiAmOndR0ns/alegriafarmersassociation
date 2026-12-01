@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from 'react';
 import { FinancialTransaction, AssociationActivity, Meeting } from '../types';
 import { getTransactionReceiptUrls } from '../utils/financialAudit';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import {
   ShieldCheck, CheckCircle, X, Search,
   ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt
@@ -112,6 +113,69 @@ export default function ApprovedTransactionsModal({
 
   const formatPhp = (value: number) =>
     `PHP ${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const handleExportPdf = () => {
+    const yearLabel = selectedYear === 'ALL' ? 'All-Years' : selectedYear;
+    const rowsHtml = filteredTransactions
+      .map(tx => `
+        <tr>
+          <td>${escapeHtml(tx.date || '')}</td>
+          <td>${tx.type === 'income' ? 'Income' : 'Expense'}</td>
+          <td>${escapeHtml(tx.category || '')}</td>
+          <td>${escapeHtml(tx.description || '')}</td>
+          <td>${escapeHtml(tx.fundSource || 'Unspecified')}</td>
+          <td>${escapeHtml(tx.auditedBy || 'Auditor')}</td>
+          <td>${escapeHtml(tx.presidentApprovedBy || 'President')}</td>
+          <td class="amt ${tx.type === 'income' ? 'inc' : 'exp'}">${tx.type === 'income' ? '+' : '-'} ${escapeHtml(formatPhp(tx.amount))}</td>
+        </tr>
+      `)
+      .join('');
+
+    openPrintDocument(`<!doctype html>
+      <html>
+        <head>
+          <title>AFA Approved Financial Transactions Ledger (${escapeHtml(yearLabel)})</title>
+          <style>
+            @page { size: landscape; margin: 14mm; }
+            body { font-family: Arial, Helvetica, sans-serif; color: #163327; font-size: 11px; margin: 0; padding: 16px; }
+            header { text-align: center; border-bottom: 2px solid #1B4332; padding-bottom: 10px; margin-bottom: 14px; }
+            h1 { margin: 4px 0; font-size: 17px; color: #1B4332; }
+            h2 { margin: 4px 0 0; font-size: 13px; color: #2D6A4F; }
+            .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+            .card { border: 1px solid #C8DACF; background: #F5FAF7; border-radius: 6px; padding: 8px 10px; }
+            .card .lbl { font-size: 9px; text-transform: uppercase; color: #455C50; font-weight: 700; }
+            .card .val { font-size: 14px; font-weight: 800; font-family: monospace; margin-top: 2px; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #C8D2CC; padding: 6px 7px; text-align: left; vertical-align: top; }
+            th { background: #E8F3EC; color: #1B4332; font-size: 10px; text-transform: uppercase; }
+            .amt { text-align: right; white-space: nowrap; font-family: monospace; font-weight: 700; }
+            .inc { color: #047857; }
+            .exp { color: #BE123C; }
+            .foot { margin-top: 12px; font-size: 10px; color: #555; }
+            @media print { body { padding: 0; } tr { break-inside: avoid; } }
+          </style>
+        </head>
+        <body>
+          <header>
+            <div>Republic of the Philippines · Province of Cebu · Municipality of Tuburan · Barangay Alegria</div>
+            <h1>ALEGRIA FARMERS ASSOCIATION (AFA)</h1>
+            <h2>Approved Financial Transactions Ledger (Auditor &amp; President Approved · ${escapeHtml(selectedYear === 'ALL' ? 'All Years' : selectedYear)})</h2>
+          </header>
+          <div class="summary">
+            <div class="card"><div class="lbl">Total Approved Income</div><div class="val inc">${escapeHtml(formatPhp(summary.totalIncome))}</div></div>
+            <div class="card"><div class="lbl">Total Approved Expenses</div><div class="val exp">${escapeHtml(formatPhp(summary.totalExpense))}</div></div>
+            <div class="card"><div class="lbl">Net Approved Balance (${summary.count} records)</div><div class="val">${escapeHtml(formatPhp(summary.netBalance))}</div></div>
+          </div>
+          ${rowsHtml
+            ? `<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Fund Source</th><th>Audited By</th><th>Approved By</th><th class="amt">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
+            : '<p>No dual-approved transactions match the current filters.</p>'}
+          <p class="foot">Generated ${escapeHtml(new Date().toLocaleString())} · Official Dual-Verified Transparency Ledger</p>
+        </body>
+      </html>`, {
+      documentTitle: `AFA-Approved-Financial-Ledger-${yearLabel}`,
+      pdfMode: true,
+    });
+  };
 
   return (
     <div
@@ -432,13 +496,23 @@ export default function ApprovedTransactionsModal({
           <p className="text-[11px] font-semibold text-slate-600">
             Showing <strong>{filteredTransactions.length}</strong> of <strong>{approvedTransactions.length}</strong> dual-approved financial records (Auditor-Audited &amp; President-Approved).
           </p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full sm:w-auto px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-extrabold transition-colors cursor-pointer"
-          >
-            Sirad-an (Close Ledger)
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#EAF4EC] text-[#1B4332] text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 sm:flex-initial px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              Sirad-an (Close Ledger)
+            </button>
+          </div>
         </div>
       </div>
 

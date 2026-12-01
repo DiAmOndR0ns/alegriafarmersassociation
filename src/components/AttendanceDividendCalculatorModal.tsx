@@ -4,7 +4,7 @@ import { resolveOfficerName } from '../utils/officers';
 import { getDerivedMemberStatus } from '../utils/membership';
 import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { 
-  DollarSign, Calculator, Printer, CheckCircle, AlertTriangle, 
+  DollarSign, Calculator, Printer, CheckCircle, AlertTriangle, FileText,
   Users, Percent, Calendar, Sparkles, TrendingUp, X, Award, ShieldAlert
 } from 'lucide-react';
 
@@ -138,7 +138,7 @@ export default function AttendanceDividendCalculatorModal({
 
   if (!isOpen) return null;
 
-  const handlePrintPayroll = () => {
+  const handlePrintPayroll = (pdfMode = false) => {
     openPrintDocument(`
       <!DOCTYPE html>
       <html>
@@ -241,7 +241,10 @@ export default function AttendanceDividendCalculatorModal({
           </div>
         </body>
       </html>
-    `);
+    `, {
+      documentTitle: `AFA-December-Dividend-Payroll-${new Date().getFullYear()}`,
+      pdfMode,
+    });
   };
 
   return (
@@ -460,16 +463,26 @@ export default function AttendanceDividendCalculatorModal({
             Attendance-Weighted Dividend System • December Release
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={onClose}
               className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
             >
               I-close
             </button>
             <button
-              onClick={handlePrintPayroll}
-              className="px-5 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
+              type="button"
+              onClick={() => handlePrintPayroll(true)}
+              className="px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Export PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePrintPayroll(false)}
+              className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
             >
               <Printer className="w-4 h-4" />
               <span>I-print ang December Dividend Payroll</span>

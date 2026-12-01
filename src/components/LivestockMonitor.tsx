@@ -4,7 +4,7 @@ import {
 } from '../types';
 import {
   Briefcase, Plus, Trash2, Printer, Calculator, Lock, ArrowDownRight, ArrowUpRight,
-  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle
+  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle, FileText
 } from 'lucide-react';
 import AttendanceDividendCalculatorModal from './AttendanceDividendCalculatorModal';
 import {
@@ -275,9 +275,10 @@ export default function LivestockMonitor({
   const yearTotals = quarters.reduce((t, q) => ({ exp: t.exp + q.exp, rev: t.rev + q.rev, units: t.units + q.units }), { exp: 0, rev: 0, units: 0 });
   const isYearClosed = closedYears.includes(reportYear);
 
-  const printReport = () => {
+  const printReport = (pdfMode = false) => {
     const rows = quarters.map((q) => `<tr><td>${q.name} (${q.label})</td><td>${q.units}</td><td>${peso(q.rev)}</td><td>${peso(q.exp)}</td><td>${peso(q.net)}</td></tr>`).join('');
     const safeProject = esc(selected);
+    const projectSlug = String(selected || 'IGP').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'IGP';
     openPrintDocument(`<!doctype html><html><head><title>${safeProject} – ${reportYear} Report</title>
       <style>body{font-family:Arial,sans-serif;padding:32px;color:#1B4332}h1{font-size:18px;margin:0}p{margin:4px 0 16px;font-size:12px;color:#555}
       table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #ccc;padding:8px;text-align:left}th{background:#EAF4EC}
@@ -286,7 +287,10 @@ export default function LivestockMonitor({
       <p>Quarterly IGP Report • ${reportYear}${isYearClosed ? ' • BOOK CLOSED' : ''}</p>
       <table><thead><tr><th>Quarter</th><th>Units Sold</th><th>Revenue</th><th>Expenses</th><th>Net</th></tr></thead><tbody>${rows}</tbody>
       <tfoot><tr><td>Total</td><td>${yearTotals.units}</td><td>${peso(yearTotals.rev)}</td><td>${peso(yearTotals.exp)}</td><td>${peso(yearTotals.rev - yearTotals.exp)}</td></tr></tfoot></table>
-      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p></body></html>`);
+      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p></body></html>`, {
+      documentTitle: `AFA-IGP-${projectSlug}-${reportYear}-Report`,
+      pdfMode,
+    });
   };
 
   // ---------- Modals State (Create & Edit) ----------
@@ -1088,7 +1092,14 @@ export default function LivestockMonitor({
               <div className="ml-auto flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={printReport}
+                  onClick={() => printReport(true)}
+                  className="px-3.5 py-2 text-xs font-black rounded-xl bg-[#1B4332] text-white hover:bg-[#143326] cursor-pointer flex items-center gap-1"
+                >
+                  <FileText className="w-3.5 h-3.5" /> Export PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printReport(false)}
                   className="px-3.5 py-2 text-xs font-black rounded-xl border border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC] cursor-pointer flex items-center gap-1"
                 >
                   <Printer className="w-3.5 h-3.5" /> Print Report

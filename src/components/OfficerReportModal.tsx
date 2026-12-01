@@ -229,8 +229,8 @@ export default function OfficerReportModal({
   // No hardcoded names: documents always reflect the actual delegated officers.
   const getOfficerNameByRole = (r: OfficerRole) => resolveOfficerName(users, r);
 
-  // Printable report handler
-  const handlePrint = () => {
+  // Printable / PDF report handler
+  const handlePrint = (pdfMode = false) => {
     const titleMap: Record<OfficerRole, string> = {
       Treasurer: "TREASURER'S OFFICIAL FINANCIAL & CASH FLOW REPORT",
       Assistant_Treasurer: "ASSISTANT TREASURER'S FINANCIAL & CASH FLOW REPORT",
@@ -244,14 +244,30 @@ export default function OfficerReportModal({
     };
 
     const docTitle = titleMap[activeReportRole] || 'AFA OFFICIAL OFFICER REPORT';
+    const pdfFilename =
+      activeReportRole === 'President'
+        ? `AFA-President-Executive-Report-${presidentReportData.year}`
+        : activeReportRole === 'Auditor'
+          ? `AFA-Auditor-Report-${auditorReportData.year}`
+          : isTreasurerReport
+            ? `AFA-Treasurer-Report-${reportPeriod}-${reportAnchorDate}`
+            : `AFA-${activeReportRole}-Report-${reportDate}`;
 
     if (activeReportRole === 'President') {
-      openPrintDocument(buildPresidentReportPrintHtml(presidentReportData), { waitForImages: true });
+      openPrintDocument(buildPresidentReportPrintHtml(presidentReportData), {
+        waitForImages: true,
+        documentTitle: pdfFilename,
+        pdfMode
+      });
       return;
     }
 
     if (activeReportRole === 'Auditor') {
-      openPrintDocument(buildAuditorReportPrintHtml(auditorReportData), { waitForImages: true });
+      openPrintDocument(buildAuditorReportPrintHtml(auditorReportData), {
+        waitForImages: true,
+        documentTitle: pdfFilename,
+        pdfMode
+      });
       return;
     }
 
@@ -321,7 +337,7 @@ export default function OfficerReportModal({
             ${customRemarks ? `<p><strong>Remarks:</strong> ${escapeHtml(customRemarks).replace(/\n/g, '<br />')}</p>` : ''}
             <p>Generated ${escapeHtml(new Date().toLocaleString())} · Figures are from the registered treasury ledger and livestock records.</p>
           </body>
-        </html>`);
+        </html>`, { documentTitle: pdfFilename, pdfMode });
       return;
     }
 
@@ -680,7 +696,7 @@ export default function OfficerReportModal({
           </div>
         </body>
       </html>
-    `);
+    `, { documentTitle: pdfFilename, pdfMode });
   };
 
   // CSV Export handler
@@ -1577,7 +1593,16 @@ export default function OfficerReportModal({
 
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={() => handlePrint(true)}
+              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black transition-all cursor-pointer shadow-md whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handlePrint(false)}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-all cursor-pointer shadow-md whitespace-nowrap"
             >
               <Printer className="w-4 h-4 shrink-0" />
