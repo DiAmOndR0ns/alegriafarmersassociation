@@ -55,6 +55,7 @@ import { computeFundBalances, getInitialFund } from './utils/fundBalance';
 import { deriveIgpLivestockInventory } from './utils/igpInventory';
 import { getAvailableInventoryQuantity, getRentalStockStatus } from './utils/inventory';
 import { getActiveDelegationScopes } from './utils/delegation';
+import { downloadBlobFile } from './utils/htmlEscape';
 import {
   ANNUAL_MEMBERSHIP_FEE,
   ANNUAL_SINKING_FUND,
@@ -5229,16 +5230,8 @@ export default function App() {
     };
 
     const jsonString = JSON.stringify(backupData, null, 2);
-    const blob = new Blob([jsonString], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const dateStr = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `AFA_System_Backup_${dateStr}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadBlobFile(jsonString, `AFA_System_Backup_${dateStr}.json`, 'application/json;charset=utf-8');
 
     showToastMessage('System Backup downloaded successfully as a formatted JSON file!', 'success');
   };
@@ -6067,12 +6060,12 @@ export default function App() {
       {/* PRESIDENT'S LETTERHEAD REPORT (print / save as PDF) — UNIFIED EXECUTIVE SUMMARY:
           no financial statements; those are the Treasurer's exclusive export. */}
       {showPresidentReport && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4">
-          <div className="mx-auto max-w-[210mm]">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4 print-modal-shell">
+          <div className="mx-auto max-w-[210mm] print-modal-shell">
             <button
               type="button"
               onClick={() => setShowPresidentReport(false)}
-              className="mb-3 w-full rounded-xl bg-white px-4 py-2 text-sm font-black text-[#1B4332] shadow hover:bg-slate-100 cursor-pointer print:hidden"
+              className="mb-3 w-full rounded-xl bg-white px-4 py-2 text-sm font-black text-[#1B4332] shadow hover:bg-slate-100 cursor-pointer no-print print:hidden"
             >
               ✕ Close Report
             </button>

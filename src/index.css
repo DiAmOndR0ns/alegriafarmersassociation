@@ -1206,16 +1206,59 @@ body.has-mobile-dock {
 }
 
 @media print {
+  html,
+  body,
+  #root,
+  #application-root,
+  #application-root main,
+  #member-screen-wrapper,
+  #member-screen-wrapper main {
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: white !important;
+    color: black !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
   body * {
     visibility: hidden !important;
   }
 
   .no-print,
-  .mobile-bottom-dock {
+  .mobile-bottom-dock,
+  .pr-toolbar,
+  .afa-toolbar {
     display: none !important;
   }
 
-  .roll-call-modal, .roll-call-modal * {
+  /* Unwrap fixed/scrollable modal containers around printable sheets so multi-page documents never clip. */
+  .print-modal-shell {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: white !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    display: block !important;
+    animation: none !important;
+  }
+
+  .roll-call-modal,
+  .roll-call-modal * {
     visibility: visible !important;
     color: #18372d !important;
   }
@@ -1228,7 +1271,8 @@ body.has-mobile-dock {
     background: #fff !important;
   }
 
-  .member-credentials-print, .member-credentials-print * {
+  .member-credentials-print,
+  .member-credentials-print * {
     visibility: visible !important;
   }
 
@@ -1243,32 +1287,45 @@ body.has-mobile-dock {
     background: white !important;
   }
 
-  .member-credentials-print, .member-credentials-print * {
+  .member-credentials-print,
+  .member-credentials-print * {
     color: #111 !important;
   }
 
-  .print-area-root, .print-area-root * {
+  .print-area-root,
+  .print-area-root *,
+  .financial-statement-root,
+  .financial-statement-root *,
+  .treasurer-report-root,
+  .treasurer-report-root *,
+  .afa-root,
+  .afa-root *,
+  .pr-root,
+  .pr-root * {
     visibility: visible !important;
   }
 
-  .print-area-root {
+  .print-area-root,
+  .financial-statement-root,
+  .treasurer-report-root,
+  .afa-root,
+  .pr-root {
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
+    max-width: none !important;
     height: auto !important;
     min-height: 0 !important;
+    overflow: visible !important;
     background: white !important;
-    color: black !important;
     box-shadow: none !important;
     border: none !important;
-    padding: 0 !important;
     margin: 0 !important;
   }
 
-  body {
-    background: white !important;
+  .print-area-root {
     color: black !important;
-    padding-bottom: 0 !important;
+    padding: 0 !important;
   }
 }

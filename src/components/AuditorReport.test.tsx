@@ -154,7 +154,7 @@ describe("AuditorReport", () => {
 
     const html = buildAuditorReportPrintHtml(data);
     expect(html).toContain("DOLE Registration No. 2315");
-    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).not.toContain("<script");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
   });
 });

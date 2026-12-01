@@ -627,7 +627,6 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
     ${wrapPage(`Approved Resolutions & Executive Delegations (${d.year})`, governanceBody)}
     ${wrapPage(`Plans and Programs for ${d.year + 1}`, plansBody)}
     ${wrapPage("List of Officers with Contact Information", officersBody)}
-    <script>window.onload = function() { window.print(); };</script>
   </body>
 </html>`;
 }

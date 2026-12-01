@@ -2914,11 +2914,11 @@ export default function TreasurerView({
       {/* THE ASSOCIATION'S OFFICIAL FINANCIAL STATEMENT — segregated exportable,
           separate from the Treasurer's other report exports. */}
       {showFinancialStatement && (
-        <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm p-4 no-print">
-          <div className="mx-auto max-w-5xl rounded-2xl bg-white p-4 shadow-2xl">
+        <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm p-4 print-modal-shell">
+          <div className="mx-auto max-w-5xl rounded-2xl bg-white p-4 shadow-2xl print-modal-shell">
             <div className="mb-3 flex justify-end gap-2 no-print">
-              <button type="button" onClick={() => window.print()} className="rounded-xl bg-[#1B4332] px-4 py-2 text-sm font-bold text-white">Print / Save PDF</button>
-              <button type="button" onClick={() => setShowFinancialStatement(false)} className="rounded-xl border-[#D5CFC1] px-4 py-2 text-sm font-bold text-[#1B4332]">Close</button>
+              <button type="button" onClick={() => window.print()} className="rounded-xl bg-[#1B4332] px-4 py-2 text-sm font-bold text-white cursor-pointer">Print / Save PDF</button>
+              <button type="button" onClick={() => setShowFinancialStatement(false)} className="rounded-xl border border-[#D5CFC1] px-4 py-2 text-sm font-bold text-[#1B4332] cursor-pointer">Close</button>
             </div>
             <FinancialStatement
               transactions={transactions}

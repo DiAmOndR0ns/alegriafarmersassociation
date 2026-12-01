@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Member, Resolution, User, OfficerRole } from '../types';
 import { resolveOfficerName } from '../utils/officers';
-import { escapeHtml, triggerPrintWindow } from '../utils/htmlEscape';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { 
   FileText, Printer, CheckCircle, Copy, Download, 
   Send, Sparkles, X, ChevronRight, Building, Award, ShieldCheck
@@ -84,9 +84,6 @@ export default function SecretaryTemplatesModal({
   };
 
   const handlePrint = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     let contentHtml = '';
 
     if (selectedTemplate === 'loi') {
@@ -257,7 +254,7 @@ export default function SecretaryTemplatesModal({
       `;
     }
 
-    printWindow.document.write(`
+    openPrintDocument(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -276,8 +273,6 @@ export default function SecretaryTemplatesModal({
         </body>
       </html>
     `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow);
   };
 
   return (

@@ -12,6 +12,7 @@ import { getTreasurerReportRange, getTreasurerReportRows } from '../utils/treasu
 import { getInitialFund } from '../utils/fundBalance';
 import PresidentReport, { buildReportData, buildPresidentReportPrintHtml } from './PresidentReport';
 import AuditorOfficialReport, { buildAuditorReportData, buildAuditorReportPrintHtml } from './AuditorReport';
+import { downloadBlobFile, openPrintDocument } from '../utils/htmlEscape';
 import {
   Printer, Download, X, FileText, ShieldCheck, Coins,
   Wallet, Database, Layers, CheckCircle2, AlertCircle, Eye
@@ -230,12 +231,6 @@ export default function OfficerReportModal({
 
   // Printable report handler
   const handlePrint = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert('Please allow popups to open the print view.');
-      return;
-    }
-
     const titleMap: Record<OfficerRole, string> = {
       Treasurer: "TREASURER'S OFFICIAL FINANCIAL & CASH FLOW REPORT",
       Assistant_Treasurer: "ASSISTANT TREASURER'S FINANCIAL & CASH FLOW REPORT",
@@ -251,14 +246,12 @@ export default function OfficerReportModal({
     const docTitle = titleMap[activeReportRole] || 'AFA OFFICIAL OFFICER REPORT';
 
     if (activeReportRole === 'President') {
-      printWindow.document.write(buildPresidentReportPrintHtml(presidentReportData));
-      printWindow.document.close();
+      openPrintDocument(buildPresidentReportPrintHtml(presidentReportData), { waitForImages: true });
       return;
     }
 
     if (activeReportRole === 'Auditor') {
-      printWindow.document.write(buildAuditorReportPrintHtml(auditorReportData));
-      printWindow.document.close();
+      openPrintDocument(buildAuditorReportPrintHtml(auditorReportData), { waitForImages: true });
       return;
     }
 
@@ -283,7 +276,7 @@ export default function OfficerReportModal({
         reportKind === 'income' ? 'Income only' :
         reportKind === 'expenses' ? 'Expenses only' : 'Livestock sale proceeds';
 
-      printWindow.document.write(`<!doctype html>
+      openPrintDocument(`<!doctype html>
         <html>
           <head>
             <title>${escapeHtml(docTitle)} - ${escapeHtml(treasurerReportRange.label)}</title>
@@ -327,10 +320,8 @@ export default function OfficerReportModal({
               : '<p class="empty">No records to print.</p>'}
             ${customRemarks ? `<p><strong>Remarks:</strong> ${escapeHtml(customRemarks).replace(/\n/g, '<br />')}</p>` : ''}
             <p>Generated ${escapeHtml(new Date().toLocaleString())} · Figures are from the registered treasury ledger and livestock records.</p>
-            <script>window.onload = function() { window.print(); };</script>
           </body>
         </html>`);
-      printWindow.document.close();
       return;
     }
 
@@ -617,7 +608,7 @@ export default function OfficerReportModal({
       </div>
     ` : '';
 
-    printWindow.document.write(`
+    openPrintDocument(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -687,16 +678,9 @@ export default function OfficerReportModal({
           <div class="seal-stamp">
             *** Certified Official Report of the Alegria Farmers Association (AFA) - Barangay Alegria, Tuburan, Cebu ***
           </div>
-
-          <script>
-            window.onload = function() {
-              window.print();
-            }
-          </script>
         </body>
       </html>
     `);
-    printWindow.document.close();
   };
 
   // CSV Export handler
@@ -734,13 +718,11 @@ export default function OfficerReportModal({
         ].join(','));
       });
 
-      const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvRows.join('\n'));
-      const link = document.createElement('a');
-      link.setAttribute('href', csvContent);
-      link.setAttribute('download', `AFA_Treasurer_Report_${reportPeriod}_${reportAnchorDate}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadBlobFile(
+        ['\uFEFF', csvRows.join('\n')],
+        `AFA_Treasurer_Report_${reportPeriod}_${reportAnchorDate}.csv`,
+        'text/csv;charset=utf-8;'
+      );
       return;
     }
 
@@ -1041,13 +1023,11 @@ export default function OfficerReportModal({
       csvRows.push('NOTE: Segregation of duties — itemized financial ledgers are issued exclusively by the Treasurer; member rosters by the Secretary; custodial inventory by the Auditor; full bulletins & activity logs by the PIO.');
     }
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvRows.join('\n'));
-    const link = document.createElement('a');
-    link.setAttribute('href', csvContent);
-    link.setAttribute('download', `AFA_Report_${activeReportRole}_${reportDate}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadBlobFile(
+      ['\uFEFF', csvRows.join('\n')],
+      `AFA_Report_${activeReportRole}_${reportDate}.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   return (

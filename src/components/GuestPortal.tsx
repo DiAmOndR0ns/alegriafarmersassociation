@@ -10,6 +10,7 @@ import {
   AssociationActivity, AssociationAchievement, User
 } from '../types';
 import { resolveBoardMemberNames, resolveOfficerName, resolveOfficerRoster } from '../utils/officers';
+import { downloadBlobFile } from '../utils/htmlEscape';
 import {
   EGG_SIZES,
   EGG_SIZE_SHORT_LABELS,
@@ -665,15 +666,8 @@ export default function GuestPortal({
       'END:VCALENDAR'
     ].join('\r\n');
 
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `afa-${act.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'activity'}.ics`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const filename = `afa-${act.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'activity'}.ics`;
+    downloadBlobFile(ics, filename, 'text/calendar;charset=utf-8');
     notifyPortal(t('Gi-download na ang kalendaryo (.ics)!', 'Calendar file (.ics) downloaded!'));
   };
 

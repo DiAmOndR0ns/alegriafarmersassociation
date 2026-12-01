@@ -246,16 +246,18 @@ export default function MemberDashboard({
     const originalTitle = document.title;
     const printArea = document.querySelector('.member-credentials-print');
     if (!printArea) return;
+    let fallbackTimer: number | undefined;
     const restore = () => {
       printArea.classList.add('hidden');
       document.title = originalTitle;
       window.removeEventListener('afterprint', restore);
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
     };
     document.title = `AFA_ID_${currentUser.name.replace(/\s+/g, '_')}`;
     printArea.classList.remove('hidden');
     window.addEventListener('afterprint', restore, { once: true });
+    fallbackTimer = window.setTimeout(restore, 60_000);
     window.print();
-    window.setTimeout(restore, 1500);
   };
 
   useEffect(() => {

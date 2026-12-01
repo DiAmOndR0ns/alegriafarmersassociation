@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Member, User, OfficerRole, MembershipPayment } from '../types';
 import { resolveOfficerName } from '../utils/officers';
+import { downloadBlobFile } from '../utils/htmlEscape';
 import { getDerivedMemberStatus } from '../utils/membership';
 import { Printer, Download, Copy, X, Settings, Check, FileText, Sprout, Landmark, Users, Calendar, MapPin } from 'lucide-react';
 
@@ -159,21 +160,15 @@ Attested by:
    President, AFA
 `;
 
-    const element = document.createElement("a");
-    const file = new Blob([textContent.trim()], { type: 'text/plain;charset=utf-8' });
-    element.href = URL.createObjectURL(file);
-    element.download = `AFA_Blank_Attendance_Sheet.txt`;
-    document.body.appendChild(element);
-    element.click();
-    document.body.removeChild(element);
+    downloadBlobFile(textContent.trim(), 'AFA_Blank_Attendance_Sheet.txt', 'text/plain;charset=utf-8');
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in no-print text-left">
-      <div className="bg-[#F7F4EF] border border-[#D5CFC1] w-full max-w-6xl h-[92vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in text-left print-modal-shell">
+      <div className="bg-[#F7F4EF] border border-[#D5CFC1] w-full max-w-6xl h-[92vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col print-modal-shell">
         
         {/* MODAL ACTION BAR */}
-        <div className="bg-[#1B4332] text-white px-5 py-4 border-b border-[#2D6A4F] flex flex-wrap justify-between items-center gap-3">
+        <div className="bg-[#1B4332] text-white px-5 py-4 border-b border-[#2D6A4F] flex flex-wrap justify-between items-center gap-3 no-print">
           <div className="flex items-center gap-2">
             <div className="bg-white/15 p-1.5 rounded-lg border border-white/25 text-[#FFF0C2]">
               <Users className="w-4 h-4" />
@@ -234,11 +229,11 @@ Attested by:
         </div>
 
         {/* CONTENT AREA */}
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex overflow-hidden print-modal-shell">
           
           {/* SIDEBAR SETTINGS */}
           {showSettings && (
-            <div className="w-80 bg-[#F7F4EF] border-r border-[#D5CFC1] p-4 overflow-y-auto space-y-4 shrink-0 animate-fade-in">
+            <div className="w-80 bg-[#F7F4EF] border-r border-[#D5CFC1] p-4 overflow-y-auto space-y-4 shrink-0 animate-fade-in no-print">
               <h4 className="text-xs font-bold text-[#1B4332] uppercase tracking-wider border-b border-[#D5CFC1] pb-2">
                 Sheet Settings
               </h4>
@@ -381,7 +376,7 @@ Attested by:
           )}
 
           {/* DOCUMENT PREVIEW CONTAINER */}
-          <div className="flex-1 bg-[#E9E4D9] p-6 md:p-10 overflow-y-auto flex justify-center">
+          <div className="flex-1 bg-[#E9E4D9] p-6 md:p-10 overflow-y-auto flex justify-center print-modal-shell">
             
             {/* PAPER SHEET */}
             <div 

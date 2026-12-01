@@ -13,6 +13,7 @@ import {
 } from '../utils/financialAudit';
 import { compressImageFile } from '../utils/imageUpload';
 import { resolveOfficerPrefixed } from '../utils/officers';
+import { openPrintDocument } from '../utils/htmlEscape';
 import {
   getAvailableInventoryQuantity,
   getInventoryAssetType,
@@ -259,13 +260,7 @@ export default function AuditorView({
 </body>
 </html>`;
 
-    const win = window.open('', '_blank', 'width=880,height=740');
-    if (!win) return;
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    setTimeout(() => win.print(), 250);
+    openPrintDocument(html, { features: 'width=880,height=740', waitForImages: receipts.length > 0 });
   };
 
   const resolveAcquisitionLink = (activityId?: string, meetingId?: string): string | null => {

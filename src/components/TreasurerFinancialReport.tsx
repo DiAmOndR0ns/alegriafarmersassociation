@@ -138,7 +138,7 @@ export default function TreasurerFinancialReport({
   useEffect(() => () => { restoreTitleRef.current?.(); }, []);
 
   return (
-    <main className="document">
+    <main className="document treasurer-report-root">
       <style>{`
         @page { size: letter; margin: 0.65in; }
         * { box-sizing: border-box; }
@@ -165,9 +165,10 @@ export default function TreasurerFinancialReport({
         .note { font-size: 9px; color: #555; margin-top: 22px; }
         @media print {
           body { background: white; }
+          .treasurer-report-root, .treasurer-report-root * { visibility: visible !important; }
           .document { width: auto; margin: 0; }
           .page { min-height: 9.7in; margin: 0; padding: 0; }
-          .no-print { display: none; }
+          .no-print { display: none !important; }
         }
       `}</style>
 

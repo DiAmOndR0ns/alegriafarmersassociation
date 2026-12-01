@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Announcement } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 import {  getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { escapeHtml, triggerPrintWindow } from '../utils/htmlEscape';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import {
   Megaphone, Search, Bell, Calendar, Tag, CloudSun,
   AlertTriangle, BookOpen, User, Phone,
@@ -134,14 +134,12 @@ export default function AnnouncementDashboard({
   };
 
   const handlePrintAnnouncement = (ann: Announcement) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    
     const catLabel = getCategoryLabel(ann.category);
     const priorityClass = ['high', 'medium', 'low'].includes(String(ann.priority).toLowerCase())
       ? String(ann.priority).toLowerCase()
       : 'low';
-    printWindow.document.write(`
+    openPrintDocument(`
+      <!DOCTYPE html>
       <html>
         <head>
           <title>AFA Bulletin - ${escapeHtml(ann.title)}</title>
@@ -188,8 +186,6 @@ export default function AnnouncementDashboard({
         </body>
       </html>
     `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow);
   };
 
   return (

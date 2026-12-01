@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Member, Meeting, LivestockIgpState, User, MembershipPayment } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { getDerivedMemberStatus } from '../utils/membership';
-import { escapeHtml, triggerPrintWindow } from '../utils/htmlEscape';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { 
   DollarSign, Calculator, Printer, CheckCircle, AlertTriangle, 
   Users, Percent, Calendar, Sparkles, TrendingUp, X, Award, ShieldAlert
@@ -139,10 +139,7 @@ export default function AttendanceDividendCalculatorModal({
   if (!isOpen) return null;
 
   const handlePrintPayroll = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
-    printWindow.document.write(`
+    openPrintDocument(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -245,8 +242,6 @@ export default function AttendanceDividendCalculatorModal({
         </body>
       </html>
     `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow);
   };
 
   return (

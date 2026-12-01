@@ -48,8 +48,9 @@
 
 @page { size: A4; margin: 0; }
 @media print {
-  .pr-root { background: #fff; padding: 0; }
-  .pr-toolbar { display: none; }
+  .pr-root, .pr-root * { visibility: visible !important; }
+  .pr-root { background: #fff !important; padding: 0 !important; }
+  .pr-toolbar { display: none !important; }
   .pr-page { margin: 0; box-shadow: none; break-after: page; }
   .pr-page:last-child { break-after: auto; }
 }

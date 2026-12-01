@@ -706,7 +706,6 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       <div class="sig-title">Association Treasurer</div>
     </div>
   </div>
-  <script>window.onload = function() { window.print(); };</script>
 </body>
 </html>`;
 }

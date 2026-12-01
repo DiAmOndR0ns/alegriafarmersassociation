@@ -291,6 +291,7 @@ const buildCss = ({ w, h }: { w: string; h: string }) => `
 @media print {
   html, body { margin: 0; background: #fff !important; }
   .no-print { display: none !important; }
+  .afa-root, .afa-root * { visibility: visible !important; }
   .afa-stage { padding: 0; background: none; overflow: visible; }
   .afa-sheet {
     margin: 0;

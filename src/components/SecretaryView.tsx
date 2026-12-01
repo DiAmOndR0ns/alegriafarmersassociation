@@ -2143,7 +2143,7 @@ export default function SecretaryView({
       {/* OFFICIAL PRINTABLE OFFICERS & MEMBER ROSTERS — segregated exportable,
           separate from the Secretary's other document exports. */}
       {showMemberLists && (
-        <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm pt-[env(safe-area-inset-top)]">
+        <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm pt-[env(safe-area-inset-top)] print-modal-shell">
           <AFAMemberLists
             users={users}
             members={members}
