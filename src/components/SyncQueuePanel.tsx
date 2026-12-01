@@ -86,7 +86,12 @@ export default function SyncQueuePanel({
           <Server className="w-4 h-4 shrink-0 text-[#C2410C]" aria-hidden="true" />
           <span><strong>Database sync pending.</strong> Local changes are saved locally and will retry automatically when the database is available.</span>
         </div>
-      ) : null}
+      ) : (
+        <div className="dim-card-mint flex items-center gap-2.5 rounded-2xl px-4 py-3 text-xs sm:text-sm text-[#1B4332]">
+          <CheckCircle2 className="w-4 h-4 text-[#2D6A4F] shrink-0" aria-hidden="true" />
+          <span><strong>All data synchronized.</strong></span>
+        </div>
+      )}
     </div>
   );
 }
