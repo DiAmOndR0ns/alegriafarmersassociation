@@ -573,7 +573,7 @@ export default function AuthScreen({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Unang Ngalan (First Name)', 'First Name')} *</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('First Name', 'First Name')} *</label>
                     <input
                       type="text"
                       autoComplete="off"
@@ -584,7 +584,7 @@ export default function AuthScreen({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Tunga nga Ngalan (M.I.)', 'Middle Name')}</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Middle Name', 'Middle Name')}</label>
                     <input
                       type="text"
                       autoComplete="off"
@@ -594,7 +594,7 @@ export default function AuthScreen({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Apelyido (Surname)', 'Surname')} *</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Surname', 'Surname')} *</label>
                     <input
                       type="text"
                       autoComplete="off"
@@ -708,7 +708,7 @@ export default function AuthScreen({
                   </div>
                   <div>
                     <div className="flex justify-between items-center mb-1">
-                      <label className="block text-xs font-bold text-[#1B4332]">{t('Password (12+ chars)', 'Password (12+ chars)')} *</label>
+                      <label className="block text-xs font-bold text-[#1B4332]">{t('Password', 'Password')} *</label>
                       <button
                         type="button"
                         onClick={() => {

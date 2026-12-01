@@ -1481,12 +1481,19 @@ export default function GuestPortal({
               <span className="w-2 h-2 rounded-full bg-[#7EC79F]" aria-hidden="true" />
               <span>DOLE Reg. No. 2315 • LGU & DA</span>
             </span>
+            <button
+              type="button"
+              onClick={() => selectTab('about', true)}
+              className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline-offset-4 bg-transparent border-0 cursor-pointer"
+            >
+              {t('Bahin', 'About')}
+            </button>
             <a
               href="/privacy"
               onClick={handlePrivacyClick}
               className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4"
             >
-              {t('Palisiya sa Pagkapribado (Privacy Policy)', 'Privacy Policy')}
+              {t('Privacy Policy', 'Privacy Policy')}
             </a>
           </div>
         </div>
