@@ -694,21 +694,22 @@ export default function AuthScreen({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-[#E3EFE6]">
-                  <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Gipili nga Username', 'Desired Username')} *</label>
+                  <div className="min-w-0">
+                    <label htmlFor="register-username" className="flex h-5 items-center text-xs font-bold text-[#1B4332] mb-1">{t('Gipili nga Username', 'Desired Username')} *</label>
                     <input
+                      id="register-username"
                       type="text"
                       name="register-username"
                       autoComplete="off"
                       required
                       value={regUsername}
                       onChange={(e) => setRegUsername(e.target.value)}
-                      className="form-input px-3 py-2 text-sm font-mono font-semibold"
+                      className="form-input min-w-0 px-3 py-2 text-sm font-mono font-semibold"
                     />
                   </div>
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <label className="block text-xs font-bold text-[#1B4332]">{t('Password', 'Password')} *</label>
+                  <div className="min-w-0">
+                    <div className="flex h-5 justify-between items-center gap-2 mb-1">
+                      <label htmlFor="register-password" className="text-xs font-bold text-[#1B4332]">{t('Password', 'Password')} *</label>
                       <button
                         type="button"
                         onClick={() => {
@@ -721,13 +722,14 @@ export default function AuthScreen({
                     </div>
                     <div className="relative">
                       <input
+                        id="register-password"
                         type={showRegPassword ? 'text' : 'password'}
                         name="register-password"
                         autoComplete="new-password"
                         required
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
-                        className="form-input pl-3 pr-9 py-2 text-sm font-mono font-semibold"
+                        className="form-input min-w-0 pl-3 pr-9 py-2 text-sm font-mono font-semibold"
                       />
                       <button
                         type="button"

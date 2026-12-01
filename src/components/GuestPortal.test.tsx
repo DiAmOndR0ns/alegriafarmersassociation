@@ -172,7 +172,7 @@ describe('GuestPortal product catalog', () => {
     expect(resolveProductArtwork(makeProduct('3', 'Chicken Eggs', true))).toBe('/assets/product-eggs.jpg');
   });
 
-  it('renders mobile-first dimensional portal shell with 4-tab bottom dock, sunrise hero, and Market landing view', () => {
+  it('renders mobile-first dimensional portal shell with 3-tab bottom dock, sunrise hero, and Market landing view', () => {
     const html = renderToString(
       <GuestPortal
         onEnterLogin={() => {}}
@@ -191,7 +191,7 @@ describe('GuestPortal product catalog', () => {
       />
     );
 
-    expect(html).toContain('mobile-bottom-dock cols-4');
+    expect(html).toContain('mobile-bottom-dock cols-3');
     expect(html).toContain('tab-nav-wrapper');
     expect(html).toContain('heritage-pill');
     expect(html).toContain('/assets/hero-alegria.jpg');
