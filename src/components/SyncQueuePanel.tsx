@@ -22,7 +22,7 @@ export default function SyncQueuePanel({
   onRemoveItem
 }: SyncQueuePanelProps) {
   return (
-    <div id="sync-queue-panel-container" className="dim-card rounded-3xl p-4 sm:p-5 space-y-3.5 text-left">
+    <div className="space-y-3">
 
       {/* QUEUE MAIN STATE DISPLAY */}
       {queue.length > 0 ? (
