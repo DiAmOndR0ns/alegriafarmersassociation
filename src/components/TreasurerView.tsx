@@ -1293,19 +1293,10 @@ export default function TreasurerView({
                       ) : '—'}
                     </td>
                     <td className="px-3 py-2.5 text-right">
-                      {row.payment && row.payment.status !== 'Voided' && onVoidMembershipPayment ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const reason = window.prompt(`Void the ${row.payment!.year} dues receipt of ${row.member.name}? Give a reason for the audit trail:`);
-                            if (reason !== null) onVoidMembershipPayment(row.payment!.id, reason);
-                          }}
-                          className="text-[11px] font-bold text-rose-700 hover:text-rose-900 underline cursor-pointer"
-                        >
-                          Void
-                        </button>
-                      ) : row.payment ? (
-                        <span className="text-[11px] text-[#8A9A92]">Voided</span>
+                      {row.payment ? (
+                        row.payment.status === 'Voided' ? (
+                          <span className="text-[11px] text-[#8A9A92]">Voided</span>
+                        ) : null
                       ) : row.standing === 'Inactive' ? (
                         // Removed by an officer (resigned, expelled): paying dues is
                         // not what brings them back, so no payment shortcut here.
