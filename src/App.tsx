@@ -5925,7 +5925,7 @@ export default function App() {
                     className="btn-bevel-forest px-4 py-2 text-xs font-extrabold rounded-xl flex items-center gap-1.5 cursor-pointer"
                   >
                     <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-6 h-6 object-contain rounded-full bg-white shrink-0" />
-                    <span>Back to Officer Suite</span>
+                    <span>Back to Officer Dashboard</span>
                   </button>
                 </div>
 
