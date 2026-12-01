@@ -259,6 +259,8 @@ export default function ExecutiveView({
   const [stepUpUserId, setStepUpUserId] = useState<string | null>(null);
   const [stepUpPassword, setStepUpPassword] = useState<string>('');
   const [stepUpError, setStepUpError] = useState<string>('');
+  const [stepUpBusy, setStepUpBusy] = useState<boolean>(false);
+  const currentOfficerUsername = users.find(u => u.id === currentUserId)?.username || '';
   const [lastResetCredential, setLastResetCredential] = useState<{ userId: string; password: string } | null>(null);
   const [copiedResetPassword, setCopiedResetPassword] = useState<boolean>(false);
   // Two-factor reset (officer console action)
@@ -538,18 +540,25 @@ export default function ExecutiveView({
 
   const handleStepUpConfirm = async (e: React.FormEvent, userId: string) => {
     e.preventDefault();
+    if (stepUpBusy) return;
     if (!stepUpPassword.trim()) {
       setStepUpError('Please enter your password to confirm.');
       return;
     }
     const trimmedNewPassword = newPassword.trim();
     if (onResetPassword) {
-      const outcome = await onResetPassword(userId, trimmedNewPassword, stepUpPassword);
-      // Show the server's own reason for the rejection. The generic hint is only
-      // a fallback for a caller that reports failure without a message.
-      if (outcome && outcome.success === false) {
-        setStepUpError(outcome.message || 'The password reset was rejected. Verify your password and try again.');
-        return;
+      setStepUpBusy(true);
+      setStepUpError('');
+      try {
+        const outcome = await onResetPassword(userId, trimmedNewPassword, stepUpPassword);
+        // Show the server's own reason for the rejection. The generic hint is only
+        // a fallback for a caller that reports failure without a message.
+        if (outcome && outcome.success === false) {
+          setStepUpError(outcome.message || 'The password reset was rejected. Verify your password and try again.');
+          return;
+        }
+      } finally {
+        setStepUpBusy(false);
       }
     }
     setLastResetCredential({ userId, password: trimmedNewPassword });
@@ -1262,6 +1271,16 @@ export default function ExecutiveView({
                       </div>
                       <form onSubmit={handleAdminPasswordSubmit} className="flex flex-col gap-2 w-full max-w-sm pt-2">
                         <input
+                          type="text"
+                          name="username"
+                          autoComplete="username"
+                          value={currentOfficerUsername}
+                          readOnly
+                          tabIndex={-1}
+                          aria-hidden="true"
+                          className="sr-only"
+                        />
+                        <input
                           ref={adminPasswordInputRef}
                           type="password"
                           autoComplete="current-password"
@@ -1574,28 +1593,41 @@ export default function ExecutiveView({
                                           Confirm your own password to authorize this reset
                                         </p>
                                         <input
+                                          type="text"
+                                          name="username"
+                                          autoComplete="username"
+                                          value={currentOfficerUsername}
+                                          readOnly
+                                          tabIndex={-1}
+                                          aria-hidden="true"
+                                          className="sr-only"
+                                        />
+                                        <input
                                           type="password"
                                           required
                                           autoComplete="current-password"
                                           placeholder="Your password"
                                           value={stepUpPassword}
                                           onChange={(e) => setStepUpPassword(e.target.value)}
-                                          className="w-full px-2 py-1 text-xs bg-white border border-[#F0C08A] rounded-lg font-mono font-bold text-[#1B4332] focus:outline-none"
+                                          disabled={stepUpBusy}
+                                          className="w-full px-2 py-1 text-xs bg-white border border-[#F0C08A] rounded-lg font-mono font-bold text-[#1B4332] focus:outline-none disabled:opacity-60"
                                         />
                                         {stepUpError && <p role="alert" className="text-[10px] font-bold text-[#B42318]">{stepUpError}</p>}
                                         <div className="flex gap-2">
                                           <button
                                             type="button"
+                                            disabled={stepUpBusy}
                                             onClick={() => { setStepUpUserId(null); setStepUpPassword(''); setStepUpError(''); }}
-                                            className="flex-1 py-1 bg-white border border-[#F0C08A] text-[#8A4B08] text-[10px] font-bold rounded-lg cursor-pointer text-center"
+                                            className="flex-1 py-1 bg-white border border-[#F0C08A] text-[#8A4B08] text-[10px] font-bold rounded-lg cursor-pointer text-center disabled:opacity-60"
                                           >
                                             Back
                                           </button>
                                           <button
                                             type="submit"
-                                            className="flex-1 py-1 bg-[#B42318] text-white text-[10px] font-extrabold rounded-lg cursor-pointer text-center"
+                                            disabled={stepUpBusy}
+                                            className="flex-1 py-1 bg-[#B42318] text-white text-[10px] font-extrabold rounded-lg cursor-pointer text-center disabled:opacity-60"
                                           >
-                                            Confirm Reset
+                                            {stepUpBusy ? 'Resetting…' : 'Confirm Reset'}
                                           </button>
                                         </div>
                                       </form>
@@ -1630,6 +1662,16 @@ export default function ExecutiveView({
                                         The current authenticator key is destroyed. This officer gets a fresh key when they open the sign-in screen,
                                         so confirm their identity before continuing.
                                       </p>
+                                      <input
+                                        type="text"
+                                        name="username"
+                                        autoComplete="username"
+                                        value={currentOfficerUsername}
+                                        readOnly
+                                        tabIndex={-1}
+                                        aria-hidden="true"
+                                        className="sr-only"
+                                      />
                                       <input
                                         type="password"
                                         required
@@ -1953,28 +1995,41 @@ export default function ExecutiveView({
                                         Confirm your own password to authorize this reset
                                       </p>
                                       <input
+                                        type="text"
+                                        name="username"
+                                        autoComplete="username"
+                                        value={currentOfficerUsername}
+                                        readOnly
+                                        tabIndex={-1}
+                                        aria-hidden="true"
+                                        className="sr-only"
+                                      />
+                                      <input
                                         type="password"
                                         required
                                         autoComplete="current-password"
                                         placeholder="Your password"
                                         value={stepUpPassword}
                                         onChange={(e) => setStepUpPassword(e.target.value)}
-                                        className="w-full px-2 py-1.5 text-xs bg-white border border-[#F0C08A] rounded-lg font-mono font-bold text-[#1B4332] focus:outline-none"
+                                        disabled={stepUpBusy}
+                                        className="w-full px-2 py-1.5 text-xs bg-white border border-[#F0C08A] rounded-lg font-mono font-bold text-[#1B4332] focus:outline-none disabled:opacity-60"
                                       />
                                       {stepUpError && <p role="alert" className="text-[10px] font-bold text-[#B42318]">{stepUpError}</p>}
                                       <div className="flex gap-2">
                                         <button
                                           type="button"
+                                          disabled={stepUpBusy}
                                           onClick={() => { setStepUpUserId(null); setStepUpPassword(''); setStepUpError(''); }}
-                                          className="flex-1 py-1.5 bg-white border border-[#F0C08A] text-[#8A4B08] text-[10px] font-bold rounded-lg cursor-pointer text-center"
+                                          className="flex-1 py-1.5 bg-white border border-[#F0C08A] text-[#8A4B08] text-[10px] font-bold rounded-lg cursor-pointer text-center disabled:opacity-60"
                                         >
                                           Back
                                         </button>
                                         <button
                                           type="submit"
-                                          className="flex-1 py-1.5 bg-[#B42318] text-white text-[10px] font-extrabold rounded-lg cursor-pointer text-center"
+                                          disabled={stepUpBusy}
+                                          className="flex-1 py-1.5 bg-[#B42318] text-white text-[10px] font-extrabold rounded-lg cursor-pointer text-center disabled:opacity-60"
                                         >
-                                          Confirm Reset
+                                          {stepUpBusy ? 'Resetting…' : 'Confirm Reset'}
                                         </button>
                                       </div>
                                     </form>

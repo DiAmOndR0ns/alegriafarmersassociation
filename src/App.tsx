@@ -408,7 +408,13 @@ export default function App() {
   }>>([]);
   const syncQueueRef = useRef<SyncQueueItem[]>([]);
   const deletedIdsRef = useRef<StoredDeletedIds>({});
-  const pendingSyncsRef = useRef<Array<{ run: () => Promise<boolean>; resolve: (synced: boolean) => void }>>([]);
+  const pendingSyncsRef = useRef<Array<{
+    run: () => Promise<boolean>;
+    resolve: (synced: boolean) => void;
+    isFullSync?: boolean;
+    waiters?: Array<(synced: boolean) => void>;
+  }>>([]);
+  const lastFocusSyncAtRef = useRef<number>(0);
 
   const updatePendingCloudSync = (pending: boolean) => {
     hasPendingCloudSyncRef.current = pending;
@@ -1323,11 +1329,23 @@ export default function App() {
     }
     if (isSyncingRef.current) {
       await markFullSyncPending();
+      const isFullSync = overrides === undefined && !scopedWrite;
+      if (isFullSync) {
+        const existingFullSync = pendingSyncsRef.current.find(item => item.isFullSync);
+        if (existingFullSync) {
+          return new Promise((resolve) => {
+            existingFullSync.waiters = existingFullSync.waiters || [];
+            existingFullSync.waiters.push(resolve);
+          });
+        }
+      }
       console.log('[Auto-Sync]: Synchronization already in-flight; queueing this update.');
       return new Promise((resolve) => {
         pendingSyncsRef.current.push({
           run: () => pushAllDataToCloud(overrides, options),
-          resolve
+          resolve,
+          isFullSync,
+          waiters: []
         });
       });
     }
@@ -1483,9 +1501,13 @@ export default function App() {
       setIsSyncing(false);
       const nextSync = pendingSyncsRef.current.shift();
       if (nextSync) {
-        void nextSync.run().then(nextSync.resolve).catch((error) => {
+        const settleAll = (synced: boolean) => {
+          nextSync.resolve(synced);
+          nextSync.waiters?.forEach(waiter => waiter(synced));
+        };
+        void nextSync.run().then(settleAll).catch((error) => {
           console.error('[Auto-Sync]: Queued update failed unexpectedly.', error);
-          nextSync.resolve(false);
+          settleAll(false);
         });
       }
     }
@@ -1579,6 +1601,8 @@ export default function App() {
     };
 
     const handleWindowFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncAtRef.current < 3000) return;
       if (
         navigator.onLine &&
         !isSyncingRef.current &&
@@ -1587,6 +1611,7 @@ export default function App() {
           hasPendingDeletions() ||
           pendingScopedRetriesRef.current.length > 0)
       ) {
+        lastFocusSyncAtRef.current = now;
         console.log('[Auto-Sync]: Window focused with pending items. Triggering auto-sync...');
         flushPendingSyncWork('Auto-Sync (Focus)', true);
       }

@@ -596,7 +596,8 @@ export async function mfaResetHandler(req: any, res: any) {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth MFA reset setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -821,14 +822,18 @@ export async function sessionHandler(req: any, res: any) {
       // Null (not false) when it cannot be determined.
       hasPresident: await hasPresidentAccount()
     });
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth session check failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
 }
 
 export async function logoutHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
-  try { signingSecret(); } catch { return errorResponse(res, 503, 'Authentication is not configured.'); }
+  try { signingSecret(); } catch (error: any) {
+    console.error('[Auth logout config failure]', error?.message || error);
+    return errorResponse(res, 503, 'Authentication is not configured.');
+  }
   setSessionCookie(req, res);
   return sendResponse(res, 200, { success: true });
 }
@@ -841,7 +846,8 @@ export async function passwordChangeHandler(req: any, res: any) {
     user = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth password change setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!user) return errorResponse(res, 401, 'Authentication required.');
@@ -879,7 +885,8 @@ export async function passwordResetHandler(req: any, res: any) {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth password reset setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -965,7 +972,8 @@ export async function accountProvisionHandler(req: any, res: any) {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth account provision setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -1152,7 +1160,8 @@ export async function selfRegisterHandler(req: any, res: any) {
   try {
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth self-register setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Registration service is temporarily unavailable.');
   }
 
@@ -1211,7 +1220,8 @@ export async function memberApproveHandler(req: any, res: any) {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth member approve setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -1250,7 +1260,8 @@ export async function requireAuthenticated(req: any, res: any): Promise<SafeUser
     const user = await getAuthenticatedUser(req);
     if (!user) errorResponse(res, 401, 'Authentication required.');
     return user;
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth requireAuthenticated failure]', error?.message || error);
     errorResponse(res, 503, 'Authentication service is temporarily unavailable.');
     return null;
   }
