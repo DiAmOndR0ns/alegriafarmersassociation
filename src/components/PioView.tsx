@@ -6,8 +6,6 @@ import {
   Edit3, FileText, Check, X, Trophy
 } from 'lucide-react';
 
-import { useLanguage } from '../i18n/LanguageContext';
-
 interface PioViewProps {
   announcements: Announcement[];
   activities: AssociationActivity[];
@@ -42,7 +40,6 @@ export default function PioView({
   activityOrganizerName = 'PIO',
   postingOnly = false
 }: PioViewProps) {
-  const { t, isEnglish: en } = useLanguage();
   const [activeTab, setActiveTab] = useState<'bulletins' | 'activities' | 'achievements'>('bulletins');
 
   // Announcement State
@@ -55,7 +52,6 @@ export default function PioView({
 
   const [achievementYear, setAchievementYear] = useState(String(new Date().getFullYear()));
   const [achievementTitle, setAchievementTitle] = useState('');
-  const [achievementCebTitle, setAchievementCebTitle] = useState('');
   const [achievementDescription, setAchievementDescription] = useState('');
   const [achievementIcon, setAchievementIcon] = useState<AssociationAchievement['icon']>('Trophy');
 
@@ -66,12 +62,10 @@ export default function PioView({
     onAddAchievement({
       year: achievementYear.trim(),
       title: achievementTitle.trim(),
-      cebTitle: achievementCebTitle.trim() || undefined,
       description: achievementDescription.trim(),
       icon: achievementIcon
     });
     setAchievementTitle('');
-    setAchievementCebTitle('');
     setAchievementDescription('');
     setAchievementYear(String(new Date().getFullYear()));
     setAchievementIcon('Trophy');
@@ -82,7 +76,6 @@ export default function PioView({
   const [editingActivity, setEditingActivity] = useState<AssociationActivity | null>(null);
 
   const [actTitle, setActTitle] = useState('');
-  const [actCebTitle, setActCebTitle] = useState('');
   const [actCategory, setActCategory] = useState<AssociationActivity['category']>('Training / Workshop');
   const [actCustomCategory, setActCustomCategory] = useState('');
   const [actDate, setActDate] = useState(new Date().toISOString().split('T')[0]);
@@ -135,7 +128,6 @@ export default function PioView({
   const handleOpenAddActivity = () => {
     setEditingActivity(null);
     setActTitle('');
-    setActCebTitle('');
     setActCategory('Training / Workshop');
     setActCustomCategory('');
     setActDate(new Date().toISOString().split('T')[0]);
@@ -153,7 +145,6 @@ export default function PioView({
   const handleOpenEditActivity = (act: AssociationActivity) => {
     setEditingActivity(act);
     setActTitle(act.title);
-    setActCebTitle(act.cebTitle || '');
     if (STANDARD_ACTIVITY_CATEGORIES.includes(act.category)) {
       setActCategory(act.category);
       setActCustomCategory('');
@@ -178,9 +169,7 @@ export default function PioView({
     const resolvedActCategory = actCategory === 'Other' ? actCustomCategory.trim() : actCategory;
     if (!actTitle.trim() || !actDesc.trim() || !resolvedActCategory) return;
     if (editingActivity && ['Postponed', 'Cancelled'].includes(actStatus) && !actStatusReason.trim()) {
-      setActStatusReasonError(en
-        ? 'Please provide a reason before saving this status.'
-        : 'Ihatag ang rason sa dili pa i-save kini nga kahimtang.');
+      setActStatusReasonError('Please provide a reason before saving this status.');
       return;
     }
 
@@ -189,7 +178,6 @@ export default function PioView({
       onUpdateActivity({
         ...editingActivity,
         title: actTitle,
-        cebTitle: actCebTitle,
         category: resolvedActCategory,
         scheduledDate: actDate,
         dateScheduled: actDate,
@@ -205,7 +193,6 @@ export default function PioView({
     } else {
       onAddActivity({
         title: actTitle,
-        cebTitle: actCebTitle,
         category: resolvedActCategory,
         scheduledDate: actDate,
         dateScheduled: actDate,
@@ -361,10 +348,6 @@ export default function PioView({
               <input required value={achievementTitle} onChange={event => setAchievementTitle(event.target.value)} className="w-full px-3 py-2 text-sm font-normal border border-[#D5CFC1] rounded-lg text-slate-900" />
             </label>
             <label className="block text-xs font-bold text-[#1B4332] space-y-1">
-              <span>Bisaya title (optional)</span>
-              <input value={achievementCebTitle} onChange={event => setAchievementCebTitle(event.target.value)} className="w-full px-3 py-2 text-sm font-normal border border-[#D5CFC1] rounded-lg text-slate-900" />
-            </label>
-            <label className="block text-xs font-bold text-[#1B4332] space-y-1">
               <span>Description</span>
               <textarea required rows={4} value={achievementDescription} onChange={event => setAchievementDescription(event.target.value)} className="w-full px-3 py-2 text-sm font-normal border border-[#D5CFC1] rounded-lg text-slate-900" />
             </label>
@@ -379,7 +362,6 @@ export default function PioView({
                 <div>
                   <p className="text-xs font-bold text-amber-700">{achievement.year}</p>
                   <h4 className="font-black text-[#1B4332]">{achievement.title}</h4>
-                  {achievement.cebTitle && <p className="text-sm font-semibold text-[#2D6A4F]">{achievement.cebTitle}</p>}
                   <p className="text-sm text-slate-700 mt-1 whitespace-pre-line">{achievement.description}</p>
                 </div>
                 <button type="button" aria-label={`Delete ${achievement.title}`} onClick={() => onDeleteAchievement(achievement.id)} className="self-start p-2 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg">
@@ -465,9 +447,6 @@ export default function PioView({
                           {act.category}
                         </span>
                         <h3 className="text-base font-bold text-[#1B4332] mt-1.5">{act.title}</h3>
-                        {act.cebTitle && (
-                          <p className="text-xs font-semibold text-[#2D6A4F]">{act.cebTitle}</p>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5">
@@ -493,7 +472,7 @@ export default function PioView({
                         {!postingOnly && <button
                           type="button"
                           onClick={() => {
-                            if (confirm(`Sigurado ka nga gusto nimong idelete ang ${act.title}?`)) {
+                            if (confirm(`Are you sure you want to delete "${act.title}"?`)) {
                               onDeleteActivity(act.id);
                             }
                           }}
@@ -533,7 +512,7 @@ export default function PioView({
                       <div className="bg-[#FAF8F5] border-2 border-[#E9E4D9] p-3 rounded-xl space-y-1">
                         <span className="text-[10px] font-black uppercase tracking-wider text-[#4A5F57] flex items-center gap-1">
                           <FileText className="w-3 h-3" />
-                          <span>{en ? 'Notes' : 'Mga Saysay'}</span>
+                          <span>Notes</span>
                         </span>
                         <p className="text-xs text-slate-800 leading-relaxed break-words">{act.documentedNotes}</p>
                       </div>
@@ -541,8 +520,8 @@ export default function PioView({
                   </div>
 
                   <div className="pt-2 border-t border-[#E9E4D9] flex flex-wrap justify-between items-center gap-2 text-[11px] text-[#5D6B54] font-semibold">
-                    <span>{t('Organisasyon', 'Organizer')}: {act.organizer}</span>
-                    <span>{t('Tumong', 'Audience')}: {act.targetAudience || 'AFA Members'}</span>
+                    <span>Organizer: {act.organizer}</span>
+                    <span>Audience: {act.targetAudience || 'AFA Members'}</span>
                   </div>
                 </div>
               ))}
@@ -595,7 +574,7 @@ export default function PioView({
                     {CATEGORIES.map(cat => (
                       <option key={cat.value} value={cat.value}>{cat.label}</option>
                     ))}
-                    <option value="Other">Other (Iba pa — type your own)</option>
+                    <option value="Other">Other (Type your own)</option>
                   </select>
                 </div>
                 <div>
@@ -670,7 +649,7 @@ export default function PioView({
                 </div>
                 <div className="min-w-0">
                   <h3 className="font-black text-base leading-tight truncate">
-                    {editingActivity ? (en ? 'Edit Activity' : 'I-update ang Kalihokan') : (en ? 'Schedule Activity' : 'Schedule Bag-ong Kalihokan')}
+                    {editingActivity ? 'Edit Activity' : 'Schedule Activity'}
                   </h3>
                 </div>
               </div>
@@ -688,34 +667,20 @@ export default function PioView({
               <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 py-3 space-y-2.5">
 
                 {/* TITLE */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Title' : 'Titulo sa Kalihokan'}</label>
-                    <input
-                      type="text"
-                      required
-                      value={actTitle}
-                      onChange={(e) => setActTitle(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">
-                      {en ? 'Bisaya Title' : 'Bisaya nga Titulo'} <span className="font-semibold normal-case text-slate-400">({en ? 'optional' : 'opsyonal'})</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={actCebTitle}
-                      onChange={(e) => setActCebTitle(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors"
-                    />
-                  </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={actTitle}
+                    onChange={(e) => setActTitle(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors"
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Category' : 'Klase sa Kalihokan'}</label>
+                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Category</label>
                     <select
                       value={actCategory}
                       onChange={(e) => {
@@ -725,17 +690,17 @@ export default function PioView({
                       }}
                       className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors cursor-pointer"
                     >
-                      <option value="Training / Workshop">{t('Pagbansay / Workshop', 'Training / Workshop')}</option>
-                      <option value="Community Outreach">{t('Komunidad Outreach', 'Community Outreach')}</option>
-                      <option value="Harvest Fair">{t('Harvest Fair', 'Harvest Fair')}</option>
-                      <option value="Assembly & Fiesta">{t('Asembliya ug Pista', 'Assembly & Fiesta')}</option>
-                      <option value="Livelihood Project">{t('Proyektong Panginabuhian', 'Livelihood Project')}</option>
-                      <option value="Other">{t('Iba pa (Isulat ang imoha)', 'Other (Type your own)')}</option>
+                      <option value="Training / Workshop">Training / Workshop</option>
+                      <option value="Community Outreach">Community Outreach</option>
+                      <option value="Harvest Fair">Harvest Fair</option>
+                      <option value="Assembly & Fiesta">Assembly &amp; Fiesta</option>
+                      <option value="Livelihood Project">Livelihood Project</option>
+                      <option value="Other">Other (Type your own)</option>
                     </select>
                     {actCategory === 'Other' && (
                       <div className="pt-1.5">
                         <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider mb-1">
-                          {en ? 'Specify Activity Category' : 'Isulat ang Klase sa Kalihokan'}
+                          Specify Activity Category
                         </label>
                         <input
                           type="text"
@@ -743,7 +708,7 @@ export default function PioView({
                           maxLength={80}
                           value={actCustomCategory}
                           onChange={(e) => setActCustomCategory(e.target.value)}
-                          placeholder={en ? 'e.g., Tree Planting, Seed Distribution, Medical Mission...' : 'pananglitan: Tree Planting, Pagpanghatag og Binhi...'}
+                          placeholder="e.g., Tree Planting, Seed Distribution, Medical Mission..."
                           className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors"
                         />
                       </div>
@@ -752,7 +717,7 @@ export default function PioView({
 
                   {editingActivity ? (
                     <div className="space-y-1.5">
-                      <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Status' : 'Kahimtang'}</label>
+                      <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Status</label>
                       <select
                         value={actStatus}
                         onChange={(e) => {
@@ -761,23 +726,23 @@ export default function PioView({
                         }}
                         className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors cursor-pointer"
                       >
-                        <option value="Scheduled">{t('Nakaplano', 'Scheduled')}</option>
-                        <option value="In Progress">{t('Nagpadayon', 'In Progress')}</option>
-                        <option value="Completed">{t('Nahuman', 'Completed')}</option>
-                        <option value="Postponed">{t('Gibalhin og petsa', 'Postponed')}</option>
-                        <option value="Cancelled">{t('Kinansela', 'Cancelled')}</option>
+                        <option value="Scheduled">Scheduled</option>
+                        <option value="In Progress">In Progress</option>
+                        <option value="Completed">Completed</option>
+                        <option value="Postponed">Postponed</option>
+                        <option value="Cancelled">Cancelled</option>
                       </select>
                       <p className="text-xs leading-relaxed text-[#4A5F57]">
                         {actStatus === 'Completed'
-                          ? (en ? 'Marking an activity Completed closes it to new linked expense entries.' : 'Pagsimbolo sa kalihokan nga Nahuman mopahunong sa bag-ong gasto nga i-link niini.')
-                          : (en ? 'Treasurers can link expenses while this activity is Scheduled or In Progress.' : 'Mahimong i-link sa Treasurer ang mga gasto samtang Nakaplano o Nagpadayon ang kalihokan.')}
+                          ? 'Marking an activity Completed closes it to new linked expense entries.'
+                          : 'Treasurers can link expenses while this activity is Scheduled or In Progress.'}
                       </p>
                     </div>
                   ) : (
                     <div className="space-y-1.5">
-                      <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Status' : 'Kahimtang'}</label>
+                      <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Status</label>
                       <p className="px-3.5 py-2.5 text-sm text-slate-700 bg-emerald-50 border-2 border-emerald-200 rounded-xl">
-                        {t('Nakaplano', 'Scheduled')} — {en ? 'You can update the status after the event.' : 'Mahimong i-update ang kahimtang human sa kalihokan.'}
+                        Scheduled — You can update the status after the event.
                       </p>
                     </div>
                   )}
@@ -786,9 +751,7 @@ export default function PioView({
                 {editingActivity && ['Postponed', 'Cancelled'].includes(actStatus) && (
                   <div className="space-y-1.5">
                     <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">
-                      {actStatus === 'Cancelled'
-                        ? (en ? 'Cancellation reason' : 'Rason sa pagkansela')
-                        : (en ? 'Postponement reason' : 'Rason sa pagbalhin sa petsa')}
+                      {actStatus === 'Cancelled' ? 'Cancellation reason' : 'Postponement reason'}
                       <span className="ml-1 text-rose-600">*</span>
                     </label>
                     <textarea
@@ -799,7 +762,7 @@ export default function PioView({
                         setActStatusReason(e.target.value);
                         setActStatusReasonError('');
                       }}
-                      placeholder={en ? 'Explain why this event was postponed or cancelled...' : 'Ipasabot nganong gi-postpone o gikansela ang kalihokan...'}
+                      placeholder="Explain why this event was postponed or cancelled..."
                       className="w-full px-3.5 py-2.5 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors resize-y"
                     />
                     {actStatusReasonError && <p role="alert" className="text-xs font-semibold text-rose-700">{actStatusReasonError}</p>}
@@ -808,7 +771,7 @@ export default function PioView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1.5">
-                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Date' : 'Petsa'}</label>
+                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Date</label>
                     <input
                       type="date"
                       required
@@ -819,7 +782,7 @@ export default function PioView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Time' : 'Oras'}</label>
+                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Time</label>
                     <input
                       type="text"
                       required
@@ -830,7 +793,7 @@ export default function PioView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Venue' : 'Asa Gihimo'}</label>
+                    <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Venue</label>
                     <input
                       type="text"
                       required
@@ -842,11 +805,11 @@ export default function PioView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">{en ? 'Description' : 'Paghulagway'}</label>
+                  <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">Description</label>
                   <textarea
                     rows={2}
                     required
-                    placeholder={t('Katuyoan sa kalihokan...', 'Purpose of this activity...')}
+                    placeholder="Purpose of this activity..."
                     value={actDesc}
                     onChange={(e) => setActDesc(e.target.value)}
                     className="w-full h-[64px] px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors resize-none"
@@ -855,11 +818,11 @@ export default function PioView({
 
                 <div className="space-y-1.5">
                     <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">
-                      Notes <span className="font-semibold normal-case text-slate-400">({en ? 'optional' : 'opsyonal'})</span>
+                      Notes <span className="font-semibold normal-case text-slate-400">(optional)</span>
                     </label>
                     <textarea
                       rows={2}
-                      placeholder={en ? 'Results or agreements...' : 'Resulta o kasabutan...'}
+                      placeholder="Results or agreements..."
                       value={actNotes}
                       onChange={(e) => setActNotes(e.target.value)}
                       className="w-full h-[64px] px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors resize-none"
@@ -874,14 +837,14 @@ export default function PioView({
                   onClick={() => setShowAddActivityModal(false)}
                   className="px-4 py-2.5 text-sm font-bold bg-white border-2 border-[#D5CFC1] text-[#1B4332] hover:bg-[#F0EDE7] rounded-xl cursor-pointer transition-colors"
                 >
-                  {t('Kanselahi', 'Cancel')}
+                  Cancel
                 </button>
                 <button
                   type="submit"
                   className="px-5 py-2.5 text-sm font-black bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl shadow-sm cursor-pointer transition-colors flex items-center gap-1.5"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{editingActivity ? t('I-update', 'Save Changes') : t('I-save', 'Save Activity')}</span>
+                  <span>{editingActivity ? 'Save Changes' : 'Save Activity'}</span>
                 </button>
               </div>
             </form>

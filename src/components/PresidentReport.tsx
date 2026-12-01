@@ -879,5 +879,5 @@ export const sampleReport: ReportData = buildReportData({
     "Improve and increase the production of the DILEEP project of DOLE7",
     "Strengthen the bond of the members of the association.",
   ],
-  closingLine: "MABUHAY ANG MGA MAG-UUMA, Welcome 2026!",
+  closingLine: "LONG LIVE OUR FARMERS, Welcome 2026!",
 });

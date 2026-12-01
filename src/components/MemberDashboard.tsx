@@ -175,7 +175,7 @@ export default function MemberDashboard({
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      toast('Palihug isulod ang imong ngalan (Name is required).', 'error');
+      toast('Name is required.', 'error');
       return;
     }
 
@@ -189,7 +189,7 @@ export default function MemberDashboard({
     });
 
     setIsEditing(false);
-    toast('Naluwas na ang bag-ong detalye sa imong profile (Profile saved)!', 'success');
+    toast('Profile details saved!', 'success');
   };
 
   const handleCropToggle = (crop: string) => {
@@ -212,9 +212,9 @@ export default function MemberDashboard({
         ...currentUser,
         avatarUrl: compressedDataUrl
       });
-      toast('Nabag-o ug naluwas na ang imong hulagway (Profile photo saved)!', 'success');
+      toast('Profile photo saved!', 'success');
     } catch (error: any) {
-      toast(error?.message || 'Palihug pagpili og tinuod nga hulagway (PNG/JPG).', 'error');
+      toast(error?.message || 'Please select a valid image file (PNG/JPG).', 'error');
     }
   };
 
@@ -231,7 +231,7 @@ export default function MemberDashboard({
       ...currentUser,
       avatarUrl: url
     });
-    toast('Nahi-select ang hulagway!', 'success');
+    toast('Profile photo selected!', 'success');
   };
 
   const removeAvatar = () => {
@@ -239,7 +239,7 @@ export default function MemberDashboard({
       ...currentUser,
       avatarUrl: undefined
     });
-    toast('Natangtang ang hulagway.', 'info');
+    toast('Profile photo removed.', 'info');
   };
 
   const handlePrintCredentials = () => {
@@ -331,7 +331,7 @@ export default function MemberDashboard({
                 }`}
             >
               <Megaphone className="w-4 h-4 shrink-0" />
-              <span>Mga Pahibalo</span>
+              <span>Announcements</span>
               {unreadAnnouncementsCount > 0 && (
                 <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono ${activeTab === 'announcements' ? 'bg-[#F4C76D] text-[#163327]' : 'bg-[#C2410C] text-white'
                   }`}>
@@ -365,7 +365,7 @@ export default function MemberDashboard({
                 }`}
             >
               <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span>Merkado / Abot</span>
+              <span>Market / Produce</span>
               {publishedProductsCount > 0 && (
                 <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono ${activeTab === 'products' ? 'bg-[#D6EFD9] text-[#1B4332]' : 'bg-[#EAF4EC] text-[#1B4332]'
                   }`}>
@@ -808,10 +808,10 @@ export default function MemberDashboard({
                     {/* BACK OF THE ID CARD */}
                     <div className="bg-white border border-[#E9E4D9] rounded-2xl p-4 flex flex-col justify-between h-[54mm] text-[6px] leading-relaxed text-[#5D6B54] shadow-md text-left">
                       <div className="space-y-1">
-                        <p className="font-black text-[#1B4332] border-b border-[#F0EBE1] pb-1 text-[7px] uppercase tracking-wider">Kasabutan ug Lagda</p>
-                        <p>1. Kini nga ID nagpamatud-an nga ang tag-iya usa ka rehistradong mag-uuma sa Brgy. Alegria, Tuburan, Cebu.</p>
-                        <p>2. Ang amot nga PHP {duesAmount.toLocaleString()} (PHP {ANNUAL_MEMBERSHIP_FEE} membership + PHP {ANNUAL_SINKING_FUND} sinking fund) kinahanglan mabayran sa dili pa ang Enero 31 aron maapil sa Official Roster nga isumite sa DOLE.</p>
-                        <p>3. Dili kini pwedeng ipahulam sa uban o gamiton sa dautang buhat.</p>
+                        <p className="font-black text-[#1B4332] border-b border-[#F0EBE1] pb-1 text-[7px] uppercase tracking-wider">Terms &amp; Guidelines</p>
+                        <p>1. This ID certifies that the holder is a registered farmer member of Brgy. Alegria, Tuburan, Cebu.</p>
+                        <p>2. Annual dues of PHP {duesAmount.toLocaleString()} (PHP {ANNUAL_MEMBERSHIP_FEE} membership + PHP {ANNUAL_SINKING_FUND} sinking fund) must be paid before January 31 to be included in the Official Roster submitted to DOLE.</p>
+                        <p>3. This ID is non-transferable and may not be lent to others or misused.</p>
                       </div>
 
                       <div className="grid grid-cols-2 gap-4 text-center mt-2 pt-1.5 border-t border-[#F0EBE1] text-[5.5px]">
@@ -950,9 +950,6 @@ export default function MemberDashboard({
                           <h4 className="text-sm sm:text-base md:text-lg font-black text-[#1B4332] font-display leading-snug break-words">
                             {prod.name}
                           </h4>
-                          <span className="text-xs text-slate-600 font-extrabold leading-snug break-words block mt-0.5">
-                            {prod.cebName || prod.name}
-                          </span>
                         </div>
                       </div>
                       <button
@@ -973,7 +970,7 @@ export default function MemberDashboard({
                     <div className="pt-3 border-t border-[#D5CFC1] space-y-3 mt-3">
                       <div className="flex items-center justify-between text-xs font-black">
                         <div>
-                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Presyo / Yunit:</span>
+                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Price / Unit:</span>
                           <span className="text-[#BF360C] font-black font-mono text-base">
                             {isEggCatalogProduct(prod)
                               ? formatEggPriceDisplay(prod, 'PHP ')
@@ -982,7 +979,7 @@ export default function MemberDashboard({
                         </div>
 
                         <div className="text-right">
-                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Magamit nga Kadaghanon:</span>
+                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Available Quantity:</span>
                           <span className="text-[#1B4332] font-black text-xs">{prod.quantityAvailable || 'In Stock'}</span>
                         </div>
                       </div>
@@ -1097,7 +1094,7 @@ export default function MemberDashboard({
                   <div className="pt-2 flex flex-wrap items-center justify-between text-xs font-extrabold text-slate-600 gap-2">
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5 text-[#1B4332]" />
-                      Lugar: {act.location}
+                      Location: {act.location}
                     </span>
                     <span className="text-slate-500">Organized by: {act.organizer}</span>
                   </div>
@@ -1280,10 +1277,10 @@ export default function MemberDashboard({
         <nav aria-label="Member mobile navigation" className="mobile-bottom-dock cols-5 no-print">
           {([
             { id: 'profile' as const, label: 'Profile', icon: UserIcon, badge: 0 },
-            { id: 'announcements' as const, label: 'Pahibalo', icon: Megaphone, badge: unreadAnnouncementsCount },
+            { id: 'announcements' as const, label: 'Notices', icon: Megaphone, badge: unreadAnnouncementsCount },
             { id: 'livestock' as const, label: 'IGP', icon: Sprout, badge: 0 },
-            { id: 'products' as const, label: 'Merkado', icon: ShoppingBag, badge: 0 },
-            { id: 'activities' as const, label: 'Kalihokan', icon: Calendar, badge: 0 }
+            { id: 'products' as const, label: 'Market', icon: ShoppingBag, badge: 0 },
+            { id: 'activities' as const, label: 'Events', icon: Calendar, badge: 0 }
           ]).map(({ id, label, icon: Icon, badge }) => {
             const isActive = activeTab === id;
             return (

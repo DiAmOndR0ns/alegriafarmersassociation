@@ -205,7 +205,7 @@ export default function ApprovedTransactionsModal({
                 </span>
               </div>
               <p className="text-xs text-[#D6EFD9] mt-0.5">
-                Opisyal nga Talaan sa Pinansyal nga Gisusi sa Auditor ug Gi-aprobahan sa Presidente • Viewable by All AFA Members &amp; Officers
+                Official Financial Ledger Audited by the Auditor and Approved by the President • Viewable by All AFA Members &amp; Officers
               </p>
             </div>
           </div>
@@ -231,8 +231,8 @@ export default function ApprovedTransactionsModal({
             </div>
             <div className="text-xs text-[#163327] leading-relaxed">
               <strong className="font-extrabold text-[#1B4332]">Dual-Verification Transparency Policy:</strong>{' '}
-              Ang gipakita dinhi mao lamang ang mga transaksyon nga human na <span className="font-bold underline">na-audit sa Auditor</span> ug{' '}
-              <span className="font-bold underline">na-aprobahan sa Presidente</span>. Ang mga wala pa masusi o gi-uli alang sa koreksyon dili makita dinhi.
+              Only transactions that have been both <span className="font-bold underline">audited by the Auditor</span> and{' '}
+              <span className="font-bold underline">approved by the President</span> are displayed here. Unaudited entries or items returned for correction are excluded.
             </div>
           </div>
 
@@ -246,7 +246,7 @@ export default function ApprovedTransactionsModal({
               <p className="text-lg sm:text-xl font-black font-mono text-emerald-800 mt-1.5">
                 {formatPhp(summary.totalIncome)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Nasulod nga pondo (Audited &amp; Approved)</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Incoming funds (Audited &amp; Approved)</p>
             </div>
 
             <div className="bg-white border border-rose-200 rounded-2xl p-4 shadow-xs">
@@ -257,7 +257,7 @@ export default function ApprovedTransactionsModal({
               <p className="text-lg sm:text-xl font-black font-mono text-rose-800 mt-1.5">
                 {formatPhp(summary.totalExpense)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Nagasto nga pondo (Audited &amp; Approved)</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Disbursed funds (Audited &amp; Approved)</p>
             </div>
 
             <div className="bg-white border border-[#1B4332]/25 rounded-2xl p-4 shadow-xs">
@@ -293,9 +293,9 @@ export default function ApprovedTransactionsModal({
 
               {/* Type pills */}
               {([
-                { id: 'ALL' as const, label: 'Tanang Approved (All)' },
-                { id: 'income' as const, label: 'Kita (Income)' },
-                { id: 'expense' as const, label: 'Gasto (Expenses)' }
+                { id: 'ALL' as const, label: 'All Approved' },
+                { id: 'income' as const, label: 'Income' },
+                { id: 'expense' as const, label: 'Expenses' }
               ]).map(tab => (
                 <button
                   key={tab.id}
@@ -358,12 +358,12 @@ export default function ApprovedTransactionsModal({
                   <ShieldCheck className="w-6 h-6" />
                 </div>
                 <h3 className="text-sm font-extrabold text-[#1B4332]">
-                  Walay Nakit-an nga Dual-Approved Financial Transactions
+                  No Dual-Approved Financial Transactions Found
                 </h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
                   {approvedTransactions.length === 0
-                    ? 'Wala pay transaksyon nga dungan nang na-audit sa Auditor ug na-aprobahan sa Presidente.'
-                    : 'Walay transaksyon nga mohaom sa imong gipili nga tuig, klase, o gi-search nga pulong.'}
+                    ? 'There are no transactions yet that have been both audited by the Auditor and approved by the President.'
+                    : 'No transactions match your selected year, type, or search query.'}
                 </p>
               </div>
             ) : (
@@ -371,12 +371,12 @@ export default function ApprovedTransactionsModal({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-[#1B4332] text-white text-[11px] font-extrabold uppercase tracking-wider">
-                      <th className="py-3 px-3.5">Petsa (Date)</th>
-                      <th className="py-3 px-3.5">Klase (Type)</th>
-                      <th className="py-3 px-3.5">Kategorya (Category)</th>
-                      <th className="py-3 px-3.5">Katuyoan ug Detalye (Purpose &amp; Description)</th>
-                      <th className="py-3 px-3.5">Tinubdan sa Pondo (Fund Source)</th>
-                      <th className="py-3 px-3.5 text-right">Kantidad (Amount)</th>
+                      <th className="py-3 px-3.5">Date</th>
+                      <th className="py-3 px-3.5">Type</th>
+                      <th className="py-3 px-3.5">Category</th>
+                      <th className="py-3 px-3.5">Purpose &amp; Description</th>
+                      <th className="py-3 px-3.5">Fund Source</th>
+                      <th className="py-3 px-3.5 text-right">Amount</th>
                       <th className="py-3 px-3.5">Dual Verification</th>
                     </tr>
                   </thead>
@@ -403,7 +403,7 @@ export default function ApprovedTransactionsModal({
                               ) : (
                                 <ArrowDownRight className="w-3 h-3 text-rose-700" />
                               )}
-                              {isIncome ? 'Kita (Income)' : 'Gasto (Expense)'}
+                              {isIncome ? 'Income' : 'Expense'}
                             </span>
                           </td>
                           <td className="py-3.5 px-3.5 font-extrabold text-[#1B4332]">
@@ -412,7 +412,7 @@ export default function ApprovedTransactionsModal({
                           <td className="py-3.5 px-3.5 text-slate-700 max-w-md space-y-1">
                             {tx.purpose && tx.purpose !== tx.description && (
                               <p className="font-bold text-[#163327]">
-                                Katuyoan: <span className="font-semibold">{tx.purpose}</span>
+                                Purpose: <span className="font-semibold">{tx.purpose}</span>
                               </p>
                             )}
                             <p className="text-slate-600 leading-relaxed">{tx.description}</p>
@@ -420,12 +420,12 @@ export default function ApprovedTransactionsModal({
                               <div className="flex flex-wrap gap-1.5 pt-0.5">
                                 {linkedActivity && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg">
-                                    Kalihokan: {linkedActivity.title}
+                                    Activity: {linkedActivity.title}
                                   </span>
                                 )}
                                 {linkedMeeting && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-sky-50 text-sky-900 border border-sky-300 px-2 py-0.5 rounded-lg">
-                                    Tigom: {linkedMeeting.title}
+                                    Meeting: {linkedMeeting.title}
                                   </span>
                                 )}
                               </div>

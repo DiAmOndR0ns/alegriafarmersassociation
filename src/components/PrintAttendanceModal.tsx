@@ -89,7 +89,7 @@ VENUE / LOCATION:    ${meetingVenue || '___________________________'}
 PRESIDING OFFICER:   ${presidingOfficer || '___________________________'}
 
 ATTENDANCE REGISTRY:
-No.  | Name of Farmer            | Sitio / Farm Location  | Contact No.    | Signature/Lagda
+No.  | Name of Farmer            | Sitio / Farm Location  | Contact No.    | Signature
 -----+---------------------------+------------------------+----------------+----------------
 ${tableContent}
 
@@ -144,7 +144,7 @@ VENUE / LOCATION:    ${meetingVenue || '___________________________'}
 PRESIDING OFFICER:   ${presidingOfficer || '___________________________'}
 
 ATTENDANCE REGISTRY:
-No.  | Name of Farmer            | Sitio / Farm Location  | Contact No.    | Signature/Lagda
+No.  | Name of Farmer            | Sitio / Farm Location  | Contact No.    | Signature
 -----+---------------------------+------------------------+----------------+----------------
 ${tableContent}
 

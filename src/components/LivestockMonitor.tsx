@@ -75,9 +75,9 @@ const isCattleProject = (p: string) => /cattle|baka/i.test(p);
 const isPoultryProject = (p: string) => /poultry|rtl|manok|chicken|egg|layer/i.test(p);
 
 const getProjectDisplayTitle = (p: string) => {
-  if (isSwineProject(p)) return 'Swine / Baboy';
-  if (isCattleProject(p)) return 'Cattle / Baka';
-  if (isPoultryProject(p)) return 'Poultry / Manok';
+  if (isSwineProject(p)) return 'Swine';
+  if (isCattleProject(p)) return 'Cattle';
+  if (isPoultryProject(p)) return 'Poultry';
   return p.replace(/[\p{Extended_Pictographic}\u2600-\u27BF]/gu, '').trim() || p;
 };
 
@@ -1581,9 +1581,9 @@ export default function LivestockMonitor({
         <Modal title="Submit Daily Egg Harvest (Segregated by Size)" onClose={() => setShowEggModal(false)}>
           <form onSubmit={submitEggHarvest} className="space-y-3.5 text-left">
             <div className="p-2 bg-amber-50 rounded-lg border border-amber-200 text-xs font-bold text-[#8A4B08]">
-              I-segregate ang na-ani nga itlog base sa gidak-on (Small, Medium, Large, Extra Large, Jumbo). Ang Auditor unang mag-verify ug ang President maoy mopirma.
+              Segregate harvested eggs by size (Small, Medium, Large, Extra Large, Jumbo). The Auditor verifies first and the President signs off.
               <span className="block mt-1 text-[10px] font-semibold text-[#4A5F57]">
-                (Enter the count per egg size below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.)
+                Enter the count per egg size below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.
               </span>
             </div>
 

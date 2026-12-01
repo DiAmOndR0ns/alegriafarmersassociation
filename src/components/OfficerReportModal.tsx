@@ -83,7 +83,7 @@ export default function OfficerReportModal({
   const [customHighlightsText, setCustomHighlightsText] = useState<string>('');
   const [customPlansText, setCustomPlansText] = useState<string>('');
   const [presidentClosingLine, setPresidentClosingLine] = useState<string>(
-    () => `MABUHAY ANG MGA MAG-UUMA, Welcome ${new Date().getFullYear() + 1}!`
+    () => `LONG LIVE OUR FARMERS, Welcome ${new Date().getFullYear() + 1}!`
   );
   const [showLetterheadPreview, setShowLetterheadPreview] = useState<boolean>(false);
 
@@ -594,7 +594,7 @@ export default function OfficerReportModal({
               <tr>
                 <td>${a.scheduledDate}</td>
                 <td>${a.scheduledTime}</td>
-                <td><strong>${a.title}</strong>${a.cebTitle ? `<br/><span style="font-size: 8.5px; color:#64748b;">${a.cebTitle}</span>` : ''}</td>
+                <td><strong>${a.title}</strong></td>
                 <td>${a.category}</td>
                 <td>${a.location}</td>
                 <td>${a.status}</td>
@@ -969,14 +969,13 @@ export default function OfficerReportModal({
       csvRows.push(`Total Attendees (Completed),${totalActivityAttendees}`);
       csvRows.push('');
       csvRows.push('COMPLETE ASSOCIATION ACTIVITIES LOG');
-      csvRows.push('ID,Date,Time,Title,Cebuano Title,Category,Location,Status,Organizer,Attendees,Documented Notes');
+      csvRows.push('ID,Date,Time,Title,Category,Location,Status,Organizer,Attendees,Documented Notes');
       activities.forEach(a => {
         csvRows.push([
           a.id,
           a.scheduledDate,
           `"${(a.scheduledTime || '').replace(/"/g, '""')}"`,
           `"${a.title.replace(/"/g, '""')}"`,
-          `"${(a.cebTitle || '').replace(/"/g, '""')}"`,
           `"${(a.category || '').replace(/"/g, '""')}"`,
           `"${(a.location || '').replace(/"/g, '""')}"`,
           a.status,
@@ -1582,7 +1581,7 @@ export default function OfficerReportModal({
             {/* CUSTOM REMARKS INPUT */}
             <div className="space-y-1.5 pt-1">
               <label className="block text-[10px] font-black text-[#4A5F57] uppercase">
-                Dugang nga Mubo nga Pahayag / Special Remarks (Optional):
+                Special Remarks (Optional):
               </label>
               <textarea
                 rows={2}
@@ -1622,7 +1621,7 @@ export default function OfficerReportModal({
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-all cursor-pointer shadow-md whitespace-nowrap"
             >
               <Printer className="w-4 h-4 shrink-0" />
-              <span>I-print ang Official Report</span>
+              <span>Print Official Report</span>
             </button>
           </div>
         </div>

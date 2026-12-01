@@ -60,10 +60,10 @@ export async function compressImageFile(
   } = options;
 
   if (!file.type || !file.type.startsWith('image/')) {
-    throw new Error('Palihug pagpili og tinuod nga hulagway (PNG, JPG, o WebP).');
+    throw new Error('Please select a valid image file (PNG, JPG, or WebP).');
   }
   if (file.size > maxInputBytes) {
-    throw new Error('Sobra kadako ang hulagway. Kinahanglan ubos sa 12MB.');
+    throw new Error('The image file is too large. It must be under 12MB.');
   }
 
   const rawDataUrl = await readFileAsDataUrl(file);
@@ -119,6 +119,6 @@ export async function compressImageFile(
     return compressed;
   } catch {
     if (rawDataUrl.length <= maxDataUrlLength) return rawDataUrl;
-    throw new Error('Dili ma-process ang hulagway. Palihug sulayi og lain nga PNG o JPG.');
+    throw new Error('Unable to process the image. Please try another PNG or JPG file.');
   }
 }

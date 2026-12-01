@@ -986,7 +986,7 @@ export default function App() {
     } catch (error) {
       console.error(`Unable to encrypt local storage item ${key}:`, error);
       if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-        showToastMessage('Puno na ang local browser storage. Palihug gamit og mas gamay nga hulagway o limpyohi ang cache.', 'warning');
+        showToastMessage('Local browser storage is full. Please use a smaller image or clear the cache.', 'warning');
       }
     }
   };
@@ -2814,11 +2814,11 @@ export default function App() {
 
     if (isOnline) {
       logAction('Added Fund Source', `Registered new fund account "${newFund.name}" (${newFund.code})`);
-      showToastMessage(`Tinubdan sa pundo "${newFund.name}" malampusong narehistro.`, 'success');
+      showToastMessage(`Fund source "${newFund.name}" registered successfully.`, 'success');
       pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Source Added' });
     } else {
       addToSyncQueue('create', 'fund', newFund);
-      showToastMessage(`Pundo "${newFund.name}" na-save sa offline storage.`, 'info');
+      showToastMessage(`Fund source "${newFund.name}" saved to offline storage.`, 'info');
     }
   };
 
@@ -2830,11 +2830,11 @@ export default function App() {
 
     if (isOnline) {
       logAction('Removed Fund Source', `Deleted fund source "${target?.name || id}"`);
-      showToastMessage(`Tinubdan sa pundo natangtang na.`, 'info');
+      showToastMessage('Fund source removed.', 'info');
       pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Source Removed' });
     } else {
       addToSyncQueue('delete', 'fund', { id });
-      showToastMessage(`Pundo natangtang na sa offline storage.`, 'info');
+      showToastMessage('Fund source removed from offline storage.', 'info');
     }
   };
 
@@ -3332,7 +3332,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Added Product', `Registered new product: "${product.name}" (PHP ${product.price}/${product.unit})`);
-      showToastMessage(`Gi-dugang ang bag-ong produkto "${product.name}"!`, 'success');
+      showToastMessage(`Added new product "${product.name}"!`, 'success');
       pushAllDataToCloud({ products: updated }, { silent: true });
     } else {
       addToSyncQueue('create', 'product', product);
@@ -3346,7 +3346,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Updated Product', `Updated product details for "${updatedProd.name}"`);
-      showToastMessage(`Gi-update ang produkto "${updatedProd.name}"!`, 'success');
+      showToastMessage(`Updated product "${updatedProd.name}"!`, 'success');
       pushAllDataToCloud({ products: updated }, { silent: true });
     } else {
       addToSyncQueue('update', 'product', updatedProd);
@@ -3372,7 +3372,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Deleted Product', `Removed product: "${target?.name || id}"`);
-      showToastMessage('Gipapas ang produkto!', 'info');
+      showToastMessage('Product deleted!', 'info');
       pushAllDataToCloud({
         products: updated,
         ...(updatedInventory.some((item, index) => item.catalogProductId !== inventory[index]?.catalogProductId)
@@ -3430,7 +3430,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Scheduled Activity', `Created association activity & announcement: "${activity.title}" scheduled for ${activity.scheduledDate || activity.dateScheduled}`);
-      showToastMessage(`Gipasa ang bag-ong kalihokan ug pahibalo "${activity.title}"!`, 'success');
+      showToastMessage(`Published new activity and announcement "${activity.title}"!`, 'success');
       pushAllDataToCloud({ activities: updated, announcements: updatedAnnouncements }, { silent: true });
     } else {
       addToSyncQueue('create', 'activity', activity);
@@ -3454,7 +3454,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Updated Activity', `Updated activity & announcement for "${updatedAct.title}"`);
-      showToastMessage(`Gi-update ang kalihokan ug pahibalo "${updatedAct.title}"!`, 'success');
+      showToastMessage(`Updated activity and announcement "${updatedAct.title}"!`, 'success');
       pushAllDataToCloud({ activities: updated, announcements: updatedAnnouncements }, { silent: true });
     } else {
       addToSyncQueue('update', 'activity', updatedAct);
@@ -3486,7 +3486,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Deleted Activity', `Removed activity: "${target?.title || id}"`);
-      showToastMessage('Gipapas ang kalihokan!', 'info');
+      showToastMessage('Activity deleted!', 'info');
       pushAllDataToCloud({
         activities: updated,
         ...(hasLinkedAnn ? { announcements: updatedAnnouncements } : {})
@@ -4565,11 +4565,11 @@ export default function App() {
         });
         const result = await response.json().catch(() => null);
         if (!response.ok) {
-          showToastMessage(result?.message || 'Palihug sulayi pag-usab ang hangyo sa pag-reset.', 'error');
+          showToastMessage(result?.message || 'Please try your password reset request again.', 'error');
           return;
         }
         showToastMessage(
-          'Kung adunay account nga motakdo, na-queue na ang imong hangyo sa mga opisyales sa AFA. (If an account matches, your reset request has been queued.)',
+          'If an account matches, your reset request has been queued for AFA officers.',
           'success'
         );
         return;
@@ -4581,7 +4581,7 @@ export default function App() {
     const matchedUser = users.find(u => u.username.toLowerCase() === username.toLowerCase());
     if (!matchedUser) {
       showToastMessage(
-        'Kung adunay account nga motakdo, na-queue na ang imong hangyo sa mga opisyales sa AFA. (If an account matches, your reset request has been queued.)',
+        'If an account matches, your reset request has been queued for AFA officers.',
         'success'
       );
       return;
@@ -4597,7 +4597,7 @@ export default function App() {
       addToSyncQueue('update', 'user', { id: matchedUser.id, resetRequested: true });
     }
     showToastMessage(
-      'Kung adunay account nga motakdo, na-queue na ang imong hangyo sa mga opisyales sa AFA. (If an account matches, your reset request has been queued.)',
+      'If an account matches, your reset request has been queued for AFA officers.',
       'success'
     );
   };
@@ -4698,7 +4698,7 @@ export default function App() {
       return { success: false, message: msg };
     }
     if (targetUser.role === 'President') {
-      showToastMessage('Dili ma-reset ang password sa Presidente. (The President\'s password cannot be reset.)', 'error');
+      showToastMessage('The President\'s password cannot be reset.', 'error');
       return { success: false, message: 'The President\'s password cannot be reset.' };
     }
 
@@ -4771,7 +4771,7 @@ export default function App() {
     } else {
       addToSyncQueue('update', 'user', { id: userId, resetRequested: false });
     }
-    showToastMessage(`Malampusong na-reset ang password ni ${targetUser.name}!`, 'success');
+    showToastMessage(`Successfully reset password for ${targetUser.name}!`, 'success');
     return { success: true };
   };
 
@@ -4781,7 +4781,7 @@ export default function App() {
 
     // Authority guard: only the President (system admin) may delete users/officers.
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Wala kay katungod sa pagtangtang og account. Ang Presidente lamang ang makahimo niini. (Only the President may delete accounts.)', 'error');
+      showToastMessage('Only the President may delete accounts.', 'error');
       return;
     }
 
@@ -4837,7 +4837,7 @@ export default function App() {
 
     // Authority guard: only the President (system admin) may appoint or reassign officers.
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Wala kay katungod sa pag-appoint o pag-usab og role. Ang Presidente lamang ang makahimo niini. (Only the President may appoint or reassign officers.)', 'error');
+      showToastMessage('Only the President may appoint or reassign officers.', 'error');
       return;
     }
 
@@ -4912,7 +4912,7 @@ export default function App() {
 
   const handleAddOfficer = async (officerData: { name: string; username: string; password: string; role: OfficerRole }): Promise<boolean> => {
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Wala kay katungod sa pagdugang og opisyal. Ang Presidente/Admin lamang ang makahimo niini.', 'error');
+      showToastMessage('Only the President/Admin may add officers.', 'error');
       return false;
     }
     if (officerData.role === 'President') {
@@ -4932,12 +4932,12 @@ export default function App() {
     const rawPassword = officerData.password.trim();
 
     if (!cleanName || !cleanUsername || !rawPassword) {
-      showToastMessage('Palihug kompletoha ang Ngalan, Username, ug Password sa opisyal.', 'error');
+      showToastMessage('Please complete the officer\'s Name, Username, and Password.', 'error');
       return false;
     }
 
     if (users.some(u => u.username.toLowerCase() === cleanUsername)) {
-      showToastMessage('Kini nga username gigamit na sa laing account (Username already in use).', 'error');
+      showToastMessage('Username is already in use by another account.', 'error');
       return false;
     }
 
@@ -6255,12 +6255,12 @@ export default function App() {
       {/* CONFIRM CLEAR LOCAL CACHE IN-MODAL DIALOG */}
       <ConfirmationModal
         isOpen={showClearCacheConfirmModal}
-        title="Limpyohan ang Local Browser Cache?"
-        description="Limpyohan ang local browser table caches niini nga device? Ang tanang opisyal nga records luwas nga nakasulod ug naka-sync sa inyong live Supabase database."
-        notice="🔒 Ang paglimpyo sa cache magpatuman sa Zero-Residual confidential storage policy sa maong kompyuter."
+        title="Clear Local Browser Cache?"
+        description="Clear local browser table caches on this device? All official records are safely stored and synced to your live Supabase database."
+        notice="🔒 Clearing the cache enforces the Zero-Residual confidential storage policy on this computer."
         icon={<Database className="w-6 h-6" />}
-        confirmLabel="Oo, Limpyohan ang Cache"
-        cancelLabel="Kanselahon"
+        confirmLabel="Yes, Clear Cache"
+        cancelLabel="Cancel"
         onCancel={() => setShowClearCacheConfirmModal(false)}
         onConfirm={executeClearLocalCache}
       />

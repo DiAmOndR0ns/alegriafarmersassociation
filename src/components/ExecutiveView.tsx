@@ -19,7 +19,6 @@ import { getInitialFund } from '../utils/fundBalance';
 import { generateInitialPassword } from '../utils/passwordPolicy';
 import PrintMinutesModal from './PrintMinutesModal';
 import DelegationAccessPanel from './DelegationAccessPanel';
-import { useLanguage } from '../i18n/LanguageContext';
 import {
   Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis, LabelList
 } from 'recharts';
@@ -123,8 +122,6 @@ export default function ExecutiveView({
   membershipPayments = [],
   membershipYear
 }: ExecutiveViewProps) {
-  const { t, isEnglish } = useLanguage();
-
   // Backup loading / restoration state
   const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [pendingBackup, setPendingBackup] = useState<any | null>(null);
@@ -351,7 +348,7 @@ export default function ExecutiveView({
 
   const handleVerifyTurnover = () => {
     if (!turnoverNewPresId) {
-      setTurnoverError('Palihug pagpili og bag-ong Presidente nga maoy modawat sa turnover (Please select a new President to receive the turnover).');
+      setTurnoverError('Please select a new President to receive the turnover.');
       return;
     }
     setTurnoverError('');
@@ -517,7 +514,7 @@ export default function ExecutiveView({
       user: activeOfficerName,
       role: currentRole,
       action: 'Sealed Digital Trail',
-      details: `OFFICIAL YEAR-END SEALING: Ang general digital system audit trail alang sa tuig ${yearToSeal} opisyal nga gisirado ug gi-seal ni ${activeOfficerName}. Wala nay retroactive nga pagbag-o nga gitugot alang niini nga tuig. (Officially sealed and cryptographically locked the digital trail for the year ${yearToSeal}. No retroactive modifications permitted.)`,
+      details: `OFFICIAL YEAR-END SEALING: Officially sealed and cryptographically locked the general digital system audit trail for the year ${yearToSeal} by ${activeOfficerName}. No retroactive modifications permitted.`,
       syncStatus: 'synced',
       hash: '',
       previousHash: ''
@@ -2091,7 +2088,7 @@ export default function ExecutiveView({
                     <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-[#85947E]" />
                     <input
                       type="text"
-                      placeholder={t('Pangitaa sa logs...', 'Search logs...')}
+                      placeholder="Search logs..."
                       value={logSearch}
                       onChange={(e) => setLogSearch(e.target.value)}
                       className="w-full pl-8 pr-2 py-1.5 text-[11px] bg-[#FAF8F5] border border-[#D5CFC1] rounded-lg text-[#2D3A22] focus:outline-none focus:border-[#1B4332] font-sans"
@@ -2103,7 +2100,7 @@ export default function ExecutiveView({
                       onChange={(e) => setSelectedLogYear(e.target.value)}
                       className="w-full px-2 py-1.5 text-[11px] bg-[#FAF8F5] border border-[#D5CFC1] rounded-lg text-[#2D3A22] focus:outline-none focus:border-[#1B4332] font-sans font-bold cursor-pointer"
                     >
-                      <option value="All">{t('Tanan nga Tuig', 'All Years')}</option>
+                      <option value="All">All Years</option>
                       {availableYears.map(yr => (
                         <option key={yr} value={yr}>{yr} {closedLogYears.includes(yr) ? '🔒' : '🔓'}</option>
                       ))}
@@ -2117,14 +2114,14 @@ export default function ExecutiveView({
                       <div className="bg-[#EFEBE9] border border-[#D7CCC8] px-2.5 py-2 rounded-lg flex items-center justify-between text-left gap-2">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#5D4037]">
                           <Lock className="w-3.5 h-3.5 text-[#5D4037] shrink-0" />
-                          <span>{t(`${selectedLogYear} sirado na.`, `${selectedLogYear} is sealed.`)}</span>
+                          <span>{selectedLogYear} is sealed.</span>
                         </div>
                         <span className="bg-[#5D4037] text-white text-[8px] tracking-wider px-1.5 py-0.5 rounded-full font-bold shrink-0 uppercase">SEALED</span>
                       </div>
                     ) : (
                       <div className="bg-[#FFF3E0] border border-[#FFE082] px-2.5 py-2 rounded-lg flex items-center justify-between text-left gap-2">
                         <div className="text-[11px] font-semibold text-[#E65100]">
-                          {t(`${selectedLogYear} aktibo pa.`, `${selectedLogYear} is still active.`)}
+                          {selectedLogYear} is still active.
                         </div>
                         {currentRole === 'President' && (
                           <button
@@ -2136,7 +2133,7 @@ export default function ExecutiveView({
                             className="px-2 py-1 bg-[#BF360C] hover:bg-[#8D2300] text-white text-[10px] font-black rounded-lg transition-colors cursor-pointer flex items-center gap-1 shrink-0"
                           >
                             <Lock className="w-3 h-3" />
-                            <span>{t('I-SEAL', 'SEAL')}</span>
+                            <span>SEAL</span>
                           </button>
                         )}
                       </div>
@@ -2178,7 +2175,7 @@ export default function ExecutiveView({
                     ))
                   ) : (
                     <div className="text-center py-4 text-[#85947E] text-[11px]">
-                      {t('Walay nakit-an nga logs.', 'No logs found.')}
+                      No logs found.
                     </div>
                   )}
                 </div>
@@ -2249,7 +2246,7 @@ export default function ExecutiveView({
                     </div>
                     <h4 className="text-xs font-extrabold text-[#1B4332] truncate">{res.title}</h4>
                     <p className="text-[10px] text-[#5D6B54] truncate">
-                      {res.voteInFavor} {t('Uyon', 'For')} / {res.voteAgainst} {t('Dili', 'Against')} / {res.voteAbstain} {t('Abstain', 'Abstain')}
+                      {res.voteInFavor} For / {res.voteAgainst} Against / {res.voteAbstain} Abstain
                     </p>
                   </div>
                   <button
@@ -2257,7 +2254,7 @@ export default function ExecutiveView({
                     className="px-3 py-1.5 bg-[#1B4332] hover:bg-[#143326] text-white text-[11px] font-extrabold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0"
                   >
                     <Check className="w-3 h-3" />
-                    <span>{t('Pirmahi', 'Sign')}</span>
+                    <span>Sign</span>
                   </button>
                   {onApproveResolution && (
                     <button
@@ -2265,7 +2262,7 @@ export default function ExecutiveView({
                       className="px-3 py-1.5 bg-[#1B4332] hover:bg-[#143326] text-white text-[11px] font-extrabold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0"
                     >
                       <Check className="w-3 h-3" />
-                      <span>{t('Pirmahi', 'Sign')}</span>
+                      <span>Sign</span>
                     </button>
                   )}
                 </div>
@@ -2273,7 +2270,7 @@ export default function ExecutiveView({
             </div>
           ) : (
             <div className="bg-[#FAF8F5]/50 border border-dashed border-[#D5CFC1] px-4 py-4 rounded-xl text-center text-[#85947E] text-xs">
-              {t('Walay resolusyon nga naghulat sa pirma.', 'No resolutions awaiting signature.')}
+              No resolutions awaiting signature.
             </div>
           )}
         </div>
@@ -2400,29 +2397,29 @@ export default function ExecutiveView({
             <div className="bg-[#BF360C] text-white px-6 py-4 flex items-center gap-2">
               <AlertTriangle className="w-6 h-6 text-white shrink-0" />
               <div>
-                <h3 className="font-extrabold text-sm uppercase tracking-wide text-white">Pormal nga Pag-turnover (Finalize Turnover)</h3>
-                <p className="text-[10px] text-orange-200">Kini nga desisyon pinal ug dili na mabakwi!</p>
+                <h3 className="font-extrabold text-sm uppercase tracking-wide text-white">Finalize Presidential Turnover</h3>
+                <p className="text-[10px] text-orange-200">This action is final and cannot be undone!</p>
               </div>
             </div>
 
             <div className="p-6 space-y-4">
               <p className="text-xs text-slate-700 leading-relaxed font-semibold">
-                Sigurado ka ba nga i-turnover ang pagka-Presidente sa AFA ngadto kang <strong className="text-[#BF360C] text-sm font-display">{selectedNewPresName}</strong> sugod karong adlawa ({turnoverDate})?
+                Are you sure you want to transfer the AFA Presidency to <strong className="text-[#BF360C] text-sm font-display">{selectedNewPresName}</strong> effective {turnoverDate}?
               </p>
 
               <div className="bg-[#FAF8F5] p-3.5 rounded-xl border border-[#D5CFC1] text-[10px] text-slate-600 space-y-1.5 font-medium">
                 <div>Outgoing Role: <strong className="text-slate-800">{turnoverOutgoingRole === 'None' ? 'None (Step Down)' : turnoverOutgoingRole.replace('_', ' ')}</strong></div>
                 <div>Turnover Date: <strong className="text-slate-800 font-mono">{turnoverDate}</strong></div>
-                <div>Notes: <span className="italic">"{turnoverNotes || 'Walay dugang nota.'}"</span></div>
+                <div>Notes: <span className="italic">&ldquo;{turnoverNotes || 'No additional notes.'}&rdquo;</span></div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-black text-[#BF360C] uppercase tracking-wider">Isulat ang pulong "TURNOVER" aron sa pagkompirma:</label>
+                <label className="block text-[10px] font-black text-[#BF360C] uppercase tracking-wider">Type &ldquo;TURNOVER&rdquo; to confirm:</label>
                 <input
                   type="text"
                   value={turnoverConfirmationWord}
                   onChange={(e) => setTurnoverConfirmationWord(e.target.value)}
-                  placeholder="Isulat ang TURNOVER dinhi..."
+                  placeholder="Type TURNOVER here..."
                   className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border-2 border-[#BF360C]/30 rounded-xl text-xs font-mono font-black text-[#BF360C] focus:outline-none focus:border-[#BF360C] uppercase text-center"
                 />
               </div>
@@ -2433,7 +2430,7 @@ export default function ExecutiveView({
                   onClick={() => setShowTurnoverConfirm(false)}
                   className="flex-1 py-2.5 bg-white border border-[#D5CFC1] hover:bg-[#FAF8F5] text-slate-700 text-xs font-bold rounded-xl cursor-pointer text-center font-display"
                 >
-                  Kansela
+                  Cancel
                 </button>
                 <button
                   type="button"
@@ -2442,7 +2439,7 @@ export default function ExecutiveView({
                   className="flex-1 py-2.5 bg-[#BF360C] hover:bg-[#8D2300] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-extrabold rounded-xl cursor-pointer text-center shadow-md flex items-center justify-center gap-1.5 font-display"
                 >
                   <Check className="w-4 h-4" />
-                  <span>I-turnover Karon</span>
+                  <span>Confirm Turnover</span>
                 </button>
               </div>
             </div>
@@ -2538,7 +2535,7 @@ export default function ExecutiveView({
                 ))
               ) : (
                 <div className="text-center py-10 text-[#85947E] text-xs">
-                  Walay natala nga asembliya sa pagkakaron.
+                  No assemblies recorded yet.
                 </div>
               )}
             </div>
@@ -2959,24 +2956,24 @@ export default function ExecutiveView({
             <div className="bg-[#BF360C] text-white px-6 py-4 flex items-center gap-2">
               <Lock className="w-6 h-6 text-white shrink-0" />
               <div>
-                <h3 className="font-extrabold text-sm uppercase tracking-wide text-white">I-seal ang Digital Trail ({selectedLogYear})</h3>
-                <p className="text-[10px] text-orange-200">Kini nga desisyon pinal ug dili na mabakwi!</p>
+                <h3 className="font-extrabold text-sm uppercase tracking-wide text-white">Seal Digital Trail ({selectedLogYear})</h3>
+                <p className="text-[10px] text-orange-200">This action is final and cannot be undone!</p>
               </div>
             </div>
 
             <div className="p-6 space-y-4">
               <p className="text-xs text-slate-700 leading-relaxed font-semibold">
-                Sigurado ka ba nga i-seal ug i-lock ang kinatibuk-ang digital audit trail alang sa tuig <strong className="text-[#BF360C] text-sm font-display">{selectedLogYear}</strong>?
-                Human niini, wala nay dugang nga system log entry, retroactive nga transaksyon, o pag-update nga mamahimo sa sistema alang sa tuig {selectedLogYear}.
+                Are you sure you want to seal and lock the general digital audit trail for <strong className="text-[#BF360C] text-sm font-display">{selectedLogYear}</strong>?
+                Once sealed, no additional system log entries, retroactive transactions, or updates will be permitted for {selectedLogYear}.
               </p>
 
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-black text-[#BF360C] uppercase tracking-wider">Isulat ang pulong "SEAL" aron sa pagkompirma:</label>
+                <label className="block text-[10px] font-black text-[#BF360C] uppercase tracking-wider">Type &ldquo;SEAL&rdquo; to confirm:</label>
                 <input
                   type="text"
                   value={sealYearInput}
                   onChange={(e) => setSealYearInput(e.target.value)}
-                  placeholder="Isulat ang SEAL dinhi..."
+                  placeholder="Type SEAL here..."
                   className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border-2 border-[#BF360C]/30 rounded-xl text-xs font-mono font-black text-[#BF360C] focus:outline-none focus:border-[#BF360C] uppercase text-center"
                 />
               </div>
@@ -2990,7 +2987,7 @@ export default function ExecutiveView({
                   }}
                   className="flex-1 py-2.5 bg-white border border-[#D5CFC1] hover:bg-[#FAF8F5] text-slate-700 text-xs font-bold rounded-xl cursor-pointer text-center font-display"
                 >
-                  Kansela
+                  Cancel
                 </button>
                 <button
                   type="button"
@@ -3003,7 +3000,7 @@ export default function ExecutiveView({
                   className="flex-1 py-2.5 bg-[#BF360C] hover:bg-[#8D2300] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-extrabold rounded-xl cursor-pointer text-center shadow-md flex items-center justify-center gap-1.5 font-display"
                 >
                   <Check className="w-4 h-4" />
-                  <span>I-seal Karon</span>
+                  <span>Seal Now</span>
                 </button>
               </div>
             </div>

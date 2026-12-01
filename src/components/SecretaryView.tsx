@@ -1766,7 +1766,7 @@ export default function SecretaryView({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Meeting Title (Ulohan)</label>
+                  <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Meeting Title</label>
                   <input
                     type="text"
                     required
@@ -1776,7 +1776,7 @@ export default function SecretaryView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Date Held (Petsa)</label>
+                  <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Date Held</label>
                   <input
                     type="date"
                     required
@@ -1789,7 +1789,7 @@ export default function SecretaryView({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Location (Lugar)</label>
+                  <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Location</label>
                   <input
                     type="text"
                     required
@@ -1895,7 +1895,7 @@ export default function SecretaryView({
             <div className="bg-[#EAF4EC] px-6 py-4 border-b border-[#D5CFC1] flex justify-between items-center">
               <div>
                 <h3 className="font-extrabold text-[#1B4332] text-base">Draft New Association Resolution</h3>
-                <p className="text-xs text-[#4A5F57] font-medium">Opisyal nga Resolusyon sa Kapunongan</p>
+                <p className="text-xs text-[#4A5F57] font-medium">Official Association Resolution</p>
               </div>
               <button
                 onClick={() => setShowResModal(false)}
@@ -2151,7 +2151,7 @@ export default function SecretaryView({
             <div className="text-xs text-[#1B4332] leading-relaxed bg-[#EAF4EC] p-3 rounded-xl border border-[#B7D9BF] flex items-start gap-2">
               <Info className="w-4 h-4 text-[#1B4332] shrink-0 mt-0.5" />
               <span>
-                Ihatag kini nga Username ug Password ngadto kang <strong>{createdCredentials.name}</strong>. Makasulod dayon siya sa iyang personal nga Member Portal.
+                Give this Username and Password to <strong>{createdCredentials.name}</strong> so they can sign in to their personal Member Portal.
               </span>
             </div>
 
@@ -2168,14 +2168,14 @@ export default function SecretaryView({
                 className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#1B4332] border border-[#D5CFC1] rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
               >
                 {copiedCredentials ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-                <span>{copiedCredentials ? 'Koda Nakopya!' : 'Kopyaha ang Koda'}</span>
+                <span>{copiedCredentials ? 'Credentials Copied!' : 'Copy Credentials'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setCreatedCredentials(null)}
                 className="flex-1 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl text-xs font-black transition-all cursor-pointer text-center shadow-md"
               >
-                Nahuman (Done)
+                Done
               </button>
             </div>
           </div>
@@ -2265,7 +2265,7 @@ export default function SecretaryView({
               </div>
 
               <div className="text-xs text-[#4A5F57] bg-white p-3 rounded-xl border border-[#D5CFC1]">
-                Ang pag-save niini mag-update o maghimo dayon sa account credentials niining maong miyembro.
+                Saving this will immediately create or update this member&apos;s portal account credentials.
               </div>
 
               <div className="flex gap-2.5 pt-2">
@@ -2297,7 +2297,7 @@ export default function SecretaryView({
                 <Trash2 className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-extrabold text-[#1B4332] text-base">Tangtangon Kini nga Mag-uuma?</h3>
+                <h3 className="font-extrabold text-[#1B4332] text-base">Remove This Member?</h3>
                 <p className="text-xs text-[#4A5F57]">Remove Member from Roster</p>
               </div>
             </div>
@@ -2305,7 +2305,7 @@ export default function SecretaryView({
             <div className="bg-white border border-[#D5CFC1] p-4 rounded-2xl space-y-2">
               <p className="text-sm font-bold text-[#1B4332]">{memberToDelete.name}</p>
               <p className="text-xs text-[#4A5F57]">ID: <strong className="text-[#1B4332]">{memberToDelete.memberIdNumber}</strong> • Sitio: <strong className="text-[#1B4332]">{memberToDelete.farmLocation}</strong></p>
-              <p className="text-xs text-rose-700 font-medium">Kini nga aksyon magtangtang usab sa bisan unsang konektadong portal login ug mag-auto-sync sa cloud database.</p>
+              <p className="text-xs text-rose-700 font-medium">This action also removes any linked portal login and auto-syncs to the cloud database.</p>
             </div>
 
             <div className="flex gap-2.5 pt-1">
@@ -2314,7 +2314,7 @@ export default function SecretaryView({
                 onClick={() => setMemberToDelete(null)}
                 className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#4A5F57] rounded-xl text-xs font-bold border border-[#D5CFC1] transition-all cursor-pointer"
               >
-                Kanselahon
+                Cancel
               </button>
               <button
                 type="button"
@@ -2324,7 +2324,7 @@ export default function SecretaryView({
                 }}
                 className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
               >
-                Oo, I-tangtang
+                Yes, Remove
               </button>
             </div>
           </div>
@@ -2340,15 +2340,15 @@ export default function SecretaryView({
                 <Trash2 className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-extrabold text-[#1B4332] text-base">I-delete Kini nga Miting?</h3>
+                <h3 className="font-extrabold text-[#1B4332] text-base">Delete This Meeting?</h3>
                 <p className="text-xs text-[#4A5F57]">Delete Assembly Meeting Record</p>
               </div>
             </div>
 
             <div className="bg-white border border-[#D5CFC1] p-4 rounded-2xl space-y-2">
               <p className="text-sm font-bold text-[#1B4332]">{meetingToDelete.title}</p>
-              <p className="text-xs text-[#4A5F57]">Petsa: <strong className="text-[#1B4332]">{meetingToDelete.date}</strong> • Lugar: <strong className="text-[#1B4332]">{meetingToDelete.location}</strong></p>
-              <p className="text-xs text-rose-700 font-medium">Ang pag-delete niini mag-sync dayon sa cloud database.</p>
+              <p className="text-xs text-[#4A5F57]">Date: <strong className="text-[#1B4332]">{meetingToDelete.date}</strong> • Location: <strong className="text-[#1B4332]">{meetingToDelete.location}</strong></p>
+              <p className="text-xs text-rose-700 font-medium">Deleting this record immediately syncs to the cloud database.</p>
             </div>
 
             <div className="flex gap-2.5 pt-1">
@@ -2357,7 +2357,7 @@ export default function SecretaryView({
                 onClick={() => setMeetingToDelete(null)}
                 className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#4A5F57] rounded-xl text-xs font-bold border border-[#D5CFC1] transition-all cursor-pointer"
               >
-                Kanselahon
+                Cancel
               </button>
               <button
                 type="button"
@@ -2367,7 +2367,7 @@ export default function SecretaryView({
                 }}
                 className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
               >
-                Oo, I-delete
+                Yes, Delete
               </button>
             </div>
           </div>
@@ -2383,15 +2383,15 @@ export default function SecretaryView({
                 <Trash2 className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-extrabold text-[#1B4332] text-base">I-delete Kini nga Resolusyon?</h3>
+                <h3 className="font-extrabold text-[#1B4332] text-base">Delete This Resolution?</h3>
                 <p className="text-xs text-[#4A5F57]">Delete Resolution Confirmation</p>
               </div>
             </div>
 
             <div className="bg-white border border-[#D5CFC1] p-4 rounded-2xl space-y-2">
               <p className="text-sm font-bold text-[#1B4332]">{resolutionToDelete.resolutionNumber}: {resolutionToDelete.title}</p>
-              <p className="text-xs text-[#4A5F57]">Status: <strong className="text-[#1B4332]">{resolutionToDelete.status}</strong> • Petsa: <strong className="text-[#1B4332]">{resolutionToDelete.dateAgreed}</strong></p>
-              <p className="text-xs text-rose-700 font-medium">Ang pagtangtang niini mag-sync dayon sa live database.</p>
+              <p className="text-xs text-[#4A5F57]">Status: <strong className="text-[#1B4332]">{resolutionToDelete.status}</strong> • Date: <strong className="text-[#1B4332]">{resolutionToDelete.dateAgreed}</strong></p>
+              <p className="text-xs text-rose-700 font-medium">Removing this record immediately syncs to the live database.</p>
             </div>
 
             <div className="flex gap-2.5 pt-1">
@@ -2400,7 +2400,7 @@ export default function SecretaryView({
                 onClick={() => setResolutionToDelete(null)}
                 className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#4A5F57] rounded-xl text-xs font-bold border border-[#D5CFC1] transition-all cursor-pointer"
               >
-                Kanselahon
+                Cancel
               </button>
               <button
                 type="button"
@@ -2410,7 +2410,7 @@ export default function SecretaryView({
                 }}
                 className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
               >
-                Oo, I-delete
+                Yes, Delete
               </button>
             </div>
           </div>

@@ -161,7 +161,7 @@ describe('GuestPortal product catalog', () => {
 
     expect(formatProductQuantity(pastil, false)).toBe('1,000 kl');
     expect(formatProductQuantity(pastil, true)).toBe('1,000 kl');
-    expect(formatProductQuantity(upcomingEggs, false)).toBe('Umaabot nga Harvest');
+    expect(formatProductQuantity(upcomingEggs, false)).toBe('Upcoming Harvest');
     expect(formatProductQuantity(upcomingEggs, true)).toBe('Upcoming Harvest');
   });
 

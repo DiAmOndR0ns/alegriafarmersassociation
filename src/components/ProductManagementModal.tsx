@@ -9,7 +9,6 @@ import {
 } from '../utils/eggInventory';
 import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
 import { ShoppingBag, Plus, Edit, Trash2, Eye, EyeOff, X, Search, Tag, Package, User, Phone, MapPin, Upload, Image as ImageIcon, AlertCircle } from 'lucide-react';
-import { useLanguage } from '../i18n/LanguageContext';
 
 interface ProductManagementModalProps {
   products: Product[];
@@ -31,7 +30,6 @@ export default function ProductManagementModal({
   onClose,
   users = []
 }: ProductManagementModalProps) {
-  const { isEnglish: en } = useLanguage();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [showAddEditModal, setShowAddEditModal] = useState(false);
@@ -39,7 +37,6 @@ export default function ProductManagementModal({
 
   // Form State
   const [name, setName] = useState('');
-  const [cebName, setCebName] = useState('');
   const [category, setCategory] = useState<Product['category']>('Produce');
   const [price, setPrice] = useState<number>(100);
   const [eggSizePricesInput, setEggSizePricesInput] = useState<Record<EggSize, string>>({
@@ -49,8 +46,8 @@ export default function ProductManagementModal({
     'Extra Large (XL)': '',
     'Jumbo': ''
   });
-  const [unit, setUnit] = useState('matag kilo');
-  const [quantityAvailable, setQuantityAvailable] = useState('100 ka kilo');
+  const [unit, setUnit] = useState('per kilo');
+  const [quantityAvailable, setQuantityAvailable] = useState('100 kilos');
   const [description, setDescription] = useState('');
   const [specs, setSpecs] = useState('');
   const [stockStatus, setStockStatus] = useState<Product['stockStatus']>('In Stock');
@@ -81,7 +78,7 @@ export default function ProductManagementModal({
       });
       setImageUrl(compressed);
     } catch (error: any) {
-      setImageError(error?.message || (en ? 'Please select a valid image file (PNG, JPG, or WebP).' : 'Palihug pagpili og tinuod nga hulagway (PNG, JPG, o WebP).'));
+      setImageError(error?.message || 'Please select a valid image file (PNG, JPG, or WebP).');
     } finally {
       setIsProcessingImage(false);
     }
@@ -110,12 +107,11 @@ export default function ProductManagementModal({
     if (!canManageProducts) return;
     setEditingProduct(null);
     setName('');
-    setCebName('');
     setCategory('Produce');
     setPrice(100);
     resetEggSizePricesInput();
-    setUnit('matag kilo');
-    setQuantityAvailable('100 ka kilo');
+    setUnit('per kilo');
+    setQuantityAvailable('100 kilos');
     setDescription('');
     setSpecs('');
     setStockStatus('In Stock');
@@ -132,7 +128,6 @@ export default function ProductManagementModal({
   const handleOpenEggSetup = () => {
     setEditingProduct(null);
     setName('Chicken Eggs');
-    setCebName('Itlog sa Manok');
     setCategory('Produce');
     setPrice(0);
     resetEggSizePricesInput();
@@ -163,7 +158,6 @@ export default function ProductManagementModal({
   const handleOpenEdit = (p: Product) => {
     setEditingProduct(p);
     setName(p.name);
-    setCebName(p.cebName || '');
     if (STANDARD_PRODUCT_CATEGORIES.includes(p.category)) {
       setCategory(p.category);
       setOtherCategory('');
@@ -191,18 +185,14 @@ export default function ProductManagementModal({
     e.preventDefault();
     if (!name.trim() || !description.trim()) return;
     if (!hasAttachedImage(imageUrl)) {
-      setImageError(
-        en
-          ? 'A product picture is required. Please upload or attach an image before saving.'
-          : 'Kinahanglan nga naay hulagway ang produkto. Palihug pag-upload og hulagway sa dili pa i-save.'
-      );
+      setImageError('A product picture is required. Please upload or attach an image before saving.');
       return;
     }
 
     const finalCategory = category === 'Other' ? otherCategory.trim() : category.trim();
     if (!finalCategory) return;
 
-    const isEggItem = isEggCatalogProduct({ name, cebName });
+    const isEggItem = isEggCatalogProduct({ name });
     const cleanEggSizePrices = isEggItem ? sanitizeEggSizePrices(eggSizePricesInput) : undefined;
     const configuredSizePrices = cleanEggSizePrices
       ? EGG_SIZES.map((s) => cleanEggSizePrices[s]).filter((v): v is number => typeof v === 'number' && v > 0)
@@ -223,7 +213,7 @@ export default function ProductManagementModal({
       onUpdateProduct({
         ...editingProduct,
         name,
-        cebName,
+        cebName: '',
         category: finalCategory,
         price: resolvedBasePrice,
         eggSizePrices: cleanEggSizePrices,
@@ -244,7 +234,7 @@ export default function ProductManagementModal({
     } else {
       onAddProduct({
         name,
-        cebName,
+        cebName: '',
         category: finalCategory,
         price: resolvedBasePrice,
         eggSizePrices: cleanEggSizePrices,
@@ -279,7 +269,6 @@ export default function ProductManagementModal({
 
   const filteredProducts = products.filter(p => {
     const matchesSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (p.cebName && p.cebName.toLowerCase().includes(searchTerm.toLowerCase())) ||
       p.description.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesCategory =
       selectedCategory === 'All' ||
@@ -301,7 +290,7 @@ export default function ProductManagementModal({
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-bold text-[#1B4332] truncate">
-                {en ? 'Product Catalog' : 'Merkado & Produkto'}
+                Product Catalog
               </h2>
               <p className="text-xs text-[#455C50] font-medium truncate">
                 FAMS • Alegria Farmers Association
@@ -320,7 +309,7 @@ export default function ProductManagementModal({
               <Search className="w-4 h-4 text-[#455C50] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                placeholder={en ? 'Search products...' : 'Pangitaa ang produkto...'}
+                placeholder="Search products..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="form-input pl-10 pr-3 py-2 text-sm text-[#163327]"
@@ -332,14 +321,14 @@ export default function ProductManagementModal({
               onChange={(e) => setSelectedCategory(e.target.value)}
               className="form-control sm:w-auto px-3 py-2 text-sm text-[#163327] shrink-0"
             >
-              <option value="All">{en ? 'All Categories' : 'Tanan Kategoriya'}</option>
-              <option value="Produce">{en ? 'Produce' : 'Produce (Ani)'}</option>
-              <option value="Livestock">{en ? 'Livestock' : 'Livestock (Baboy/Manok)'}</option>
-              <option value="Processed Goods">{en ? 'Processed Goods' : 'Processed Goods'}</option>
-              <option value="Seeds & Fertilizer">{en ? 'Seeds & Fertilizer' : 'Seeds & Fertilizer'}</option>
-              <option value="Coffee & Crops">{en ? 'Coffee & Crops' : 'Coffee & Crops'}</option>
-              <option value="Rental Assets">{en ? 'Rental Assets' : 'Rental Assets'}</option>
-              <option value="Other">{en ? 'Other' : 'Other (Iba pa)'}</option>
+              <option value="All">All Categories</option>
+              <option value="Produce">Produce</option>
+              <option value="Livestock">Livestock</option>
+              <option value="Processed Goods">Processed Goods</option>
+              <option value="Seeds & Fertilizer">Seeds &amp; Fertilizer</option>
+              <option value="Coffee & Crops">Coffee &amp; Crops</option>
+              <option value="Rental Assets">Rental Assets</option>
+              <option value="Other">Other</option>
             </select>
           </div>
 
@@ -352,7 +341,7 @@ export default function ProductManagementModal({
                   className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-md shrink-0"
                 >
                   <Tag className="w-4 h-4" />
-                  <span>{en ? 'Set Egg Price' : 'Itakda ang Presyo sa Itlog'}</span>
+                  <span>Set Egg Price</span>
                 </button>
               )}
               <button
@@ -361,16 +350,14 @@ export default function ProductManagementModal({
                 className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl text-xs font-black transition-all cursor-pointer shadow-md shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>{en ? 'Add Product' : 'Idugang ang Produkto (Add Product)'}</span>
+                <span>Add Product</span>
               </button>
             </div>
           ) : null}
         </div>
 
         <p className="px-4 pt-3 text-xs font-semibold text-[#4A5F57]">
-          {en
-            ? 'Egg listing stock and availability are updated automatically from verified harvests and recorded egg sales. Set its price and unit in the Eggs product details.'
-            : 'Awtomatikong i-update ang stock sa itlog base sa gi-aprubahang ani ug natala nga halin. Ibutang ang presyo ug yunit sa detalye sa produkto nga Itlog.'}
+          Egg listing stock and availability are updated automatically from verified harvests and recorded egg sales. Set its price and unit in the Eggs product details.
         </p>
 
         {/* PRODUCTS GRID / LIST */}
@@ -378,8 +365,8 @@ export default function ProductManagementModal({
           {filteredProducts.length === 0 ? (
             <div className="text-center py-12 bg-white rounded-2xl border border-[#D5CFC1]">
               <Package className="w-12 h-12 text-[#4A5F57] mx-auto mb-3" />
-              <p className="text-sm font-bold text-[#1B4332]">{en ? 'No products found' : 'Walay nakit-an nga produkto'}</p>
-              <p className="text-xs text-[#4A5F57] mt-1">{en ? 'Use "Add Product" to register a new item in the catalog.' : 'I-click ang "Idugang ang Produkto" aron makadugang og bag-ong baligya sa asosasyon.'}</p>
+              <p className="text-sm font-bold text-[#1B4332]">No products found</p>
+              <p className="text-xs text-[#4A5F57] mt-1">Use &ldquo;Add Product&rdquo; to register a new item in the catalog.</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -404,9 +391,6 @@ export default function ProductManagementModal({
                           {product.category}
                         </span>
                         <h3 className="text-sm font-black text-[#1B4332] mt-1">{product.name}</h3>
-                        {product.cebName && (
-                          <p className="text-xs font-semibold text-emerald-700 font-sans">{product.cebName}</p>
-                        )}
                       </div>
 
                       {canManageProducts && (
@@ -435,7 +419,7 @@ export default function ProductManagementModal({
                         <button
                           type="button"
                           onClick={() => {
-                            if (confirm(`Sigurado ka nga gusto nimong idelete ang ${product.name}?`)) {
+                            if (confirm(`Are you sure you want to delete "${product.name}"?`)) {
                               onDeleteProduct(product.id);
                             }
                           }}
@@ -476,12 +460,13 @@ export default function ProductManagementModal({
                       {product.quantityAvailable && (
                         <div className="flex items-center gap-1.5 text-[#1B4332] font-semibold">
                           <Package className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                          <span><strong>{en ? 'Quantity' : 'Kadaghanon (Quantity)'}:</strong> {product.quantityAvailable}</span>
+                          <span><strong>Quantity:</strong> {product.quantityAvailable}</span>
                         </div>
                       )}
                       <div className="flex items-center gap-1.5 text-[#1B4332] font-semibold">
                         <User className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                        <span><strong>{en ? 'Selling Farmer' : 'Mag-uuma (Selling Farmer)'}:</strong> {product.farmerName || product.contactPerson || 'AFA Member'}</span>                      </div>
+                        <span><strong>Selling Farmer:</strong> {product.farmerName || product.contactPerson || 'AFA Member'}</span>
+                      </div>
                       {(product.farmerSitio || product.farmerPhone) && (
                         <div className="flex items-center gap-3 text-[11px] text-[#4A5F57] pl-5">
                           {product.farmerSitio && (
@@ -518,7 +503,7 @@ export default function ProductManagementModal({
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                         product.isPublished ? 'bg-emerald-100 text-emerald-700 border border-emerald-200' : 'bg-slate-200 text-[#4A5F57] border border-slate-300'
                       }`}>
-                        {product.isPublished ? (en ? 'Published' : 'Gimantala (Published)') : 'Draft'}
+                        {product.isPublished ? 'Published' : 'Draft'}
                       </span>
                     </div>
                   </div>
@@ -544,7 +529,7 @@ export default function ProductManagementModal({
             <div className="flex justify-between items-center border-b border-[#E3EFE6] pb-3">
               <h3 className="font-display text-base sm:text-lg font-bold text-[#1B4332] flex items-center gap-2">
                 <ShoppingBag className="w-5 h-5 text-[#C2410C]" />
-                <span>{editingProduct ? 'I-edit ang Produkto' : 'Idugang ang Bag-ong Produkto'}</span>
+                <span>{editingProduct ? 'Edit Product' : 'Add New Product'}</span>
               </h3>
               <button
                 type="button"
@@ -560,7 +545,7 @@ export default function ProductManagementModal({
               {/* REQUIRED PRODUCT PICTURE UPLOAD */}
               <div className="space-y-2">
                 <label className="block text-[#1B4332] font-bold">
-                  {en ? 'Product Picture (Required)' : 'Hulagway sa Produkto (Kinahanglan)'}{' '}
+                  Product Picture (Required){' '}
                   <span className="text-[#C2410C]" aria-hidden="true">*</span>
                 </label>
 
@@ -570,7 +555,7 @@ export default function ProductManagementModal({
                   accept="image/*"
                   onChange={handleProductImageChange}
                   className="hidden"
-                  aria-label={en ? 'Upload product picture' : 'Pag-upload og hulagway sa produkto'}
+                  aria-label="Upload product picture"
                 />
 
                 {imageUrl ? (
@@ -581,7 +566,7 @@ export default function ProductManagementModal({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#2D6A4F] inline-flex items-center gap-1.5">
                         <ImageIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>{en ? 'Picture attached' : 'Naka-attach na ang hulagway'}</span>
+                        <span>Picture attached</span>
                       </span>
                       <div className="flex items-center gap-2">
                         <button
@@ -590,7 +575,7 @@ export default function ProductManagementModal({
                           className="btn-bevel-secondary px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5"
                         >
                           <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{en ? 'Replace Photo' : 'Ilisi ang Hulagway'}</span>
+                          <span>Replace Photo</span>
                         </button>
                         <button
                           type="button"
@@ -601,7 +586,7 @@ export default function ProductManagementModal({
                           className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer inline-flex items-center gap-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{en ? 'Remove' : 'Tangtanga'}</span>
+                          <span>Remove</span>
                         </button>
                       </div>
                     </div>
@@ -641,13 +626,11 @@ export default function ProductManagementModal({
                     </div>
                     <p className="text-sm font-extrabold text-[#1B4332]">
                       {isProcessingImage
-                        ? en ? 'Processing image...' : 'Nag-andam sa hulagway...'
-                        : en ? 'Click or drag & drop a product photo here' : 'Pindota o i-drag ang hulagway sa produkto diri'}
+                        ? 'Processing image...'
+                        : 'Click or drag & drop a product photo here'}
                     </p>
                     <p className="text-xs text-[#455C50] mt-1 font-medium">
-                      {en
-                        ? 'Required • PNG, JPG, or WebP (automatically compressed for fast loading)'
-                        : 'Kinahanglan • PNG, JPG, o WebP (awtomatikong gi-compress)'}
+                      Required • PNG, JPG, or WebP (automatically compressed for fast loading)
                     </p>
                   </div>
                 )}
@@ -661,7 +644,7 @@ export default function ProductManagementModal({
               </div>
 
               <div>
-                <label className="block text-[#1B4332] font-bold mb-1">Pangalan sa Produkto (English Name):</label>
+                <label className="block text-[#1B4332] font-bold mb-1">Product Name:</label>
                 <input
                   type="text"
                   required
@@ -671,20 +654,10 @@ export default function ProductManagementModal({
                 />
               </div>
 
-              <div>
-                <label className="block text-[#1B4332] font-bold mb-1">Visayan / Cebuano Title:</label>
-                <input
-                  type="text"
-                  value={cebName}
-                  onChange={(e) => setCebName(e.target.value)}
-                  className="form-input px-3.5 py-2.5 text-sm"
-                />
-              </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-2">
                   <div>
-                    <label className="block text-[#4A5F57] font-bold mb-1">Kategoriya (Category):</label>
+                    <label className="block text-[#4A5F57] font-bold mb-1">Category:</label>
                     <select
                       value={category}
                       onChange={(e) => {
@@ -693,13 +666,13 @@ export default function ProductManagementModal({
                       }}
                       className="w-full bg-white border border-[#D5CFC1] rounded-xl px-3 py-2 text-[#1B4332] focus:outline-none focus:border-emerald-500"
                     >
-                      <option value="Produce">Produce (Ani)</option>
-                      <option value="Livestock">Livestock (Baboy/Manok)</option>
+                      <option value="Produce">Produce</option>
+                      <option value="Livestock">Livestock</option>
                       <option value="Processed Goods">Processed Goods</option>
-                      <option value="Seeds & Fertilizer">Seeds & Fertilizer</option>
-                      <option value="Coffee & Crops">Coffee & Crops</option>
+                      <option value="Seeds & Fertilizer">Seeds &amp; Fertilizer</option>
+                      <option value="Coffee & Crops">Coffee &amp; Crops</option>
                       <option value="Rental Assets">Rental Assets</option>
-                      <option value="Other">Other (Iba pa — type your own)</option>
+                      <option value="Other">Other (Type your own)</option>
                     </select>
                   </div>
                   {category === 'Other' && (
@@ -725,7 +698,7 @@ export default function ProductManagementModal({
                     onChange={(e) => setStockStatus(e.target.value as any)}
                     className="w-full bg-white border border-[#D5CFC1] rounded-xl px-3 py-2 text-[#1B4332] focus:outline-none focus:border-emerald-500"
                   >
-                    <option value="In Stock">In Stock (Anya ra)</option>
+                    <option value="In Stock">In Stock</option>
                     <option value="Low Stock">Low Stock</option>
                     <option value="Pre-Order">Pre-Order</option>
                     <option value="Out of Stock">Out of Stock</option>
@@ -736,30 +709,28 @@ export default function ProductManagementModal({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[#4A5F57] font-bold mb-1">
-                    {isEggCatalogProduct({ name, cebName })
-                      ? (en ? 'Base / Default Price (PHP):' : 'Base / Default nga Presyo (PHP):')
-                      : 'Presyo (PHP):'}
+                    {isEggCatalogProduct({ name })
+                      ? 'Base / Default Price (PHP):'
+                      : 'Price (PHP):'}
                   </label>
                   <input
                     type="number"
-                    min={isEggCatalogProduct({ name, cebName }) && sanitizeEggSizePrices(eggSizePricesInput) ? 0 : isEggCatalogProduct({ name, cebName }) ? 0.01 : 0}
+                    min={isEggCatalogProduct({ name }) && sanitizeEggSizePrices(eggSizePricesInput) ? 0 : isEggCatalogProduct({ name }) ? 0.01 : 0}
                     step="0.01"
-                    required={!isEggCatalogProduct({ name, cebName }) || !sanitizeEggSizePrices(eggSizePricesInput)}
+                    required={!isEggCatalogProduct({ name }) || !sanitizeEggSizePrices(eggSizePricesInput)}
                     value={price}
                     onChange={(e) => setPrice(Number(e.target.value))}
                     className="w-full bg-white border border-[#D5CFC1] rounded-xl px-3 py-2 text-[#1B4332] focus:outline-none focus:border-emerald-500 font-mono"
                   />
-                  {isEggCatalogProduct({ name, cebName }) && (
+                  {isEggCatalogProduct({ name }) && (
                     <p className="mt-1 text-[10px] font-semibold text-[#4A5F57]">
-                      {en
-                        ? 'Used for unclassified eggs or any size without a specific price below.'
-                        : 'Gamiton para sa wala ma-size nga itlog o gidak-on nga walay laing presyo sa ubos.'}
+                      Used for unclassified eggs or any size without a specific price below.
                     </p>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-[#4A5F57] font-bold mb-1">Unidad (Unit):</label>
+                  <label className="block text-[#4A5F57] font-bold mb-1">Unit:</label>
                   <input
                     type="text"
                     required
@@ -767,25 +738,21 @@ export default function ProductManagementModal({
                     onChange={(e) => setUnit(e.target.value)}
                     className="w-full bg-white border border-[#D5CFC1] rounded-xl px-3 py-2 text-[#1B4332] focus:outline-none focus:border-emerald-500"
                   />
-                  {isEggCatalogProduct({ name, cebName }) && (
+                  {isEggCatalogProduct({ name }) && (
                     <p className="mt-1 text-[10px] font-semibold text-[#4A5F57]">
-                      {en
-                        ? 'Enter a unit such as “per egg” or “per tray”. Public stock is calculated in eggs.'
-                        : 'Ibutang ang yunit sama sa “per egg” o “per tray”. Ang stock sa publiko kwentahon isip gidaghanon sa itlog.'}
+                      Enter a unit such as &ldquo;per egg&rdquo; or &ldquo;per tray&rdquo;. Public stock is calculated in eggs.
                     </p>
                   )}
                 </div>
               </div>
 
-              {isEggCatalogProduct({ name, cebName }) && (
+              {isEggCatalogProduct({ name }) && (
                 <div className="p-3.5 bg-[#EAF4EC] border border-[#1B4332]/20 rounded-2xl space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-extrabold uppercase tracking-wider text-[#1B4332] flex items-center gap-1.5">
                       <Tag className="w-3.5 h-3.5 text-[#2D6A4F]" />
                       <span>
-                        {en
-                          ? `Price Segregation by Egg Size (PHP / ${unit || 'unit'})`
-                          : `Presyo Matag Gidak-on sa Itlog (PHP / ${unit || 'yunit'})`}
+                        {`Price Segregation by Egg Size (PHP / ${unit || 'unit'})`}
                       </span>
                     </span>
                   </div>
@@ -822,7 +789,7 @@ export default function ProductManagementModal({
               )}
 
               <div>
-                <label className="block text-[#4A5F57] font-bold mb-1">Kadaghanon nga Baligya (Quantity Available):</label>
+                <label className="block text-[#4A5F57] font-bold mb-1">Quantity Available:</label>
                 <input
                   type="text"
                   required
@@ -836,13 +803,13 @@ export default function ProductManagementModal({
               <div className="p-3 bg-amber-100 border border-amber-200 rounded-xl space-y-2">
                 <span className="block text-amber-800 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5">
                   <User className="w-3.5 h-3.5 text-amber-700" />
-                  Detalyas sa Mag-uuma nga Nagbaligya (Selling Farmer Contact):
+                  Selling Farmer Contact:
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
                     required
-                    placeholder="Pangalan sa Mag-uuma (Farmer Name)"
+                    placeholder="Farmer Name"
                     value={farmerName}
                     onChange={(e) => setFarmerName(e.target.value)}
                     className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-1.5 text-[#1B4332] focus:outline-none focus:border-amber-500 text-xs"
@@ -852,7 +819,7 @@ export default function ProductManagementModal({
                     onChange={(e) => setFarmerSitio(e.target.value)}
                     className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-1.5 text-[#1B4332] focus:outline-none focus:border-amber-500 text-xs"
                   >
-                    <option value="">Pilia ang Sitio (Official 5 Sitios)</option>
+                    <option value="">Select Sitio (Official 5 Sitios)</option>
                     <option value="Sitio Tapon">Sitio Tapon</option>
                     <option value="Sitio Pundok 1">Sitio Pundok 1</option>
                     <option value="Sitio Pundok 2">Sitio Pundok 2</option>
@@ -861,7 +828,7 @@ export default function ProductManagementModal({
                   </select>                  <input
                     type="text"
                     required
-                    placeholder="Numero sa Telepono (Phone)"
+                    placeholder="Phone Number"
                     value={farmerPhone}
                     onChange={(e) => setFarmerPhone(e.target.value)}
                     className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-1.5 text-[#1B4332] focus:outline-none focus:border-amber-500 text-xs"
@@ -870,11 +837,11 @@ export default function ProductManagementModal({
               </div>
 
               <div>
-                <label className="block text-[#4A5F57] font-bold mb-1">Pahayag / Description:</label>
+                <label className="block text-[#4A5F57] font-bold mb-1">Description:</label>
                 <textarea
                   rows={2}
                   required
-                  placeholder="Mubo nga deskripsyon sa produkto ug mga kaayohan niini..."
+                  placeholder="Short description of the product and its benefits..."
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="w-full bg-white border border-[#D5CFC1] rounded-xl px-3 py-2 text-[#1B4332] focus:outline-none focus:border-emerald-500"
@@ -882,7 +849,7 @@ export default function ProductManagementModal({
               </div>
 
               <div>
-                <label className="block text-[#4A5F57] font-bold mb-1">Especificaciones / Specs (Optional):</label>
+                <label className="block text-[#4A5F57] font-bold mb-1">Specifications / Specs (Optional):</label>
                 <input
                   type="text"
                   value={specs}
@@ -900,7 +867,7 @@ export default function ProductManagementModal({
                   className="rounded bg-white border-[#D5CFC1] text-emerald-600 focus:ring-0 w-4 h-4 cursor-pointer"
                 />
                 <label htmlFor="publish-checkbox" className="text-[#1B4332] font-bold text-xs cursor-pointer">
-                  I-mantala dayon sa Guest Portal ug Member Catalog (Publish)
+                  Publish immediately to Guest Portal and Member Catalog
                 </label>
               </div>
 
@@ -910,16 +877,14 @@ export default function ProductManagementModal({
                   onClick={() => setShowAddEditModal(false)}
                   className="btn-bevel-secondary px-4 py-2.5 rounded-xl font-extrabold cursor-pointer"
                 >
-                  {en ? 'Cancel' : 'Kanselahi'}
+                  Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isProcessingImage}
                   className="btn-bevel-forest px-5 py-2.5 rounded-xl font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  {isProcessingImage
-                    ? (en ? 'Processing photo...' : 'Nag-process sa hulagway...')
-                    : (en ? 'Save Product' : 'I-save ang Produkto')}
+                  {isProcessingImage ? 'Processing photo...' : 'Save Product'}
                 </button>
               </div>
             </form>

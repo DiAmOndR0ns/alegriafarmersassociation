@@ -400,7 +400,7 @@ export default function TreasurerView({
       // A brand-new fund has no ledger yet, so its live balance equals the initial fund.
       currentBalance: initialFund,
       custodian: fundFormCustodian.trim() || resolveOfficerPrefixed(users, 'Treasurer' as OfficerRole),
-      description: fundFormDescription.trim() || 'Opisyal nga pundo sa asosasyon'
+      description: fundFormDescription.trim() || 'Official association fund'
     });
 
     // Set this newly created fund as active in the transaction modal
@@ -706,9 +706,9 @@ export default function TreasurerView({
                   {onDeleteFund && (
                     <button
                       type="button"
-                      title="Tangtangon kining pundo gikan sa database"
+                      title="Remove this fund source from database"
                       onClick={() => {
-                        if (confirm(`Sigurado ka ba nga tangtangon kining tinubdan sa pundo: "${fund.name}"?`)) {
+                        if (confirm(`Are you sure you want to remove this fund source: "${fund.name}"?`)) {
                           onDeleteFund(fund.id);
                         }
                       }}
@@ -936,17 +936,30 @@ export default function TreasurerView({
             </div>
 
             {/* MONTHLY SUMMARY CHIPS */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 pt-1">
               {treasurerAnalytics.months.map((m) => (
-                <div key={m.monthKey} className="bg-white border border-[#B8CDBE] p-3.5 rounded-xl space-y-2 text-sm shadow-sm">
+                <div key={m.monthKey} className="bg-white border border-[#B8CDBE] p-3.5 rounded-xl space-y-2 text-sm shadow-sm min-w-0 overflow-hidden">
                   <span className="font-bold text-[#1B4332] block text-base">{m.shortMonth}</span>
-                  <div className="flex justify-between gap-2 text-sm">
-                    <span className="text-emerald-800 font-mono">Income: +{m.income >= 1000 ? `${(m.income / 1000).toFixed(0)}k` : m.income}</span>
-                    <span className="text-rose-800 font-mono">Expenses: -{m.expenses >= 1000 ? `${(m.expenses / 1000).toFixed(0)}k` : m.expenses}</span>
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2 text-emerald-800">
+                      <span className="font-semibold">Income</span>
+                      <span className="font-mono font-bold tabular-nums whitespace-nowrap">
+                        +{m.income >= 1000 ? `${(m.income / 1000).toFixed(0)}k` : m.income.toLocaleString('en-US')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-rose-800">
+                      <span className="font-semibold">Expenses</span>
+                      <span className="font-mono font-bold tabular-nums whitespace-nowrap">
+                        -{m.expenses >= 1000 ? `${(m.expenses / 1000).toFixed(0)}k` : m.expenses.toLocaleString('en-US')}
+                      </span>
+                    </div>
                   </div>
-                  <div className={`text-sm font-mono font-bold px-2 py-1 rounded text-center ${m.net >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                  <div className={`flex items-center justify-between gap-2 text-xs font-mono font-bold px-2.5 py-1.5 rounded-lg ${m.net >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
                     }`}>
-                    Net: {m.net >= 0 ? '+' : ''}₱{Math.abs(m.net).toLocaleString('en-US')}
+                    <span className="font-sans font-bold">Net</span>
+                    <span className="tabular-nums whitespace-nowrap">
+                      {m.net >= 0 ? '+' : '-'}₱{Math.abs(m.net).toLocaleString('en-US')}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -2471,7 +2484,7 @@ export default function TreasurerView({
                   style={{ color: '#1B4332' }}
                   className="flex-1 py-2.5 text-sm font-bold bg-white hover:bg-[#F5F8F4] border-2 border-[#B8CDBE] hover:border-[#1B4332] rounded-xl transition-all cursor-pointer"
                 >
-                  Kanselahon (Cancel)
+                  Cancel
                 </button>
                 <button
                   type="submit"
@@ -2483,7 +2496,7 @@ export default function TreasurerView({
                 >
                   {txType === 'income' ? <ArrowUpRight className="w-4 h-4" style={{ color: '#ffffff' }} /> : <ArrowDownRight className="w-4 h-4" style={{ color: '#ffffff' }} />}
                   <span>
-                    {txType === 'income' ? 'I-rekord ang Kita (Deposit Income)' : 'I-rekord ang Gasto (Disburse Expense)'}
+                    {txType === 'income' ? 'Record Income (Deposit)' : 'Record Expense (Disburse)'}
                   </span>
                 </button>
               </div>
