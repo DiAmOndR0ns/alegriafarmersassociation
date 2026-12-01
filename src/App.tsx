@@ -5291,6 +5291,19 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              <button
+                id="header-member-approved-ledger-btn"
+                type="button"
+                onClick={() => setShowApprovedLedgerModal(true)}
+                className="bg-[#2D6A4F] hover:bg-[#40916C] text-[#FFF0C2] border border-[#7EC79F]/40 px-2.5 sm:px-3 py-2 rounded-xl font-extrabold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 transition-colors"
+                title="View Auditor-Verified & President-Approved Financial Transactions"
+              >
+                <Coins className="w-4 h-4 shrink-0 text-[#F4C76D]" aria-hidden="true" />
+                <span className="hidden md:inline">Approved Ledger</span>
+                <span className="text-[10px] font-mono bg-[#0F2D24] text-[#D6EFD9] px-1.5 py-0.5 rounded-full">
+                  {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
+                </span>
+              </button>
               <div className="hidden md:block">
                 <OfflineIndicator dbStatus={dbStatus} />
               </div>
@@ -5442,7 +5455,7 @@ export default function App() {
                   Alegria Farmers Association
                 </h1>
                 <span className="hidden sm:inline-flex text-[10px] bg-[#2D6A4F] text-[#FFF0C2] px-2 py-0.5 rounded-full border border-[#7EC79F]/30 font-extrabold font-mono shrink-0">
-                  FAMS Suite
+                  FAMS Dashboard
                 </span>
               </div>
               <p className="brand-subtitle text-xs text-[#D6EFD9] font-medium truncate">
@@ -5555,19 +5568,6 @@ export default function App() {
             })}
 
             <p className="px-3 pt-4 pb-1 text-[11px] font-extrabold uppercase tracking-wider text-[#95D5B2]">System</p>
-            <button
-              id="sidebar-nav-approved-ledger"
-              type="button"
-              onClick={() => setShowApprovedLedgerModal(true)}
-              className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-bold text-left bg-transparent text-[#D6EFD9] border border-transparent hover:bg-white/10 hover:text-white transition-all cursor-pointer"
-              title="View transactions verified by the Auditor and approved by the President"
-            >
-              <Coins className="w-4.5 h-4.5 shrink-0 text-[#F4C76D]" />
-              <span className="truncate">Approved Ledger</span>
-              <span className="ml-auto min-w-6 text-center bg-[#2D6A4F] text-[#FFF0C2] border border-[#7EC79F]/40 text-[11px] font-extrabold px-1.5 py-0.5 rounded-full font-mono">
-                {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
-              </span>
-            </button>
             
 
             <button
