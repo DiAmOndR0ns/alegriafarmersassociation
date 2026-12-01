@@ -19,6 +19,7 @@ import { useEffect, useRef } from 'react';
 import { AssociationActivity, FinancialTransaction, LivestockIgpState, InventoryItem, OfficerRole, OrganizationFund, User } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { getInitialFund } from '../utils/fundBalance';
+import { downloadElementAsPdf } from '../utils/pdfExport';
 
 interface TreasurerFinancialReportProps {
   /** Fiscal year of the statement — defaults to the CURRENT year when omitted. */
@@ -119,8 +120,16 @@ export default function TreasurerFinancialReport({
   const inventoryCount = inventory.reduce((s, i) => s + (i.quantity || 0), 0);
 
   const restoreTitleRef = useRef<(() => void) | null>(null);
+  const rootRef = useRef<HTMLElement | null>(null);
 
   const exportPdf = () => {
+    downloadElementAsPdf(rootRef.current, `AFA-Financial-Statement-${year}`, {
+      orientation: 'portrait',
+      title: `AFA Financial Statement (${year})`,
+    });
+  };
+
+  const printReport = () => {
     const prev = document.title;
     document.title = `AFA-Financial-Statement-${year}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -138,7 +147,7 @@ export default function TreasurerFinancialReport({
   useEffect(() => () => { restoreTitleRef.current?.(); }, []);
 
   return (
-    <main className="document treasurer-report-root">
+    <main ref={rootRef} className="document treasurer-report-root">
       <style>{`
         @page { size: letter; margin: 0.65in; }
         * { box-sizing: border-box; }
@@ -184,6 +193,9 @@ export default function TreasurerFinancialReport({
           )}
           <button type="button" onClick={exportPdf} className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-sm font-black shadow-md cursor-pointer">
             Export PDF
+          </button>
+          <button type="button" onClick={printReport} className="px-4 py-2.5 rounded-xl border border-slate-400 bg-white hover:bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer">
+            Print
           </button>
         </span>
       </div>

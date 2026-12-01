@@ -20,12 +20,13 @@
  * The officers list and member rosters are built from the LIVE system accounts
  * and member records — no hardcoded officers or members.
  */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Member, User, OfficerRole, MembershipPayment } from "../types";
 import { resolveOfficerName, OFFICER_ROLES, OFFICER_ROLE_LABELS } from "../utils/officers";
 import { getSurname } from "../utils/names";
 import { getDerivedMemberStatus } from "../utils/membership";
 import { exportCurrentPageAsPdf } from "../utils/htmlEscape";
+import { downloadElementAsPdf } from "../utils/pdfExport";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -472,6 +473,7 @@ export default function AFAMemberLists({
 
   const membershipYear = requestedYear ?? new Date().getFullYear();
   const resolvedPages = pages ?? buildDefaultPages(users, members, membershipPayments, membershipYear, statusFilter);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   return (
     <div className="afa-root">
@@ -496,7 +498,15 @@ export default function AFAMemberLists({
             <option value="Inactive">Excluded from DOLE Roster (Unpaid Before Jan 31)</option>
           </select>
         </label>
-        <button type="button" onClick={() => exportCurrentPageAsPdf(`AFA-DOLE-Member-Rosters-${membershipYear}`)}>
+        <button
+          type="button"
+          onClick={() =>
+            downloadElementAsPdf(stageRef.current, `AFA-DOLE-Member-Rosters-${membershipYear}`, {
+              orientation: "portrait",
+              title: `AFA DOLE Officers & Member Rosters (${membershipYear})`,
+            })
+          }
+        >
           Export PDF
         </button>
         <button type="button" onClick={() => exportCurrentPageAsPdf(`AFA-DOLE-Member-Rosters-${membershipYear}`)}>
@@ -514,7 +524,7 @@ export default function AFAMemberLists({
         )}
       </div>
 
-      <div className="afa-stage">
+      <div ref={stageRef} className="afa-stage">
         {resolvedPages.map((page, i) => (
           <Sheet
             key={i}

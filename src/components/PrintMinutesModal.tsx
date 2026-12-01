@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Meeting, User, OfficerRole } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { downloadBlobFile } from '../utils/htmlEscape';
+import { downloadElementAsPdf } from '../utils/pdfExport';
 import { Printer, Download, Copy, X, Settings, Check, FileText, Sprout, Landmark } from 'lucide-react';
 
 interface PrintMinutesModalProps {
@@ -204,12 +205,28 @@ Attested by:
             </button>
 
             <button
+              id="export-minutes-pdf-btn"
+              type="button"
+              onClick={() => {
+                const el = document.getElementById('print-area');
+                downloadElementAsPdf(el, `AFA-Meeting-Minutes-${meeting.date}`, {
+                  orientation: 'portrait',
+                  title: `${documentType} (${meeting.date})`,
+                });
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition-all cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
               id="trigger-print-btn"
               onClick={handlePrint}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-black bg-[#1B4332] hover:bg-[#143326] text-white shadow-md transition-all cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print / Save PDF</span>
+              <span>Print</span>
             </button>
 
             <div className="w-[1px] h-6 bg-slate-300 mx-1" />

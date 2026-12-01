@@ -16,6 +16,7 @@ import {
 } from '../utils/eggInventory';
 import { getIgpInventoryStageCount, getIgpInventoryTotal, isIgpStockPurchaseCategory } from '../utils/igpInventory';
 import { openPrintDocument } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 
 interface LivestockMonitorProps {
   state: LivestockIgpState;
@@ -275,11 +276,11 @@ export default function LivestockMonitor({
   const yearTotals = quarters.reduce((t, q) => ({ exp: t.exp + q.exp, rev: t.rev + q.rev, units: t.units + q.units }), { exp: 0, rev: 0, units: 0 });
   const isYearClosed = closedYears.includes(reportYear);
 
-  const printReport = (pdfMode = false) => {
+  const printReport = (downloadPdf = false) => {
     const rows = quarters.map((q) => `<tr><td>${q.name} (${q.label})</td><td>${q.units}</td><td>${peso(q.rev)}</td><td>${peso(q.exp)}</td><td>${peso(q.net)}</td></tr>`).join('');
     const safeProject = esc(selected);
     const projectSlug = String(selected || 'IGP').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'IGP';
-    openPrintDocument(`<!doctype html><html><head><title>${safeProject} – ${reportYear} Report</title>
+    const html = `<!doctype html><html><head><title>${safeProject} – ${reportYear} Report</title>
       <style>body{font-family:Arial,sans-serif;padding:32px;color:#1B4332}h1{font-size:18px;margin:0}p{margin:4px 0 16px;font-size:12px;color:#555}
       table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #ccc;padding:8px;text-align:left}th{background:#EAF4EC}
       tfoot td{font-weight:bold;background:#f7f7f7}</style></head><body>
@@ -287,10 +288,16 @@ export default function LivestockMonitor({
       <p>Quarterly IGP Report • ${reportYear}${isYearClosed ? ' • BOOK CLOSED' : ''}</p>
       <table><thead><tr><th>Quarter</th><th>Units Sold</th><th>Revenue</th><th>Expenses</th><th>Net</th></tr></thead><tbody>${rows}</tbody>
       <tfoot><tr><td>Total</td><td>${yearTotals.units}</td><td>${peso(yearTotals.rev)}</td><td>${peso(yearTotals.exp)}</td><td>${peso(yearTotals.rev - yearTotals.exp)}</td></tr></tfoot></table>
-      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p></body></html>`, {
-      documentTitle: `AFA-IGP-${projectSlug}-${reportYear}-Report`,
-      pdfMode,
-    });
+      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p></body></html>`;
+    const filename = `AFA-IGP-${projectSlug}-${reportYear}-Report`;
+    if (downloadPdf) {
+      downloadHtmlAsPdf(html, filename, {
+        orientation: 'portrait',
+        title: `AFA ${selected} – ${reportYear} Quarterly IGP Report`,
+      });
+      return;
+    }
+    openPrintDocument(html, { documentTitle: filename });
   };
 
   // ---------- Modals State (Create & Edit) ----------

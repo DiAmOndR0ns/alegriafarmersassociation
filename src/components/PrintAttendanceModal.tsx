@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Member, User, OfficerRole, MembershipPayment } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { downloadBlobFile } from '../utils/htmlEscape';
+import { downloadElementAsPdf } from '../utils/pdfExport';
 import { getDerivedMemberStatus } from '../utils/membership';
 import { Printer, Download, Copy, X, Settings, Check, FileText, Sprout, Landmark, Users, Calendar, MapPin } from 'lucide-react';
 
@@ -209,11 +210,26 @@ Attested by:
             </button>
 
             <button
+              type="button"
+              onClick={() => {
+                const el = document.getElementById('print-area');
+                downloadElementAsPdf(el, `AFA-Attendance-Sheet-${meetingDate || 'Blank'}`, {
+                  orientation: 'portrait',
+                  title: `AFA Attendance Sheet (${meetingTitle || 'General Assembly'})`,
+                });
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-white border border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC] transition-all cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
               onClick={handlePrint}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md transition-all cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print / Save PDF</span>
+              <span>Print</span>
             </button>
 
             <div className="w-[1px] h-6 bg-white/20 mx-1" />

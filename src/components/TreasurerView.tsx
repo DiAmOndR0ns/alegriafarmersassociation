@@ -31,6 +31,7 @@ import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { INITIAL_FUNDS, INITIAL_LIVESTOCK_IGP } from '../initialData';
 import FinancialStatement from './FinancialStatement';
 import { exportCurrentPageAsPdf } from '../utils/htmlEscape';
+import { downloadElementAsPdf } from '../utils/pdfExport';
 import { getTreasurerAnalytics } from '../utils/treasurerAnalytics';
 import { getInitialFund } from '../utils/fundBalance';
 import {
@@ -2920,7 +2921,14 @@ export default function TreasurerView({
             <div className="mb-3 flex flex-wrap justify-end gap-2 no-print">
               <button
                 type="button"
-                onClick={() => exportCurrentPageAsPdf(`AFA-Financial-Statement-${new Date().getFullYear()}`)}
+                onClick={() => {
+                  const year = new Date().getFullYear();
+                  const el = document.querySelector<HTMLElement>('.financial-statement-root');
+                  downloadElementAsPdf(el, `AFA-Financial-Statement-${year}`, {
+                    orientation: 'portrait',
+                    title: `AFA Financial Statement (${year})`,
+                  });
+                }}
                 className="rounded-xl bg-[#1B4332] hover:bg-[#143326] px-4 py-2 text-sm font-bold text-white cursor-pointer"
               >
                 Export PDF

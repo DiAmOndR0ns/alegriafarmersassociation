@@ -1,4 +1,5 @@
 import "./president-report.css";
+import { downloadHtmlAsPdf } from "../utils/pdfExport";
 import { useEffect, useMemo, useRef } from "react";
 
 import type {
@@ -393,6 +394,14 @@ export default function PresidentReport({
   const restoreTitleRef = useRef<(() => void) | null>(null);
 
   const exportPdf = () => {
+    downloadHtmlAsPdf(
+      buildPresidentReportPrintHtml(resolvedData),
+      `${resolvedData.org.abbr}-Executive-Report-${resolvedData.year}`,
+      { orientation: "portrait", title: `President's Executive Report (${resolvedData.year})` }
+    );
+  };
+
+  const printReport = () => {
     const prev = document.title;
     document.title = `${resolvedData.org.abbr}-Executive-Report-${resolvedData.year}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -414,7 +423,10 @@ export default function PresidentReport({
   return (
     <div className="pr-root">
       {!hideToolbar && (
-        <div className="pr-toolbar"><button type="button" onClick={exportPdf}>Export PDF</button></div>
+        <div className="pr-toolbar no-print">
+          <button type="button" onClick={exportPdf}>Export PDF</button>
+          <button type="button" onClick={printReport}>Print</button>
+        </div>
       )}
       <ExecutiveOverview d={resolvedData} />
       <Highlights d={resolvedData} />

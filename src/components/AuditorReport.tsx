@@ -1,4 +1,5 @@
 import "./president-report.css";
+import { downloadHtmlAsPdf } from "../utils/pdfExport";
 import { useEffect, useRef } from "react";
 
 import type {
@@ -720,6 +721,14 @@ export default function AuditorReport({
   const restoreTitleRef = useRef<(() => void) | null>(null);
 
   const exportPdf = () => {
+    downloadHtmlAsPdf(
+      buildAuditorReportPrintHtml(data),
+      `AFA-Auditor-Report-${data.year}`,
+      { orientation: "portrait", title: `Auditor's Oversight & Custodial Report (${data.year})` }
+    );
+  };
+
+  const printReport = () => {
     const prev = document.title;
     document.title = `AFA-Auditor-Report-${data.year}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -751,7 +760,10 @@ export default function AuditorReport({
         <div className="pr-toolbar no-print">
           <span>Auditor&apos;s Official Oversight &amp; Custodial Report · {data.year}</span>
           <button type="button" onClick={exportPdf} className="pr-btn">
-            Print / Export PDF
+            Export PDF
+          </button>
+          <button type="button" onClick={printReport} className="pr-btn">
+            Print
           </button>
         </div>
       )}

@@ -13,6 +13,7 @@ import { getInitialFund } from '../utils/fundBalance';
 import PresidentReport, { buildReportData, buildPresidentReportPrintHtml } from './PresidentReport';
 import AuditorOfficialReport, { buildAuditorReportData, buildAuditorReportPrintHtml } from './AuditorReport';
 import { downloadBlobFile, openPrintDocument } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import {
   Printer, Download, X, FileText, ShieldCheck, Coins,
   Wallet, Database, Layers, CheckCircle2, AlertCircle, Eye
@@ -229,8 +230,8 @@ export default function OfficerReportModal({
   // No hardcoded names: documents always reflect the actual delegated officers.
   const getOfficerNameByRole = (r: OfficerRole) => resolveOfficerName(users, r);
 
-  // Printable / PDF report handler
-  const handlePrint = (pdfMode = false) => {
+  // Printable / direct PDF report handler
+  const handlePrint = (downloadPdf = false) => {
     const titleMap: Record<OfficerRole, string> = {
       Treasurer: "TREASURER'S OFFICIAL FINANCIAL & CASH FLOW REPORT",
       Assistant_Treasurer: "ASSISTANT TREASURER'S FINANCIAL & CASH FLOW REPORT",
@@ -253,20 +254,35 @@ export default function OfficerReportModal({
             ? `AFA-Treasurer-Report-${reportPeriod}-${reportAnchorDate}`
             : `AFA-${activeReportRole}-Report-${reportDate}`;
 
-    if (activeReportRole === 'President') {
-      openPrintDocument(buildPresidentReportPrintHtml(presidentReportData), {
-        waitForImages: true,
+    const emitReport = (
+      html: string,
+      opts: { waitForImages?: boolean; orientation?: 'portrait' | 'landscape' } = {}
+    ) => {
+      if (downloadPdf) {
+        downloadHtmlAsPdf(html, pdfFilename, {
+          orientation: opts.orientation,
+          title: docTitle,
+        });
+        return;
+      }
+      openPrintDocument(html, {
+        waitForImages: opts.waitForImages,
         documentTitle: pdfFilename,
-        pdfMode
+      });
+    };
+
+    if (activeReportRole === 'President') {
+      emitReport(buildPresidentReportPrintHtml(presidentReportData), {
+        waitForImages: true,
+        orientation: 'portrait',
       });
       return;
     }
 
     if (activeReportRole === 'Auditor') {
-      openPrintDocument(buildAuditorReportPrintHtml(auditorReportData), {
+      emitReport(buildAuditorReportPrintHtml(auditorReportData), {
         waitForImages: true,
-        documentTitle: pdfFilename,
-        pdfMode
+        orientation: 'portrait',
       });
       return;
     }
@@ -292,7 +308,7 @@ export default function OfficerReportModal({
         reportKind === 'income' ? 'Income only' :
         reportKind === 'expenses' ? 'Expenses only' : 'Livestock sale proceeds';
 
-      openPrintDocument(`<!doctype html>
+      emitReport(`<!doctype html>
         <html>
           <head>
             <title>${escapeHtml(docTitle)} - ${escapeHtml(treasurerReportRange.label)}</title>
@@ -337,7 +353,7 @@ export default function OfficerReportModal({
             ${customRemarks ? `<p><strong>Remarks:</strong> ${escapeHtml(customRemarks).replace(/\n/g, '<br />')}</p>` : ''}
             <p>Generated ${escapeHtml(new Date().toLocaleString())} · Figures are from the registered treasury ledger and livestock records.</p>
           </body>
-        </html>`, { documentTitle: pdfFilename, pdfMode });
+        </html>`, { orientation: 'landscape' });
       return;
     }
 
@@ -624,7 +640,7 @@ export default function OfficerReportModal({
       </div>
     ` : '';
 
-    openPrintDocument(`
+    emitReport(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -696,7 +712,7 @@ export default function OfficerReportModal({
           </div>
         </body>
       </html>
-    `, { documentTitle: pdfFilename, pdfMode });
+    `, { orientation: 'portrait' });
   };
 
   // CSV Export handler

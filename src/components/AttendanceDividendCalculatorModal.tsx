@@ -3,6 +3,7 @@ import { Member, Meeting, LivestockIgpState, User, MembershipPayment } from '../
 import { resolveOfficerName } from '../utils/officers';
 import { getDerivedMemberStatus } from '../utils/membership';
 import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import { 
   DollarSign, Calculator, Printer, CheckCircle, AlertTriangle, FileText,
   Users, Percent, Calendar, Sparkles, TrendingUp, X, Award, ShieldAlert
@@ -138,8 +139,8 @@ export default function AttendanceDividendCalculatorModal({
 
   if (!isOpen) return null;
 
-  const handlePrintPayroll = (pdfMode = false) => {
-    openPrintDocument(`
+  const handlePrintPayroll = (downloadPdf = false) => {
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
@@ -241,10 +242,16 @@ export default function AttendanceDividendCalculatorModal({
           </div>
         </body>
       </html>
-    `, {
-      documentTitle: `AFA-December-Dividend-Payroll-${new Date().getFullYear()}`,
-      pdfMode,
-    });
+    `;
+    const filename = `AFA-December-Dividend-Payroll-${new Date().getFullYear()}`;
+    if (downloadPdf) {
+      downloadHtmlAsPdf(html, filename, {
+        orientation: 'landscape',
+        title: `AFA December Patronage Dividend Payroll (${new Date().getFullYear()})`,
+      });
+      return;
+    }
+    openPrintDocument(html, { documentTitle: filename });
   };
 
   return (

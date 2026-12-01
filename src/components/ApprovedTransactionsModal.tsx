@@ -2,7 +2,8 @@
 import React, { useMemo, useState } from 'react';
 import { FinancialTransaction, AssociationActivity, Meeting } from '../types';
 import { getTransactionReceiptUrls } from '../utils/financialAudit';
-import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
+import { escapeHtml } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import {
   ShieldCheck, CheckCircle, X, Search,
   ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt
@@ -131,7 +132,7 @@ export default function ApprovedTransactionsModal({
       `)
       .join('');
 
-    openPrintDocument(`<!doctype html>
+    const html = `<!doctype html>
       <html>
         <head>
           <title>AFA Approved Financial Transactions Ledger (${escapeHtml(yearLabel)})</title>
@@ -171,9 +172,10 @@ export default function ApprovedTransactionsModal({
             : '<p>No dual-approved transactions match the current filters.</p>'}
           <p class="foot">Generated ${escapeHtml(new Date().toLocaleString())} · Official Dual-Verified Transparency Ledger</p>
         </body>
-      </html>`, {
-      documentTitle: `AFA-Approved-Financial-Ledger-${yearLabel}`,
-      pdfMode: true,
+      </html>`;
+    downloadHtmlAsPdf(html, `AFA-Approved-Financial-Ledger-${yearLabel}`, {
+      orientation: 'landscape',
+      title: `AFA Approved Financial Transactions Ledger (${selectedYear === 'ALL' ? 'All Years' : selectedYear})`,
     });
   };
 
