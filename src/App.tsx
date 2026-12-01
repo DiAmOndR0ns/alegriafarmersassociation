@@ -5454,9 +5454,6 @@ export default function App() {
                 <h1 className="text-[13px] sm:text-base md:text-lg font-extrabold tracking-tight text-white uppercase font-display leading-tight truncate">
                   Alegria Farmers Association
                 </h1>
-                <span className="hidden sm:inline-flex text-[10px] bg-[#2D6A4F] text-[#FFF0C2] px-2 py-0.5 rounded-full border border-[#7EC79F]/30 font-extrabold font-mono shrink-0">
-                  FAMS Dashboard
-                </span>
               </div>
               <p className="brand-subtitle text-xs text-[#D6EFD9] font-medium truncate">
                 {getPrimaryRoleDashboardLabel(currentRole)} • Barangay Alegria, Tuburan
