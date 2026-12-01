@@ -392,22 +392,6 @@ export default function MemberDashboard({
               </span>
             )}
           </button>
-
-          {onOpenApprovedLedger && (
-            <button
-            id="member-open-approved-ledger-btn"
-            type="button"
-            onClick={onOpenApprovedLedger}
-            className="group flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 bg-[#1B4332] hover:bg-[#2D6A4F] text-white border border-[#52B788]/50 shadow-sm ml-auto"
-            title="Tan-awa ang mga transaksyon nga gi-audit sa Auditor ug gi-aprobahan sa Presidente"
-          >
-            <ShieldCheck className="w-4 h-4 shrink-0 text-[#95D5B2]" aria-hidden="true" />
-            <span className="tracking-wide">Approved Financial Ledger</span>
-            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-full font-mono bg-[#0B2219] text-[#E9F5EE] border border-[#95D5B2]/30">
-              {approvedTransactionsCount}
-            </span>
-          </button>
-          )}
         </div>
       </nav>
 
