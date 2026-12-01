@@ -364,13 +364,7 @@ export default function ProductManagementModal({
                 <span>{en ? 'Add Product' : 'Idugang ang Produkto (Add Product)'}</span>
               </button>
             </div>
-          ) : (
-            <span className="text-xs font-bold text-[#455C50] bg-[#EAF4EC] border border-[#1B4332]/20 px-3 py-1.5 rounded-xl">
-              {en
-                ? 'View-only mode (managed by PIO, Treasurer, Auditor, or President)'
-                : 'Tan-aw ra (gidumala sa PIO, Mamahandi, Tig-audit, o Presidente)'}
-            </span>
-          )}
+          ) : null}
         </div>
 
         <p className="px-4 pt-3 text-xs font-semibold text-[#4A5F57]">
