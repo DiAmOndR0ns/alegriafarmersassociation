@@ -1484,27 +1484,27 @@ export default function GuestPortal({
             </span>
           </div>
           <div className="flex flex-col items-center md:items-end gap-2 shrink-0">
-            <span className="inline-flex items-center gap-2 bg-[#123326] px-3.5 py-1.5 rounded-xl border border-[#7EC79F]/30 text-sm font-bold text-[#FFF0C2]">
-              <span className="w-2 h-2 rounded-full bg-[#7EC79F]" aria-hidden="true" />
-              <span>DOLE Reg. No. 2315 • LGU & DA</span>
-            </span>
-            <div className="flex items-center justify-center gap-4">
-              <a
-                href="/about"
-                onClick={handleAboutClick}
-                className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline-offset-4"
-              >
-                {t('Bahin', 'About')}
-              </a>
-              <a
-                href="/privacy"
-                onClick={handlePrivacyClick}
-                className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4"
-              >
-            {t('Privacy Policy', 'Privacy Policy')}
-        </a>
-        </div>
+          <span className="inline-flex items-center gap-2 bg-[#123326] px-3.5 py-1.5 rounded-xl border border-[#7EC79F]/30 text-sm font-bold text-[#FFF0C2]">
+            <span className="w-2 h-2 rounded-full bg-[#7EC79F]" aria-hidden="true" />
+            <span>DOLE Reg. No. 2315 • LGU & DA</span>
+          </span>
+          <div className="flex items-center justify-center gap-4">
+            <a
+              href="/about"
+              onClick={handleAboutClick}
+              className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4"
+            >
+              {t('Bahin', 'About')}
+            </a>
+            <a
+              href="/privacy"
+              onClick={handlePrivacyClick}
+              className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4"
+            >
+              {t('Privacy Policy', 'Privacy Policy')}
+            </a>
           </div>
+        </div>
         </div>
       </footer>
 
