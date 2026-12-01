@@ -731,8 +731,8 @@ export default function MemberDashboard({
                   <span className={`w-2 h-2 rounded-full inline-block ${membershipStanding === 'Paid' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                   <span>
                     {membershipStanding === 'Paid'
-                      ? `Karon nga Status: Bayad na • Apil sa ${currentMembershipYear} Official DOLE Roster${myPayment ? ` · OR ${myPayment.referenceNo || myPayment.id}` : ''}`
-                      : `Karon nga Status: Wala pa mabayran sa dili pa ang Enero 31 — Dili maapil sa ${currentMembershipYear} Official DOLE Roster hangtod mabayran sa Tesorero`}
+                      ? `Current Status: Paid • Included in ${currentMembershipYear} Official DOLE Roster${myPayment ? ` · OR ${myPayment.referenceNo || myPayment.id}` : ''}`
+                      : `Current Status: Not yet paid before January 31 — Will not be included in ${currentMembershipYear} Official DOLE Roster until paid to the Treasurer`}
                   </span>
                 </div>
               </div>
