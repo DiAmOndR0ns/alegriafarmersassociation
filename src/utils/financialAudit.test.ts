@@ -9,9 +9,12 @@ import {
   formatApprovalDateRange,
   getAuditedPendingPresidentTransactions,
   getLiquidationCountdown,
+  getUnauditedReadyForAuditTransactions,
   groupAuditedTransactionsForApproval,
+  groupUnauditedTransactionsForAudit,
   hasAttachedReceipts,
   isAuditChecklistComplete,
+  isTransactionReadyForBatchAudit,
 } from './financialAudit';
 import type { FinancialTransaction } from '../types';
 
@@ -262,5 +265,80 @@ describe('financialAudit utilities', () => {
     expect(formatApprovalDateRange('2026-01-05', '2026-01-20')).toBe('Jan 5, 2026 – Jan 20, 2026');
     expect(formatApprovalDateRange('2026-01-15', '2026-01-15')).toBe('Jan 15, 2026');
     expect(formatApprovalDateRange('', '')).toBe('Date not specified');
+  });
+
+  it('compiles unaudited transactions ready for Auditor group verification while excluding unliquidated expenses', () => {
+    const txs: FinancialTransaction[] = [
+      makeTx({
+        id: 'dues-a',
+        type: 'income',
+        category: 'Membership Dues',
+        amount: 500,
+        date: '2026-01-04',
+        auditedStatus: 'Unaudited',
+      }),
+      makeTx({
+        id: 'dues-b',
+        type: 'income',
+        category: 'Membership Dues',
+        amount: 500,
+        date: '2026-01-18',
+        auditedStatus: 'Unaudited',
+      }),
+      makeTx({
+        id: 'exp-with-receipt',
+        type: 'expense',
+        category: 'Feeds',
+        amount: 2400,
+        date: '2026-01-15',
+        auditedStatus: 'Unaudited',
+        receiptImageUrl: 'data:image/jpeg;base64,abc',
+      }),
+      makeTx({
+        id: 'exp-no-receipt',
+        type: 'expense',
+        category: 'Feeds',
+        amount: 1500,
+        date: '2026-01-16',
+        auditedStatus: 'Unaudited',
+      }),
+      makeTx({
+        id: 'already-audited',
+        type: 'income',
+        category: 'Membership Dues',
+        amount: 500,
+        date: '2026-01-02',
+        auditedStatus: 'Audited',
+      }),
+      makeTx({
+        id: 'already-flagged',
+        type: 'expense',
+        category: 'Feeds',
+        amount: 900,
+        date: '2026-01-03',
+        auditedStatus: 'Flagged',
+        receiptImageUrl: 'data:image/jpeg;base64,xyz',
+      }),
+    ];
+
+    expect(isTransactionReadyForBatchAudit(txs[0])).toBe(true);
+    expect(isTransactionReadyForBatchAudit(txs[2])).toBe(true);
+    expect(isTransactionReadyForBatchAudit(txs[3])).toBe(false);
+    expect(isTransactionReadyForBatchAudit(txs[4])).toBe(false);
+    expect(isTransactionReadyForBatchAudit(txs[5])).toBe(false);
+
+    const ready = getUnauditedReadyForAuditTransactions(txs);
+    expect(ready.map(t => t.id)).toEqual(['dues-a', 'dues-b', 'exp-with-receipt']);
+
+    const groups = groupUnauditedTransactionsForAudit(txs);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].type).toBe('income');
+    expect(groups[0].category).toBe('Membership Dues');
+    expect(groups[0].count).toBe(2);
+    expect(groups[0].totalAmount).toBe(1000);
+    expect(groups[1].type).toBe('expense');
+    expect(groups[1].category).toBe('Feeds');
+    expect(groups[1].count).toBe(1);
+    expect(groups[1].totalAmount).toBe(2400);
   });
 });

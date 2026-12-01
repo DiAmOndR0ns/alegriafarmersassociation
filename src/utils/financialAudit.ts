@@ -383,17 +383,30 @@ export function getAuditedPendingPresidentTransactions(
 }
 
 /**
- * Compiles audited financial transactions awaiting President approval into
- * grouped summaries keyed by transaction type (`income` | `expense`) and
- * category (e.g., all "Membership Dues" entries grouped together).
+ * A transaction is ready for batch Auditor verification when it is currently
+ * Unaudited and either (a) is an income entry (no receipt required) or (b) is
+ * an expense entry that already has at least one official receipt photo attached.
  */
-export function groupAuditedTransactionsForApproval(
+export function isTransactionReadyForBatchAudit(
+  tx: FinancialTransaction | null | undefined
+): boolean {
+  if (!tx || tx.auditedStatus !== 'Unaudited') return false;
+  if (tx.type === 'income') return true;
+  return hasAttachedReceipts(tx);
+}
+
+export function getUnauditedReadyForAuditTransactions(
   transactions: FinancialTransaction[]
+): FinancialTransaction[] {
+  return (Array.isArray(transactions) ? transactions : []).filter(isTransactionReadyForBatchAudit);
+}
+
+function buildTransactionGroupsByTypeAndCategory(
+  items: FinancialTransaction[]
 ): FinancialApprovalGroup[] {
-  const pending = getAuditedPendingPresidentTransactions(transactions);
   const groupMap = new Map<string, FinancialTransaction[]>();
 
-  for (const tx of pending) {
+  for (const tx of items) {
     const rawCategory = (tx.category || 'Uncategorized').trim() || 'Uncategorized';
     const key = `${tx.type}::${rawCategory.toLowerCase()}`;
     const bucket = groupMap.get(key);
@@ -463,6 +476,32 @@ export function groupAuditedTransactionsForApproval(
     if (dateCmp !== 0) return dateCmp;
     return a.category.localeCompare(b.category);
   });
+}
+
+/**
+ * Compiles audited financial transactions awaiting President approval into
+ * grouped summaries keyed by transaction type (`income` | `expense`) and
+ * category (e.g., all "Membership Dues" entries grouped together).
+ */
+export function groupAuditedTransactionsForApproval(
+  transactions: FinancialTransaction[]
+): FinancialApprovalGroup[] {
+  return buildTransactionGroupsByTypeAndCategory(
+    getAuditedPendingPresidentTransactions(transactions)
+  );
+}
+
+/**
+ * Compiles unaudited financial transactions that are ready for Auditor
+ * verification (all unaudited income + unaudited expenses with attached
+ * receipts) into grouped summaries keyed by type and category.
+ */
+export function groupUnauditedTransactionsForAudit(
+  transactions: FinancialTransaction[]
+): FinancialApprovalGroup[] {
+  return buildTransactionGroupsByTypeAndCategory(
+    getUnauditedReadyForAuditTransactions(transactions)
+  );
 }
 
 export function formatApprovalDateRange(earliestDate: string, latestDate: string): string {

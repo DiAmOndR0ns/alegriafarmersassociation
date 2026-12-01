@@ -44,7 +44,9 @@ import {
   computeLiquidationDeadline,
   computeReceiptFingerprint,
   deriveAuditStage,
-  getLocalIsoDate
+  getLocalIsoDate,
+  getTransactionReceiptUrls,
+  isTransactionReadyForBatchAudit
 } from './utils/financialAudit';
 import type { FinancialAuditChecklist } from './types';
 import { generateInitialPassword, getPasswordExpiryStatus, hashPassword as hashPolicyPassword, isLegacyPasswordHash, validatePasswordPolicy } from './utils/passwordPolicy';
@@ -3020,6 +3022,124 @@ export default function App() {
     }
   };
 
+  const handleAuditTransactionsBatch = (
+    ids: string[],
+    notes: string,
+    options?: {
+      groupLabel?: string;
+      checklist?: FinancialAuditChecklist;
+    }
+  ) => {
+    const requestedIds = new Set(ids.filter(Boolean));
+    if (requestedIds.size === 0) return;
+
+    const targetTxs = transactions.filter(
+      t => requestedIds.has(t.id) && isTransactionReadyForBatchAudit(t)
+    );
+    if (targetTxs.length === 0) return;
+
+    if (targetTxs.length === 1) {
+      const single = targetTxs[0];
+      const urls = getTransactionReceiptUrls(single);
+      handleAuditTransaction(
+        single.id,
+        'Audited',
+        notes,
+        single.type === 'expense'
+          ? {
+            receiptNumber: single.receiptNumber,
+            receiptImageUrl: urls[0],
+            additionalReceiptUrls: urls.slice(1),
+            liquidatedAmount: single.liquidatedAmount ?? single.amount,
+            checklist: options?.checklist
+          }
+          : undefined
+      );
+      return;
+    }
+
+    const auditedIdSet = new Set(targetTxs.map(t => t.id));
+    const auditorLabel = `Auditor (${getOfficerName('Auditor')})`;
+    const todayStr = getLocalIsoDate();
+
+    const updated = transactions.map(t => {
+      if (!auditedIdSet.has(t.id)) return t;
+      const urls = getTransactionReceiptUrls(t);
+      const baseApproved = Number(t.approvedAmount ?? t.amount ?? 0);
+      const rawLiquidated = t.type === 'expense' ? (t.liquidatedAmount ?? t.amount) : undefined;
+      const variance =
+        rawLiquidated !== undefined ? computeBudgetVariance(baseApproved, rawLiquidated) : null;
+      const receiptHash =
+        urls.length > 0
+          ? t.receiptHash || computeReceiptFingerprint({
+            receiptUrls: urls,
+            receiptNumber: t.receiptNumber,
+            liquidatedAmount: variance ? variance.liquidatedAmount : baseApproved,
+            transactionId: t.id
+          })
+          : t.receiptHash;
+
+      const nextTx: FinancialTransaction = {
+        ...t,
+        auditId: t.auditId || `audit-${t.id}`,
+        auditorId: currentUser?.id || t.auditorId,
+        auditedStatus: 'Audited',
+        auditedBy: auditorLabel,
+        auditedDate: todayStr,
+        auditNotes: notes,
+        liquidationOpenedDate: t.liquidationOpenedDate || t.date,
+        liquidationDeadline: t.liquidationDeadline || computeLiquidationDeadline(t.date),
+        ...(urls.length > 0
+          ? {
+            receiptImageUrl: urls[0],
+            additionalReceiptUrls: urls.slice(1),
+            receiptHash,
+            receiptSubmittedBy: t.receiptSubmittedBy || auditorLabel,
+            receiptSubmittedDate: t.receiptSubmittedDate || todayStr
+          }
+          : {}),
+        ...(variance
+          ? {
+            approvedAmount: variance.approvedAmount,
+            liquidatedAmount: variance.liquidatedAmount,
+            varianceAmount: variance.varianceAmount
+          }
+          : {}),
+        ...(t.type === 'expense' && options?.checklist ? { auditChecklist: options.checklist } : {})
+      };
+      nextTx.auditStage = deriveAuditStage(nextTx);
+      return nextTx;
+    });
+
+    setTransactions(updated);
+    updateStorage('bafa_transactions', updated);
+
+    const totalAmount = targetTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const labelStr = options?.groupLabel ? `${options.groupLabel} ` : '';
+
+    if (isOnline) {
+      logAction(
+        'Audited & Verified (Compiled)',
+        `Verified ${targetTxs.length} unaudited ${labelStr}records totaling PHP ${totalAmount.toLocaleString()}. Comments: "${notes}"`
+      );
+      showToastMessage(`Audit submitted: ${targetTxs.length} records marked as Audited.`, 'success');
+      pushAllDataToCloud(
+        { financialTransactions: updated.filter(t => auditedIdSet.has(t.id)) },
+        { silent: true, scope: 'auditorReview' }
+      );
+    } else {
+      for (const tx of targetTxs) {
+        addToSyncQueue('update', 'transaction', {
+          id: tx.id,
+          status: 'Audited',
+          notes,
+          desc: `PHP ${tx.amount.toLocaleString()} (${tx.category})`
+        });
+      }
+      showToastMessage(`${targetTxs.length} records audited offline and queued for sync.`, 'success');
+    }
+  };
+
   // AFA IGP HANDLERS
   const handleAddPigExpense = (expData: Omit<IgpExpense, 'id' | 'recordedBy'>) => {
     if (!funds.some(fund => expData.fundSource === `${fund.code} (${fund.name})`)) {
@@ -5848,6 +5968,7 @@ export default function App() {
                     meetings={meetings}
                     livestockIgp={livestockIgp}
                     onAuditTransaction={handleAuditTransaction}
+                    onAuditTransactionsBatch={handleAuditTransactionsBatch}
                     onSubmitReceipt={handleSubmitTransactionReceipt}
                     onOpenReportModal={() => setShowReportModal(true)}
                     inventory={inventory}
