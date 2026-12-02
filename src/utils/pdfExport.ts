@@ -183,7 +183,7 @@ export function buildPdfBytes(doc: PdfDocSpec): Uint8Array {
   const { width: pageW, height: pageH } = PAGE_DIMS[orientation];
   const marginX = 40;
   const marginTop = 42;
-  const marginBottom = 42;
+  const marginBottom = 58;
   const contentW = pageW - marginX * 2;
 
   const pages: string[][] = [];
@@ -493,9 +493,9 @@ export function buildPdfBytes(doc: PdfDocSpec): Uint8Array {
       const maxRoleLines = Math.max(0, ...prepped.map(p => p.roleLines.length));
       const maxBelowLines = Math.max(1, ...prepped.map(p => p.nameLines.length + p.titleLines.length));
       const roleBlockH = maxRoleLines > 0 ? maxRoleLines * 11 + 24 : 28;
-      const belowBlockH = maxBelowLines * 11.5 + 10;
-      ensureSpace(roleBlockH + belowBlockH + 14);
-      cursorY -= 12;
+      const belowBlockH = maxBelowLines * 11.5 + 14;
+      ensureSpace(roleBlockH + belowBlockH + 26);
+      cursorY -= 18;
 
       prepped.forEach((p, idx) => {
         const cx = marginX + idx * colW;
@@ -516,7 +516,7 @@ export function buildPdfBytes(doc: PdfDocSpec): Uint8Array {
           by -= 10.5;
         }
       });
-      cursorY -= roleBlockH + belowBlockH + 6;
+      cursorY -= roleBlockH + belowBlockH + 16;
     }
   }
 

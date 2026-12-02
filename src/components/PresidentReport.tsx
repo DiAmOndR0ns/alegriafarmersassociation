@@ -598,9 +598,9 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
     <meta charset="utf-8" />
     <title>${escapeHtml(d.org.abbr)}-Executive-Report-${d.year}</title>
     <style>
-      @page { size: A4; margin: 0; }
+      @page { size: letter portrait; margin: 14mm 18mm 20mm; }
       body { margin: 0; font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif; color: #111; background: #fff; }
-      .pr-page { width: 210mm; min-height: 296mm; box-sizing: border-box; margin: 0 auto; padding: 16mm 20mm 14mm; display: flex; flex-direction: column; font-size: 11.5pt; break-after: page; }
+      .pr-page { width: 100%; max-width: 210mm; min-height: 0; box-sizing: border-box; margin: 0 auto; padding: 0 0 10mm; display: flex; flex-direction: column; font-size: 11.5pt; break-after: page; }
       .pr-page:last-child { break-after: auto; }
       .pr-head { position: relative; text-align: center; line-height: 1.35; min-height: 26mm; }
       .pr-logo { position: absolute; left: 0; top: 0; width: 28mm; height: auto; }
@@ -623,7 +623,7 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
       .pr-table tbody tr:last-child td { border-bottom: 1.5px solid #111; }
       .pr-table .col-key { width: 42%; font-weight: 600; }
       .pr-table .col-nowrap { white-space: nowrap; }
-      .pr-sign { margin-top: auto; padding-top: 12mm; display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; break-inside: avoid; }
+      .pr-sign { margin-top: 18mm; padding-top: 8mm; padding-bottom: 10mm; display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; break-inside: avoid; }
       .pr-sign > div { flex: 1 1 0; }
       .pr-sign .role { font-size: 10pt; }
       .pr-sign .space { height: 14mm; }

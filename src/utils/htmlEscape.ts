@@ -104,7 +104,7 @@ export function printElementAsDocument(
   ${baseHref}
   <title>${escapeHtml(cleanTitle)}</title>
   <style>
-    @page { size: letter portrait; margin: 0.6in; }
+    @page { size: letter portrait; margin: 0.55in 0.6in 0.75in; }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;

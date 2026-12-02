@@ -137,7 +137,7 @@ export default function TreasurerFinancialReport({
   return (
     <main ref={rootRef} className="document treasurer-report-root">
       <style>{`
-        @page { size: letter portrait; margin: 0.6in; }
+        @page { size: letter portrait; margin: 0.6in 0.6in 0.75in; }
         .treasurer-report-root,
         .treasurer-report-root * { box-sizing: border-box; }
         .treasurer-report-root {
@@ -150,7 +150,7 @@ export default function TreasurerFinancialReport({
           line-height: 1.45;
         }
         .treasurer-report-root .page {
-          padding: 0.35in 0.45in;
+          padding: 0.4in 0.45in 0.6in;
           background: #ffffff;
           margin-bottom: 20px;
           border: 1px solid #e5e7eb;
@@ -231,6 +231,8 @@ export default function TreasurerFinancialReport({
           justify-content: space-between;
           gap: 28px;
           margin-top: 48px;
+          margin-bottom: 18px;
+          padding-bottom: 10px;
           font-size: 11px;
           break-inside: avoid;
           page-break-inside: avoid;

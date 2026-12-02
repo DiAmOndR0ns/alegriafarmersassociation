@@ -482,7 +482,7 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
     .flagged-row { background: #fef2f2; }
     .muted { color: #64748b; font-size: 9pt; }
     .note { font-size: 8.5pt; color: #475569; margin-top: 6px; font-style: italic; }
-    .sigs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 22px; margin-top: 32px; page-break-inside: avoid; }
+    .sigs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 22px; margin-top: 32px; margin-bottom: 24px; padding-bottom: 12px; page-break-inside: avoid; }
     .sig-col { text-align: center; }
     .sig-role { font-size: 8.5pt; color: #475569; margin-bottom: 34px; text-transform: uppercase; }
     .sig-line { border-top: 1px solid #111; padding-top: 4px; font-weight: 700; font-size: 9.5pt; }
