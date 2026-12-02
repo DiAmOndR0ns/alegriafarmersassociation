@@ -34,6 +34,8 @@ export interface PushSyncState {
   membershipPayments?: unknown[];
   membershipYearSnapshots?: unknown[];
   eggHarvests?: unknown[];
+  mortalityLogs?: unknown[];
+  appendMortalityLogs?: boolean;
   livestockIgp?: Record<string, unknown>;
   systemLogs?: unknown[];
   logs?: unknown[];
@@ -294,10 +296,17 @@ export function separateEggHarvestsFromFinancialState(
     : Array.isArray(livestockIgp?.eggHarvests)
       ? livestockIgp.eggHarvests
       : [];
+  const rawMortalityLogs = Array.isArray(safeState.mortalityLogs)
+    ? safeState.mortalityLogs
+    : Array.isArray(livestockIgp?.mortalityLogs)
+      ? livestockIgp.mortalityLogs
+      : [];
   const normalizedRole = role.trim().toLowerCase().replace(/\s+/g, '_');
   const isMember = normalizedRole === 'member';
   const mayUpdateEggWorkflow = normalizedRole === 'auditor' || normalizedRole === 'president' ||
     (normalizedRole === 'vice_president' && hasDelegatedApproval);
+  const mayManageMortalityLogs = normalizedRole === 'auditor' || normalizedRole === 'president' ||
+    normalizedRole === 'vice_president';
 
   for (const key of ['transactions', 'financialTransactions', 'funds', 'organizationFunds', 'livestockIgp']) {
     delete safeState[key];
@@ -356,6 +365,44 @@ export function separateEggHarvestsFromFinancialState(
   } else {
     delete safeState.eggHarvests;
     delete safeState.appendEggHarvests;
+  }
+
+  // Mortality logs: Members/Caretakers may append new mortality entries (immediately deducted);
+  // Auditor, President, and Vice President may manage mortality logs directly.
+  const sanitizeMortalityEntry = (entry: any) => {
+    if (!entry || typeof entry !== 'object') return null;
+    const qty = Math.floor(Number(entry.quantity) || 0);
+    if (qty <= 0 || qty > MAX_EGG_COUNT) return null;
+    if (typeof entry.id !== 'string' || !entry.id.trim()) return null;
+    if (typeof entry.produce !== 'string' || !entry.produce.trim()) return null;
+    if (typeof entry.date !== 'string' || !entry.date.trim()) return null;
+    return {
+      id: entry.id.trim().slice(0, 100),
+      produce: entry.produce.trim().slice(0, 200),
+      stage: typeof entry.stage === 'string' && entry.stage.trim() ? entry.stage.trim().slice(0, 100) : 'General',
+      date: entry.date.trim().slice(0, 50),
+      quantity: qty,
+      cause: typeof entry.cause === 'string' && entry.cause.trim() ? entry.cause.trim().slice(0, 200) : undefined,
+      notes: typeof entry.notes === 'string' && entry.notes.trim() ? entry.notes.trim().slice(0, 1000) : undefined,
+      recordedBy: typeof entry.recordedBy === 'string' && entry.recordedBy.trim()
+        ? entry.recordedBy.trim().slice(0, 200)
+        : (name || 'Caretaker')
+    };
+  };
+
+  if (rawMortalityLogs.length > 0 && isMember) {
+    safeState.mortalityLogs = rawMortalityLogs
+      .map(sanitizeMortalityEntry)
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    safeState.appendMortalityLogs = true;
+  } else if (Array.isArray(safeState.mortalityLogs) && mayManageMortalityLogs) {
+    safeState.mortalityLogs = safeState.mortalityLogs
+      .map(sanitizeMortalityEntry)
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    delete safeState.appendMortalityLogs;
+  } else {
+    delete safeState.mortalityLogs;
+    delete safeState.appendMortalityLogs;
   }
   return safeState;
 }

@@ -310,11 +310,12 @@ export function buildAuditorReportData(params: {
     .filter((h) => h.status === "Audited" || h.status === "Signed")
     .reduce((sum, h) => sum + Number(h.eggCount || 0), 0);
 
-  // Merge normalized livestockInventory with derived counts from stock expenses - sales
+  // Merge normalized livestockInventory with derived counts from stock expenses - sales - mortalities
   const derivedLivestock = deriveIgpLivestockInventory(
     livestockIgp?.expenses || [],
     livestockIgp?.sales || [],
-    livestockIgp?.produces?.[0]
+    livestockIgp?.produces?.[0],
+    livestockIgp?.mortalityLogs || []
   );
   const livestockByProduce = new Map<string, Record<string, number>>();
   for (const item of livestockIgp?.livestockInventory || []) {

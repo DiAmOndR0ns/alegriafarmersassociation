@@ -146,7 +146,8 @@ export default async function handler(req: any, res: any) {
                 'Medium': 0,
                 'Large': 0,
                 'Extra Large (XL)': 0,
-                'Jumbo': 0
+                'Jumbo': 0,
+                'Cracked / Slightly Broken': 0
               },
               eggSizePrices: sanitizeEggSizePrices(eggProduct.eggSizePrices),
               unsegregatedEggCount: 0

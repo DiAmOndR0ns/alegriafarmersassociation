@@ -44,7 +44,8 @@ export default function ProductManagementModal({
     'Medium': '',
     'Large': '',
     'Extra Large (XL)': '',
-    'Jumbo': ''
+    'Jumbo': '',
+    'Cracked / Slightly Broken': ''
   });
   const [unit, setUnit] = useState('per kilo');
   const [quantityAvailable, setQuantityAvailable] = useState('100 kilos');
@@ -99,7 +100,8 @@ export default function ProductManagementModal({
       'Medium': clean?.['Medium'] ? String(clean['Medium']) : '',
       'Large': clean?.['Large'] ? String(clean['Large']) : '',
       'Extra Large (XL)': clean?.['Extra Large (XL)'] ? String(clean['Extra Large (XL)']) : '',
-      'Jumbo': clean?.['Jumbo'] ? String(clean['Jumbo']) : ''
+      'Jumbo': clean?.['Jumbo'] ? String(clean['Jumbo']) : '',
+      'Cracked / Slightly Broken': clean?.['Cracked / Slightly Broken'] ? String(clean['Cracked / Slightly Broken']) : ''
     });
   };
 
@@ -442,10 +444,15 @@ export default function ProductManagementModal({
                         {EGG_SIZES.map((size) => {
                           const sizePrice = product.eggSizePrices?.[size];
                           if (!sizePrice || sizePrice <= 0) return null;
+                          const isCracked = size === 'Cracked / Slightly Broken';
                           return (
                             <span
                               key={size}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-black bg-[#EAF4EC] text-[#1B4332] border border-[#1B4332]/20"
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-black border ${
+                                isCracked
+                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                  : 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/20'
+                              }`}
                             >
                               <span>{EGG_SIZE_SHORT_LABELS[size]}:</span>
                               <span className="font-mono text-[#C2410C]">₱{sizePrice.toLocaleString()}</span>
@@ -756,34 +763,51 @@ export default function ProductManagementModal({
                       </span>
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                    {EGG_SIZES.map((size) => (
-                      <div key={size} className="bg-white border border-[#D5CFC1] rounded-xl p-2">
-                        <label className="block text-[11px] font-extrabold text-[#1B4332] mb-1 truncate" title={size}>
-                          {size}
-                        </label>
-                        <div className="relative">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-[#4A5F57]">
-                            ₱
-                          </span>
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            placeholder={price > 0 ? String(price) : '0.00'}
-                            value={eggSizePricesInput[size]}
-                            onChange={(e) =>
-                              setEggSizePricesInput((prev) => ({
-                                ...prev,
-                                [size]: e.target.value
-                              }))
-                            }
-                            aria-label={`${size} price`}
-                            className="w-full bg-[#FAF8F5] border border-[#D5CFC1] rounded-lg pl-6 pr-2 py-1.5 text-xs font-mono font-bold text-[#1B4332] focus:outline-none focus:border-emerald-600"
-                          />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {EGG_SIZES.map((size) => {
+                      const isCracked = size === 'Cracked / Slightly Broken';
+                      return (
+                        <div
+                          key={size}
+                          className={`rounded-xl p-2 border ${
+                            isCracked ? 'bg-amber-50/90 border-amber-300' : 'bg-white border-[#D5CFC1]'
+                          }`}
+                        >
+                          <label
+                            className={`block text-[11px] font-extrabold mb-1 truncate ${
+                              isCracked ? 'text-amber-900' : 'text-[#1B4332]'
+                            }`}
+                            title={isCracked ? 'Cracked / Slightly Broken (Discounted)' : size}
+                          >
+                            {isCracked ? 'Cracked (Discounted)' : size}
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-[#4A5F57]">
+                              ₱
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              placeholder={isCracked ? 'Lower price' : (price > 0 ? String(price) : '0.00')}
+                              value={eggSizePricesInput[size]}
+                              onChange={(e) =>
+                                setEggSizePricesInput((prev) => ({
+                                  ...prev,
+                                  [size]: e.target.value
+                                }))
+                              }
+                              aria-label={`${size} price`}
+                              className={`w-full border rounded-lg pl-6 pr-2 py-1.5 text-xs font-mono font-bold focus:outline-none ${
+                                isCracked
+                                  ? 'bg-white border-amber-300 text-amber-950 focus:border-amber-600'
+                                  : 'bg-[#FAF8F5] border-[#D5CFC1] text-[#1B4332] focus:border-emerald-600'
+                              }`}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

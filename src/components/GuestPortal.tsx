@@ -79,6 +79,7 @@ const EMPTY_EGG_SIZE_BREAKDOWN = {
   'Large': 0,
   'Extra Large (XL)': 0,
   'Jumbo': 0,
+  'Cracked / Slightly Broken': 0,
 } as const;
 
 export const getPublishedProducts = (products: PublicProduct[], livestockIgp?: LivestockIgpState) => {
@@ -1141,13 +1142,19 @@ export default function GuestPortal({
                             {EGG_SIZES.map((size) => {
                               const count = prod.eggSizeBreakdown?.[size] || 0;
                               const sizePrice = getEggSizePrice(prod, size);
+                              const isCracked = size === 'Cracked / Slightly Broken';
                               return (
                                 <span
                                   key={size}
+                                  title={isCracked ? 'Cracked / Slightly Broken (Discounted)' : size}
                                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-extrabold border ${
-                                    count > 0
-                                      ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
-                                      : 'bg-[#F4F1EA] text-[#6E7E75] border-[#D5CFC1]'
+                                    isCracked
+                                      ? count > 0
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                        : 'bg-[#F4F1EA] text-[#6E7E75] border-[#D5CFC1]'
+                                      : count > 0
+                                        ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
+                                        : 'bg-[#F4F1EA] text-[#6E7E75] border-[#D5CFC1]'
                                   }`}
                                 >
                                   <span>{EGG_SIZE_SHORT_LABELS[size]}:</span>
@@ -1547,31 +1554,45 @@ export default function GuestPortal({
                     <h4 className="portal-meta text-sm font-extrabold uppercase tracking-wider text-[#455C50]">
                       Egg Sizes, Availability &amp; Prices
                     </h4>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {EGG_SIZES.map((size) => {
                         const count = selectedProductModal.eggSizeBreakdown?.[size] || 0;
                         const sizePrice = getEggSizePrice(selectedProductModal, size);
+                        const isCracked = size === 'Cracked / Slightly Broken';
                         return (
                           <div
                             key={size}
                             className={`rounded-xl px-3 py-2 text-center border ${
-                              count > 0
-                                ? 'bg-[#EAF4EC] border-[#1B4332]/25'
-                                : 'bg-[#FAF8F5] border-[#E5DEC9] opacity-80'
+                              isCracked
+                                ? count > 0
+                                  ? 'bg-amber-50 border-amber-300'
+                                  : 'bg-[#FAF8F5] border-[#E5DEC9] opacity-80'
+                                : count > 0
+                                  ? 'bg-[#EAF4EC] border-[#1B4332]/25'
+                                  : 'bg-[#FAF8F5] border-[#E5DEC9] opacity-80'
                             }`}
                           >
                             <span className={`block text-[11px] font-extrabold uppercase ${
-                              count > 0 ? 'text-[#2D6A4F]' : 'text-[#6E7E75]'
+                              isCracked
+                                ? count > 0 ? 'text-amber-900' : 'text-[#6E7E75]'
+                                : count > 0 ? 'text-[#2D6A4F]' : 'text-[#6E7E75]'
                             }`}>
-                              {size}
+                              {isCracked ? 'Cracked / Slightly Broken' : size}
                             </span>
+                            {isCracked && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-black uppercase tracking-wider">
+                                Discounted
+                              </span>
+                            )}
                             {sizePrice !== undefined && (
                               <span className="block text-sm font-extrabold font-mono text-[#C2410C] mt-0.5">
                                 ₱{sizePrice.toLocaleString()}
                               </span>
                             )}
                             <span className={`block text-xs font-extrabold font-mono mt-0.5 ${
-                              count > 0 ? 'text-[#1B4332]' : 'text-[#6E7E75]'
+                              isCracked
+                                ? count > 0 ? 'text-amber-950' : 'text-[#6E7E75]'
+                                : count > 0 ? 'text-[#1B4332]' : 'text-[#6E7E75]'
                             }`}>
                               {count.toLocaleString()} pcs
                             </span>

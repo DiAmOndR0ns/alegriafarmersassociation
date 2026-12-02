@@ -378,6 +378,7 @@ export const EGG_SIZES = [
   'Large',
   'Extra Large (XL)',
   'Jumbo',
+  'Cracked / Slightly Broken',
 ] as const;
 
 export type EggSize = typeof EGG_SIZES[number];
@@ -471,11 +472,23 @@ export interface OrganizationFund {
   lastUpdated: string;
 }
 
+export interface LivestockMortalityLog {
+  id: string;
+  produce: string; // e.g. "Poultry Raising (RTL)", "Swine Raising (Baboyan)"
+  stage?: IgpStage; // e.g. "RTL", "Fattening", "General"
+  date: string; // YYYY-MM-DD
+  quantity: number; // number of heads/birds that died
+  cause?: string; // e.g. "Heat Stress", "Illness / Disease", "Predator", "Injury", "Unknown"
+  notes?: string;
+  recordedBy: string;
+}
+
 export interface LivestockIgpState {
   livestockInventory?: IgpLivestockInventory[];
   produces?: string[]; // Dynamic list of produce projects, e.g. ["Livestock", "Chairs Rental (Abang sa Lingkoranan)", "Sacks Rental (Abang sa Sako)", "Poultry Raising"]
   expenses: IgpExpense[];
   sales: IgpSale[];
+  mortalityLogs?: LivestockMortalityLog[]; // Chicken / livestock deaths — automatically deducted from live headcount
   /** @deprecated Legacy chore-log field — superseded by the eggHarvests collection. */
   choreLogs?: EggHarvestLog[];
   eggHarvests?: EggHarvestLog[]; // Daily chicken-egg harvest submissions (member → Auditor → President)

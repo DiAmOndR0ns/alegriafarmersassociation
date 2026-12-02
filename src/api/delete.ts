@@ -16,13 +16,13 @@ function assertEntityDeletePermission(actorRole: string, table: string | undefin
   if (isSecretaryRole(actorRole) && ['members', 'pending_members', 'users', 'meetings', 'resolutions'].includes(table)) {
     return;
   }
-  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members'].includes(table)) {
+  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members', 'afa_igp_mortalities'].includes(table)) {
     return;
   }
   if (normalizedRole === 'pio' && ['announcements', 'activities', 'achievements', 'products'].includes(table)) {
     return;
   }
-  if (normalizedRole === 'auditor' && ['inventory'].includes(table)) {
+  if (normalizedRole === 'auditor' && ['inventory', 'afa_igp_mortalities'].includes(table)) {
     return;
   }
   throw new Error('President access is required for deletion.');

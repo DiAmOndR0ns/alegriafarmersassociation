@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { EggHarvestLog, FundChannel, IgpLivestockInventory, IgpSale } from '../types';
+import { EggHarvestLog, FundChannel, IgpLivestockInventory, IgpSale, LivestockMortalityLog } from '../types';
 import {
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
@@ -707,6 +707,17 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS large_count INTEGER NOT NULL DEFAULT 0; `,
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS xl_count INTEGER NOT NULL DEFAULT 0; `,
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS jumbo_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS cracked_count INTEGER NOT NULL DEFAULT 0; `,
+    `CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
+    id VARCHAR(100) PRIMARY KEY,
+    produce TEXT NOT NULL,
+    stage TEXT,
+    date VARCHAR(50),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    cause TEXT,
+    notes TEXT,
+    recorded_by TEXT
+  ); `,
     `DO $$
       BEGIN
         IF EXISTS (
@@ -916,6 +927,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS large_price NUMERIC; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS xl_price NUMERIC; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS jumbo_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS cracked_price NUMERIC; `,
     `DO $$
       BEGIN
         IF EXISTS (
@@ -1325,6 +1337,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     large_count INTEGER NOT NULL DEFAULT 0,
     xl_count INTEGER NOT NULL DEFAULT 0,
     jumbo_count INTEGER NOT NULL DEFAULT 0,
+    cracked_count INTEGER NOT NULL DEFAULT 0,
     notes TEXT,
     status VARCHAR(50) NOT NULL DEFAULT 'Pending Audit',
     audited_by TEXT,
@@ -1333,6 +1346,18 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     signed_by TEXT,
     signed_date VARCHAR(50),
     signature_remarks TEXT
+  );
+  `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
+    id VARCHAR(100) PRIMARY KEY,
+    produce TEXT NOT NULL,
+    stage TEXT,
+    date VARCHAR(50),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    cause TEXT,
+    notes TEXT,
+    recorded_by TEXT
   );
   `);
     await client.query(`
@@ -1365,6 +1390,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     large_price NUMERIC,
     xl_price NUMERIC,
     jumbo_price NUMERIC,
+    cracked_price NUMERIC,
     quantity_available VARCHAR(100),
     stock_status VARCHAR(50),
     farmer_name TEXT,
@@ -1676,7 +1702,11 @@ export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   delegation_request: 'delegation_requests', delegation_requests: 'delegation_requests',
   membershippayment: 'membership_payments', membershippayments: 'membership_payments',
   membership_payment: 'membership_payments', membership_payments: 'membership_payments',
-  afa_igp: 'afa_igp', afaigp: 'afa_igp', igp: 'afa_igp', systemlog: 'system_logs', systemlogs: 'system_logs', log: 'system_logs', logs: 'system_logs'
+  afa_igp: 'afa_igp', afaigp: 'afa_igp', igp: 'afa_igp',
+  mortality: 'afa_igp_mortalities', mortalities: 'afa_igp_mortalities',
+  mortalitylog: 'afa_igp_mortalities', mortalitylogs: 'afa_igp_mortalities',
+  afa_igp_mortality: 'afa_igp_mortalities', afa_igp_mortalities: 'afa_igp_mortalities',
+  systemlog: 'system_logs', systemlogs: 'system_logs', log: 'system_logs', logs: 'system_logs'
 };
 
 export function lookupEntityTable(entity: string): string | undefined {
@@ -1900,7 +1930,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       { sql: 'SELECT * FROM delegation_requests ORDER BY requested_date DESC', safe: true },
       { sql: 'SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC', safe: true },
       { sql: 'SELECT * FROM membership_year_snapshots ORDER BY year DESC', safe: true },
-      { sql: 'SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC', safe: true }
+      { sql: 'SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC', safe: true },
+      { sql: 'SELECT * FROM afa_igp_mortalities ORDER BY date DESC, id ASC', safe: true }
     ];
 
     // On a real pg.Pool, dispatch queries via `pool.query` so pg-pool distributes
@@ -1940,7 +1971,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       delRes,
       payRes,
       snapRes,
-      auditsRes
+      auditsRes,
+      igpMortalityRows
     ] = queryResults;
     const hogRes = hogQuery.rows.length > 0 ? hogQuery : await runQuery('SELECT * FROM afa_igp LIMIT 1');
 
@@ -2018,6 +2050,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       produces: string[];
       expenses: any[];
       sales: any[];
+      mortalityLogs: LivestockMortalityLog[];
       choreLogs: any[];
       eggHarvests: any[];
       closedYears: any[];
@@ -2026,10 +2059,22 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       produces: [],
       expenses: [],
       sales: [],
+      mortalityLogs: [],
       choreLogs: [],
       eggHarvests: [],
       closedYears: []
     };
+
+    const normalizedMortalities: LivestockMortalityLog[] = (igpMortalityRows?.rows || []).map((r) => ({
+      id: r.id,
+      produce: r.produce || 'Poultry Raising (RTL)',
+      ...(r.stage ? { stage: r.stage } : {}),
+      date: r.date || '',
+      quantity: Math.max(0, Math.floor(Number(r.quantity || 0))),
+      ...(r.cause ? { cause: r.cause } : {}),
+      ...(r.notes ? { notes: r.notes } : {}),
+      recordedBy: r.recorded_by || ''
+    }));
 
     const normalizedSales: IgpSale[] = igpSalesRows.rows.map((r) => {
       const parsedEggSize = normalizeEggSize(r.egg_size);
@@ -2096,6 +2141,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
           Array.isArray(row.expenses) ? row.expenses.map(normalizeLegacyIgpExpense) : []
         ),
         sales: mergeIgpRecords(normalizedSales, Array.isArray(row.sales) ? row.sales.map(normalizeLegacyIgpSale) : []),
+        mortalityLogs: normalizedMortalities,
         choreLogs: mergeIgpRecords(normalizedHarvests, Array.isArray(row.chore_logs) ? row.chore_logs : []),
         eggHarvests: mergeIgpRecords(normalizedHarvests, Array.isArray(row.chore_logs) ? row.chore_logs : []),
         closedYears: row.closed_years || []
@@ -2104,6 +2150,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       hogState.livestockInventory = normalizedLivestock;
       hogState.expenses = mergeIgpExpenses(igpExpenseRows.rows);
       hogState.sales = normalizedSales;
+      hogState.mortalityLogs = normalizedMortalities;
       hogState.choreLogs = normalizedHarvests;
       hogState.eggHarvests = normalizedHarvests;
     }
@@ -2600,25 +2647,27 @@ async function saveIgpHarvests(
     const largeCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Large'] || 0)));
     const xlCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Extra Large (XL)'] || 0)));
     const jumboCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Jumbo'] || 0)));
+    const crackedCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Cracked / Slightly Broken'] || 0)));
     await client.query(`
       INSERT INTO afa_igp_harvests(
     id, produce, date, time, collected_by, egg_count,
-    small_count, medium_count, large_count, xl_count, jumbo_count,
+    small_count, medium_count, large_count, xl_count, jumbo_count, cracked_count,
     notes, status,
     audited_by, audited_date, audit_remarks, signed_by, signed_date, signature_remarks
   )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
       ON CONFLICT (id) DO UPDATE SET
   produce = COALESCE(EXCLUDED.produce, afa_igp_harvests.produce),
     date = EXCLUDED.date,
     time = EXCLUDED.time,
     collected_by = EXCLUDED.collected_by,
     egg_count = EXCLUDED.egg_count,
-    small_count = CASE WHEN $20::boolean THEN EXCLUDED.small_count ELSE afa_igp_harvests.small_count END,
-    medium_count = CASE WHEN $20::boolean THEN EXCLUDED.medium_count ELSE afa_igp_harvests.medium_count END,
-    large_count = CASE WHEN $20::boolean THEN EXCLUDED.large_count ELSE afa_igp_harvests.large_count END,
-    xl_count = CASE WHEN $20::boolean THEN EXCLUDED.xl_count ELSE afa_igp_harvests.xl_count END,
-    jumbo_count = CASE WHEN $20::boolean THEN EXCLUDED.jumbo_count ELSE afa_igp_harvests.jumbo_count END,
+    small_count = CASE WHEN $21::boolean THEN EXCLUDED.small_count ELSE afa_igp_harvests.small_count END,
+    medium_count = CASE WHEN $21::boolean THEN EXCLUDED.medium_count ELSE afa_igp_harvests.medium_count END,
+    large_count = CASE WHEN $21::boolean THEN EXCLUDED.large_count ELSE afa_igp_harvests.large_count END,
+    xl_count = CASE WHEN $21::boolean THEN EXCLUDED.xl_count ELSE afa_igp_harvests.xl_count END,
+    jumbo_count = CASE WHEN $21::boolean THEN EXCLUDED.jumbo_count ELSE afa_igp_harvests.jumbo_count END,
+    cracked_count = CASE WHEN $21::boolean THEN EXCLUDED.cracked_count ELSE afa_igp_harvests.cracked_count END,
     notes = EXCLUDED.notes,
     status = EXCLUDED.status,
     audited_by = EXCLUDED.audited_by,
@@ -2639,6 +2688,7 @@ async function saveIgpHarvests(
       largeCount,
       xlCount,
       jumboCount,
+      crackedCount,
       cleanText(harvest.notes, 2000),
       cleanText(harvest.status, 50) || 'Pending Audit',
       cleanText(harvest.auditedBy, 200),
@@ -2649,6 +2699,50 @@ async function saveIgpHarvests(
       cleanText(harvest.signatureRemarks, 2000),
       hasBreakdown
     ]);
+  }
+}
+
+async function saveIgpMortalities(
+  client: pg.PoolClient,
+  mortalities: LivestockMortalityLog[],
+  options: { appendOnly?: boolean } = {}
+) {
+  const ids: string[] = [];
+  for (const entry of mortalities) {
+    if (typeof entry?.id !== 'string' || !entry.id.trim()) {
+      throw new Error('Cannot sync IGP mortality log without a valid id');
+    }
+    const produce = cleanText(entry.produce, 200) || 'Poultry Raising (RTL)';
+    const qty = Math.max(0, Math.floor(cleanNumber(entry.quantity)));
+    if (qty <= 0) continue;
+    ids.push(entry.id);
+    await client.query(`
+      INSERT INTO afa_igp_mortalities(
+        id, produce, stage, date, quantity, cause, notes, recorded_by
+      )
+      VALUES($1, $2, $3, $4, $5, $6, $7, $8)
+      ON CONFLICT (id) DO UPDATE SET
+        produce = EXCLUDED.produce,
+        stage = EXCLUDED.stage,
+        date = EXCLUDED.date,
+        quantity = EXCLUDED.quantity,
+        cause = EXCLUDED.cause,
+        notes = EXCLUDED.notes,
+        recorded_by = EXCLUDED.recorded_by;
+    `, [
+      entry.id,
+      produce,
+      cleanText(entry.stage, 100) || 'General',
+      cleanDateString(entry.date, 50),
+      qty,
+      cleanText(entry.cause, 200),
+      cleanText(entry.notes, 2000),
+      cleanText(entry.recordedBy, 200) || 'Officer'
+    ]);
+  }
+
+  if (!options.appendOnly) {
+    await client.query('DELETE FROM afa_igp_mortalities WHERE NOT (id = ANY($1::varchar[]))', [ids]);
   }
 }
 
@@ -3446,7 +3540,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         ? deriveIgpLivestockInventory(
           state.livestockIgp.expenses,
           Array.isArray(state.livestockIgp.sales) ? state.livestockIgp.sales : [],
-          state.livestockIgp.produces?.[0]
+          state.livestockIgp.produces?.[0],
+          Array.isArray(state.livestockIgp.mortalityLogs) ? state.livestockIgp.mortalityLogs : []
         )
         : [];
       const livestockInventory = (() => {
@@ -3491,6 +3586,9 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       if (Array.isArray(state.livestockIgp.sales)) {
         await saveIgpSales(client, state.livestockIgp.sales);
       }
+      if (Array.isArray(state.livestockIgp.mortalityLogs)) {
+        await saveIgpMortalities(client, state.livestockIgp.mortalityLogs);
+      }
       if (eggHarvests && eggHarvests.length > 0) await saveIgpHarvests(client, eggHarvests);
       console.log('[DB DEBUG] AFA IGP state saved');
     }
@@ -3503,6 +3601,48 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         eggHarvests = eggHarvests.filter((harvest: any) => !existingIds.has(harvest?.id));
       }
       await saveIgpHarvests(client, eggHarvests);
+    }
+
+    if (Array.isArray(state.mortalityLogs) && !state.livestockIgp) {
+      let mortalityLogs = state.mortalityLogs;
+      const appendOnly = Boolean(state.appendMortalityLogs);
+      if (appendOnly) {
+        const existing = await client.query('SELECT id FROM afa_igp_mortalities');
+        const existingIds = new Set(existing.rows.map((row: any) => row?.id));
+        mortalityLogs = mortalityLogs.filter((entry: any) => !existingIds.has(entry?.id));
+      }
+      await saveIgpMortalities(client, mortalityLogs, { appendOnly });
+      // Immediately recompute normalized live headcounts so mortalities logged by
+      // Caretakers, Auditor, or President automatically deduct in afa_igp_livestocks.
+      const [expRows, saleRows, mortRows] = await Promise.all([
+        client.query('SELECT * FROM afa_igp_expenses'),
+        client.query('SELECT * FROM afa_igp_sales'),
+        client.query('SELECT * FROM afa_igp_mortalities')
+      ]);
+      const dbExpenses = mergeIgpExpenses(expRows.rows);
+      const dbSales: IgpSale[] = saleRows.rows.map((r: any) => ({
+        id: r.id,
+        produce: r.produce,
+        stage: r.stage,
+        date: r.date || '',
+        quantity: Number(r.quantity || 0),
+        revenue: Number(r.revenue || 0),
+        recordedBy: r.recorded_by || ''
+      }));
+      const dbMorts: LivestockMortalityLog[] = mortRows.rows.map((r: any) => ({
+        id: r.id,
+        produce: r.produce || 'Poultry Raising (RTL)',
+        stage: r.stage || 'General',
+        date: r.date || '',
+        quantity: Math.max(0, Math.floor(Number(r.quantity || 0))),
+        cause: r.cause || undefined,
+        notes: r.notes || undefined,
+        recordedBy: r.recorded_by || ''
+      }));
+      const recomputed = deriveIgpLivestockInventory(dbExpenses, dbSales, undefined, dbMorts);
+      if (recomputed.length > 0) {
+        await saveIgpLivestock(client, recomputed);
+      }
     }
 
     // 6. System Logs
@@ -3544,10 +3684,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         await client.query(`
           INSERT INTO products(
             id, name, ceb_name, category, description, unit, price,
-            small_price, medium_price, large_price, xl_price, jumbo_price,
+            small_price, medium_price, large_price, xl_price, jumbo_price, cracked_price,
             quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
           )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     ceb_name = EXCLUDED.ceb_name,
@@ -3560,6 +3700,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     large_price = EXCLUDED.large_price,
     xl_price = EXCLUDED.xl_price,
     jumbo_price = EXCLUDED.jumbo_price,
+    cracked_price = EXCLUDED.cracked_price,
     quantity_available = EXCLUDED.quantity_available,
     stock_status = EXCLUDED.stock_status,
     farmer_name = EXCLUDED.farmer_name,
@@ -3579,6 +3720,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanSizePrices?.['Large'] ?? null,
           cleanSizePrices?.['Extra Large (XL)'] ?? null,
           cleanSizePrices?.['Jumbo'] ?? null,
+          cleanSizePrices?.['Cracked / Slightly Broken'] ?? null,
           cleanText(p.quantityAvailable, 100),
           cleanText(p.stockStatus, 50), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
           cleanText(p.contactPerson, 200), safeImageUrl(p.imageUrl), p.isPublished !== false,
@@ -3851,6 +3993,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['large_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Large'] ?? null],
           ['xl_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Extra Large (XL)'] ?? null],
           ['jumbo_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Jumbo'] ?? null],
+          ['cracked_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Cracked / Slightly Broken'] ?? null],
           ['quantity_available', 'quantityAvailable', (r) => r.quantityAvailable || null], ['stock_status', 'stockStatus', (r) => r.stockStatus],
           ['farmer_name', 'farmerName', (r) => r.farmerName || null], ['farmer_sitio', 'farmerSitio', (r) => r.farmerSitio || null],
           ['farmer_phone', 'farmerPhone', (r) => r.farmerPhone || null], ['contact_person', 'contactPerson', (r) => r.contactPerson || null],

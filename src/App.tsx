@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import {
   OfficerRole, Member, PendingMember, Meeting, Resolution,
   FinancialTransaction, Announcement, SyncQueueItem, SystemLog, User, LivestockIgpState,
-  IgpExpense, IgpSale, EggHarvestLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
+  IgpExpense, IgpSale, EggHarvestLog, LivestockMortalityLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
   PasswordResetResult, DelegationRequest, DelegationScope,
   MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot
 } from './types';
@@ -144,7 +144,7 @@ const SYNC_ENTITY_KEYS = [
 
 export function buildSyncPayload(params: {
   overrides?: Record<string, any>;
-  options?: { scope?: 'eggHarvests' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' };
+  options?: { scope?: 'eggHarvests' | 'mortalityLogs' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' };
   snapshot: { livestockIgp: any; transactions: unknown; funds: unknown } & Record<string, any>;
   deletedIds: StoredDeletedIds | Record<string, unknown>;
   canWriteFinancials: boolean;
@@ -165,6 +165,12 @@ export function buildSyncPayload(params: {
   if (scope === 'eggHarvests') {
     return {
       eggHarvests: overrides?.eggHarvests || snapshot.livestockIgp.eggHarvests || [],
+      ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
+    };
+  }
+  if (scope === 'mortalityLogs') {
+    return {
+      mortalityLogs: overrides?.mortalityLogs || snapshot.livestockIgp.mortalityLogs || [],
       ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
     };
   }
@@ -404,7 +410,7 @@ export default function App() {
   const localMutationEpochRef = useRef<number>(0);
   const pendingScopedRetriesRef = useRef<Array<{
     overrides: Record<string, any> | undefined;
-    options: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' } | undefined;
+    options: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'mortalityLogs' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' } | undefined;
   }>>([]);
   const syncQueueRef = useRef<SyncQueueItem[]>([]);
   const deletedIdsRef = useRef<StoredDeletedIds>({});
@@ -1273,6 +1279,7 @@ export default function App() {
       achievements?: AssociationAchievement[];
       livestockIgp?: LivestockIgpState;
       eggHarvests?: EggHarvestLog[];
+      mortalityLogs?: LivestockMortalityLog[];
       funds?: OrganizationFund[];
       inventory?: InventoryItem[];
       membershipPayments?: MembershipPayment[];
@@ -1282,9 +1289,9 @@ export default function App() {
       roleUpdate?: { userId: string; role: OfficerRole | 'Member' };
       presidentApprovalOnly?: boolean;
     },
-    options?: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' }
+    options?: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'mortalityLogs' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' }
   ): Promise<boolean> => {
-    const scopedWrite = options?.scope === 'eggHarvests' || options?.scope === 'roleUpdate' || options?.scope === 'presidentApproval' || options?.scope === 'auditorReview';
+    const scopedWrite = options?.scope === 'eggHarvests' || options?.scope === 'mortalityLogs' || options?.scope === 'roleUpdate' || options?.scope === 'presidentApproval' || options?.scope === 'auditorReview';
     // A push that carries an explicit entity override is a PARTIAL write and must
     // stay that way. Filling the untouched entities from the app snapshot made a
     // Secretary's member save ship `financialTransactions`/`funds`/`livestockIgp`
@@ -3222,7 +3229,7 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
     updateStorage('bafa_afa_igp', updatedState);
@@ -3265,7 +3272,7 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
     updateStorage('bafa_afa_igp', updatedState);
@@ -3298,7 +3305,7 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
     updateStorage('bafa_afa_igp', updatedState);
@@ -3318,7 +3325,7 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
     updateStorage('bafa_afa_igp', updatedState);
@@ -3337,7 +3344,7 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
     updateStorage('bafa_afa_igp', updatedState);
@@ -3357,7 +3364,7 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
     updateStorage('bafa_afa_igp', updatedState);
@@ -3815,6 +3822,88 @@ export default function App() {
       pushAllDataToCloud({ eggHarvests: updatedState.eggHarvests }, { silent: true, scope: 'eggHarvests' });
     } else {
       addToSyncQueue('update', 'egg_harvest', { id: harvestId, action, remarks, ...target });
+    }
+  };
+
+  // Chicken / Livestock mortality tracking: deducts immediately from live headcount
+  const handleAddLivestockMortality = (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => {
+    const qty = Math.max(0, Math.floor(Number(entry.quantity) || 0));
+    if (qty <= 0 || !entry.produce?.trim()) return;
+    const actorLabel = currentUser
+      ? (currentUser.role === 'Member' ? currentUser.name : `${currentUser.role.replace('_', ' ')} (${currentUser.name})`)
+      : 'Caretaker';
+    const newEntry: LivestockMortalityLog = {
+      ...entry,
+      id: `mort-${Date.now()}`,
+      produce: entry.produce.trim(),
+      stage: entry.stage?.trim() || 'General',
+      quantity: qty,
+      recordedBy: actorLabel
+    };
+    const updatedMortalities = [newEntry, ...(livestockIgp.mortalityLogs || [])];
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      mortalityLogs: updatedMortalities,
+      livestockInventory: deriveIgpLivestockInventory(
+        livestockIgp.expenses || [],
+        livestockIgp.sales || [],
+        livestockIgp.produces?.[0],
+        updatedMortalities
+      )
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    const causeText = newEntry.cause ? ` (${newEntry.cause})` : '';
+    if (isOnline) {
+      if (currentUser?.role !== 'Member') {
+        logAction('Recorded Livestock Mortality', `Logged ${qty} head(s) died in ${newEntry.produce} [${newEntry.stage}]${causeText}; automatically deducted from live headcount.`);
+      }
+      showToastMessage(`Recorded ${qty} head(s) mortality in ${newEntry.produce}. Live headcount updated automatically.`, 'warning');
+      if (isTreasurerAuthorized(currentUser?.role)) {
+        pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Livestock Mortality' });
+      } else {
+        pushAllDataToCloud({ mortalityLogs: updatedMortalities }, { silent: true, scope: 'mortalityLogs', source: 'Livestock Mortality' });
+      }
+    } else {
+      addToSyncQueue('create', 'livestock_mortality', newEntry);
+      showToastMessage(`Recorded ${qty} head(s) mortality offline. Will sync on reconnection.`, 'warning');
+    }
+  };
+
+  const handleDeleteLivestockMortality = (mortalityId: string) => {
+    const canDelete = isTreasurerAuthorized(currentUser?.role) || currentUser?.role === 'Auditor' || currentUser?.role === 'President';
+    if (!canDelete) {
+      showToastMessage('Only the Treasurer, Auditor, or President may remove a mortality record.', 'error');
+      return;
+    }
+    const target = (livestockIgp.mortalityLogs || []).find((m) => m.id === mortalityId);
+    const updatedMortalities = (livestockIgp.mortalityLogs || []).filter((m) => m.id !== mortalityId);
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      mortalityLogs: updatedMortalities,
+      livestockInventory: deriveIgpLivestockInventory(
+        livestockIgp.expenses || [],
+        livestockIgp.sales || [],
+        livestockIgp.produces?.[0],
+        updatedMortalities
+      )
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Removed Mortality Record', `Removed mortality log (${target?.quantity || 0} head(s) in ${target?.produce || 'IGP'}) and restored headcount.`);
+      showToastMessage('Mortality record removed and live headcount restored.', 'info');
+      if (isTreasurerAuthorized(currentUser?.role)) {
+        pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Mortality Record Removed' });
+      } else {
+        pushAllDataToCloud({ mortalityLogs: updatedMortalities }, { silent: true, scope: 'mortalityLogs', source: 'Mortality Record Removed' });
+      }
+    } else {
+      addToSyncQueue('delete', 'livestock_mortality', { id: mortalityId });
     }
   };
 
@@ -5652,6 +5741,7 @@ export default function App() {
               members={members}
               onSubmitEggHarvest={handleSubmitEggHarvest}
               onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
+              onAddMortality={handleAddLivestockMortality}
               products={products}
               activities={activities}
               users={users}
@@ -6125,6 +6215,8 @@ export default function App() {
                   onDeleteSale={handleDeleteHogSale}
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
+                  onAddMortality={handleAddLivestockMortality}
+                  onDeleteMortality={handleDeleteLivestockMortality}
                   isAuditor={currentRole === 'Auditor'}
                   isPresident={currentRole === 'President'}
                   canSignEggHarvests={hasDelegatedRecordApproval}
@@ -6231,6 +6323,7 @@ export default function App() {
                   members={members}
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
+                  onAddMortality={handleAddLivestockMortality}
                   products={products}
                   activities={activities}
                   users={users}

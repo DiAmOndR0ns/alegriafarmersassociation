@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { User, Announcement, LivestockIgpState, EggHarvestLog, Member, Product, AssociationActivity, MemberAffiliation, MembershipPayment } from '../types';
+import { User, Announcement, LivestockIgpState, EggHarvestLog, LivestockMortalityLog, Member, Product, AssociationActivity, MemberAffiliation, MembershipPayment } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import {
   ANNUAL_MEMBERSHIP_FEE,
@@ -41,6 +41,7 @@ interface MemberDashboardProps {
   members: Member[];
   onSubmitEggHarvest: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
   onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'sign' | 'return', remarks?: string) => void;
+  onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
   products?: Product[];
   activities?: AssociationActivity[];
   users?: User[];
@@ -87,6 +88,7 @@ export default function MemberDashboard({
   livestockIgpState,
   members,
   onSubmitEggHarvest,
+  onAddMortality,
   onUpdateEggHarvestStatus,
   products = [],
   activities = [],
@@ -887,6 +889,7 @@ export default function MemberDashboard({
             onAddExpense={() => { }}
             onAddSale={() => { }}
             onSubmitEggHarvest={onSubmitEggHarvest}
+            onAddMortality={onAddMortality}
             onUpdateEggHarvestStatus={onUpdateEggHarvestStatus}
             isTreasurerOrOfficer={false}
             isTreasurer={false}
@@ -989,13 +992,19 @@ export default function MemberDashboard({
                           {EGG_SIZES.map((size) => {
                             const count = prod.eggSizeBreakdown?.[size] || 0;
                             const sizePrice = getEggSizePrice(prod, size);
+                            const isCracked = size === 'Cracked / Slightly Broken';
                             return (
                               <span
                                 key={size}
+                                title={isCracked ? 'Cracked / Slightly Broken (Discounted)' : size}
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-black border ${
-                                  count > 0
-                                    ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
-                                    : 'bg-[#F4F1EA] text-slate-500 border-[#D5CFC1]'
+                                  isCracked
+                                    ? count > 0
+                                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                      : 'bg-[#F4F1EA] text-slate-500 border-[#D5CFC1]'
+                                    : count > 0
+                                      ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
+                                      : 'bg-[#F4F1EA] text-slate-500 border-[#D5CFC1]'
                                 }`}
                               >
                                 <span>{EGG_SIZE_SHORT_LABELS[size]}:</span>

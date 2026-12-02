@@ -17,6 +17,7 @@ const APP_TABLES = [
   'afa_igp_expenses',
   'afa_igp_harvests',
   'afa_igp_sales',
+  'afa_igp_mortalities',
   'products',
   'inventory',
   'activities',

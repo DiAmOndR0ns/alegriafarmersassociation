@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  EGG_SIZES, EggSize, EggSizeBreakdown, FundChannel, LivestockIgpState, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
+  EGG_SIZES, EggSize, EggSizeBreakdown, FundChannel, LivestockIgpState, LivestockMortalityLog, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
 } from '../types';
 import {
   Briefcase, Plus, Trash2, Printer, Calculator, Lock, ArrowDownRight, ArrowUpRight,
@@ -14,7 +14,7 @@ import {
   getAvailableEggsBySize,
   resolveSaleEggSize
 } from '../utils/eggInventory';
-import { getIgpInventoryStageCount, getIgpInventoryTotal, isIgpStockPurchaseCategory } from '../utils/igpInventory';
+import { getIgpInventoryStageCount, getIgpInventoryTotal, getIgpMortalityCount, isIgpStockPurchaseCategory } from '../utils/igpInventory';
 import { openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
 
@@ -32,6 +32,8 @@ interface LivestockMonitorProps {
   // Egg harvest workflow: members submit, Auditor verifies, President signs off
   onSubmitEggHarvest?: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
   onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'sign' | 'return', remarks?: string) => void;
+  onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
+  onDeleteMortality?: (mortalityId: string) => void;
   isAuditor?: boolean;
   isPresident?: boolean;
   canSignEggHarvests?: boolean;
@@ -119,6 +121,8 @@ export default function LivestockMonitor({
   onCloseDecemberBook,
   onSubmitEggHarvest,
   onUpdateEggHarvestStatus,
+  onAddMortality,
+  onDeleteMortality,
   isAuditor = false,
   isPresident = false,
   canSignEggHarvests = false,
@@ -175,11 +179,20 @@ export default function LivestockMonitor({
   );
 
   const livestockInventory = state.livestockInventory || [];
+  const mortalityLogs = state.mortalityLogs || [];
   const inventoryFor = (produce: string) => (produce ? livestockInventory.find((item) => item.produce === produce) : undefined);
   const currentStageCount = (produce: string, stages: string[]) =>
-    produce ? getIgpInventoryStageCount(produce, stages, livestockInventory, state.expenses, state.sales, produces[0]) : 0;
+    produce ? getIgpInventoryStageCount(produce, stages, livestockInventory, state.expenses, state.sales, produces[0], mortalityLogs) : 0;
   const currentInventoryTotal = (produce: string) =>
-    produce ? getIgpInventoryTotal(produce, livestockInventory, state.expenses, state.sales, produces[0]) : 0;
+    produce ? getIgpInventoryTotal(produce, livestockInventory, state.expenses, state.sales, produces[0], mortalityLogs) : 0;
+  const projectMortalities = useMemo(
+    () => mortalityLogs.filter((m) => (m.produce || produces[0]) === selected).sort((a, b) => b.date.localeCompare(a.date)),
+    [mortalityLogs, selected, produces]
+  );
+  const totalProjectMortalities = useMemo(
+    () => (selected ? getIgpMortalityCount(selected, mortalityLogs, undefined, produces[0]) : 0),
+    [selected, mortalityLogs, produces]
+  );
   const swineProduce = produces.find(isSwineProject) || '';
   const cattleProduce = produces.find(isCattleProject) || '';
   const poultryProduce = produces.find(isPoultryProject) || '';
@@ -207,6 +220,7 @@ export default function LivestockMonitor({
           'Large': 0,
           'Extra Large (XL)': 0,
           'Jumbo': 0,
+          'Cracked / Slightly Broken': 0,
         } as Record<EggSize, number>,
         unsegregated: 0,
         total: 0,
@@ -348,6 +362,7 @@ export default function LivestockMonitor({
     'Large': '',
     'Extra Large (XL)': '',
     'Jumbo': '',
+    'Cracked / Slightly Broken': '',
   };
   const [showEggModal, setShowEggModal] = useState(false);
   const [eggSizeInputs, setEggSizeInputs] = useState<Record<EggSize, string>>(EMPTY_EGG_SIZE_INPUTS);
@@ -355,6 +370,48 @@ export default function LivestockMonitor({
   const [eggDate, setEggDate] = useState(today());
   const [eggNotes, setEggNotes] = useState('');
   const [approvalRemarks, setApprovalRemarks] = useState('');
+
+  // Livestock / Chicken Mortality Form Fields (immediately deducts from live headcount)
+  const [showMortalityModal, setShowMortalityModal] = useState(false);
+  const [mortStage, setMortStage] = useState<IgpStage>('RTL');
+  const [mortQty, setMortQty] = useState('1');
+  const [mortDate, setMortDate] = useState(today());
+  const [mortCause, setMortCause] = useState('Illness / Disease');
+  const [mortNotes, setMortNotes] = useState('');
+
+  const openAddMortality = () => {
+    setMortStage(isPoultry ? 'RTL' : isSwine ? 'Fattening' : isCattle ? 'Fattening' : 'General');
+    setMortQty('1');
+    setMortDate(today());
+    setMortCause('Illness / Disease');
+    setMortNotes('');
+    setFormError('');
+    setShowMortalityModal(true);
+  };
+
+  const submitMortality = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddMortality) return;
+    const qty = Math.floor(Number(mortQty) || 0);
+    if (qty < 1) {
+      setFormError('Enter at least 1 head/bird for mortality.');
+      return;
+    }
+    const closed = closedMsg(mortDate);
+    if (closed) {
+      setFormError(closed);
+      return;
+    }
+    onAddMortality({
+      produce: selected,
+      stage: mortStage || (isPoultry ? 'RTL' : 'General'),
+      date: mortDate,
+      quantity: qty,
+      cause: mortCause,
+      notes: mortNotes.trim() || undefined,
+    });
+    setShowMortalityModal(false);
+  };
 
   const segregatedEggSum = useMemo(
     () => EGG_SIZES.reduce((sum, size) => sum + Math.max(0, Math.floor(Number(eggSizeInputs[size]) || 0)), 0),
@@ -853,14 +910,30 @@ export default function LivestockMonitor({
 
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${isPoultry ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
           {/* Headcount Card */}
-          <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70">
-            <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
-              {isSwine ? 'Total Swine Heads' : isCattle ? 'Total Cattle Heads' : isPoultry ? 'Total RTL Birds' : 'Inventory / Units'}
-            </span>
-            <div className="text-2xl font-black text-[#1B4332] font-mono mt-1">
-              {isSwine ? `${totalSwine} heads` : isCattle ? `${totalCattle} heads` : isPoultry ? `${currentRtl} birds` : selectedInventory || selectedInventoryTotal > 0 ? `${selectedInventoryTotal} units` : 'Active'}
+          <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex flex-col justify-between">
+            <div>
+              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
+                {isSwine ? 'Total Swine Heads' : isCattle ? 'Total Cattle Heads' : isPoultry ? 'Total RTL Birds' : 'Inventory / Units'}
+              </span>
+              <div className="text-2xl font-black text-[#1B4332] font-mono mt-1">
+                {isSwine ? `${totalSwine} heads` : isCattle ? `${totalCattle} heads` : isPoultry ? `${currentRtl} birds` : selectedInventory || selectedInventoryTotal > 0 ? `${selectedInventoryTotal} units` : 'Active'}
+              </div>
+              {!isRental(selected) && totalProjectMortalities > 0 && (
+                <p className="mt-1.5 text-[11px] font-bold text-rose-800">
+                  Mortality deducted: -{totalProjectMortalities} {isPoultry ? 'bird(s)' : 'head(s)'}
+                </p>
+              )}
             </div>
-
+            {!isRental(selected) && onAddMortality && (
+              <button
+                type="button"
+                onClick={openAddMortality}
+                className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Log {isPoultry ? 'Dead Chickens' : 'Mortality / Loss'}</span>
+              </button>
+            )}
           </div>
 
           {isPoultry && (
@@ -1184,6 +1257,87 @@ export default function LivestockMonitor({
           </div>
         )}
       </section>
+
+      {/* ========================================================================= */}
+      {/* 4b. LIVESTOCK / POULTRY MORTALITY LOG (AUTO-DEDUCTED FROM LIVE HEADCOUNT) */}
+      {/* ========================================================================= */}
+      {!isRental(selected) && (projectMortalities.length > 0 || onAddMortality) && (
+        <section className="rounded-3xl border border-rose-200/80 bg-white p-5 space-y-3 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-rose-100 pb-3">
+            <div>
+              <h3 className="text-sm font-black uppercase tracking-wider text-rose-900 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>{isPoultry ? 'Poultry Mortality Log' : 'Livestock Mortality / Loss Log'}</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Deaths noted here automatically deduct from the active headcount ({totalProjectMortalities} {isPoultry ? 'bird(s)' : 'head(s)'} total).
+              </p>
+            </div>
+            {onAddMortality && (
+              <button
+                type="button"
+                onClick={openAddMortality}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Record {isPoultry ? 'Chicken' : 'Livestock'} Mortality</span>
+              </button>
+            )}
+          </div>
+
+          {projectMortalities.length === 0 ? (
+            <p className="text-xs text-slate-500 italic py-2">
+              No mortalities recorded for {getProjectDisplayTitle(selected)}.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                    <th className="py-2 pr-3 font-black">Date</th>
+                    <th className="py-2 pr-3 font-black">Stage</th>
+                    <th className="py-2 pr-3 font-black text-right">Deducted</th>
+                    <th className="py-2 pr-3 font-black">Cause</th>
+                    <th className="py-2 pr-3 font-black">Notes</th>
+                    <th className="py-2 pr-3 font-black">Recorded By</th>
+                    {onDeleteMortality && (isTreasurer || isAuditor || isPresident) && <th className="py-2 text-right font-black">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {projectMortalities.map((m) => (
+                    <tr key={m.id} className="hover:bg-rose-50/40">
+                      <td className="py-2.5 pr-3 font-mono text-slate-700 whitespace-nowrap">{m.date}</td>
+                      <td className="py-2.5 pr-3 font-bold text-[#1B4332]">{m.stage || 'General'}</td>
+                      <td className="py-2.5 pr-3 text-right font-mono font-black text-rose-700 whitespace-nowrap">
+                        -{m.quantity} {isPoultry ? 'bird(s)' : 'head(s)'}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold text-slate-800">{m.cause || 'Unspecified'}</td>
+                      <td className="py-2.5 pr-3 text-slate-600">{m.notes || '—'}</td>
+                      <td className="py-2.5 pr-3 text-slate-600 whitespace-nowrap">{m.recordedBy}</td>
+                      {onDeleteMortality && (isTreasurer || isAuditor || isPresident) && (
+                        <td className="py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`Remove this mortality entry (-${m.quantity}) and restore the live headcount?`)) {
+                                onDeleteMortality(m.id);
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-700 rounded cursor-pointer"
+                            title="Remove mortality log & restore headcount"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
       </>
       )}
 
@@ -1623,9 +1777,9 @@ export default function LivestockMonitor({
         <Modal title="Submit Daily Egg Harvest (Segregated by Size)" onClose={() => setShowEggModal(false)}>
           <form onSubmit={submitEggHarvest} className="space-y-3.5 text-left">
             <div className="p-2 bg-amber-50 rounded-lg border border-amber-200 text-xs font-bold text-[#8A4B08]">
-              Segregate harvested eggs by size (Small, Medium, Large, Extra Large, Jumbo). The Auditor verifies first and the President signs off.
+              Segregate harvested eggs by size (Small, Medium, Large, Extra Large, Jumbo) plus any Cracked / Slightly Broken eggs that can still be sold at a discounted price. The Auditor verifies first and the President signs off.
               <span className="block mt-1 text-[10px] font-semibold text-[#4A5F57]">
-                Enter the count per egg size below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.
+                Enter the count per egg grade below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.
               </span>
             </div>
 
@@ -1689,6 +1843,119 @@ export default function LivestockMonitor({
 
             {formError && <p className="text-xs font-bold text-rose-700">{formError}</p>}
             <ModalActions onCancel={() => setShowEggModal(false)} submitLabel="Submit Harvest" />
+          </form>
+        </Modal>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 8a. MODAL: RECORD LIVESTOCK / CHICKEN MORTALITY                           */}
+      {/* ========================================================================= */}
+      {showMortalityModal && !isRental(selected) && (
+        <Modal
+          title={`Log ${isPoultry ? 'Chicken' : 'Livestock'} Mortality — ${getProjectDisplayTitle(selected)}`}
+          onClose={() => setShowMortalityModal(false)}
+        >
+          <form onSubmit={submitMortality} className="space-y-3.5 text-left">
+            <div className="p-2.5 bg-rose-50 rounded-xl border border-rose-200 text-xs font-semibold text-rose-900">
+              Any deaths recorded here will immediately deduct from the live headcount for <strong>{getProjectDisplayTitle(selected)}</strong>.
+            </div>
+
+            {isSwine && (
+              <div>
+                <label className={labelCls}>Swine Stage</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['Fattening', 'Breeding', 'Dispersal'] as IgpStage[]).map((stg) => (
+                    <button
+                      key={stg}
+                      type="button"
+                      onClick={() => setMortStage(stg)}
+                      className={`min-h-10 py-1.5 text-xs font-bold rounded-lg border cursor-pointer ${
+                        mortStage === stg ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-[#1B4332] border-[#D5CFC1]'
+                      }`}
+                    >
+                      {stg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {isCattle && (
+              <div>
+                <label className={labelCls}>Cattle Stage</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['Fattening', 'Dispersal'] as IgpStage[]).map((stg) => (
+                    <button
+                      key={stg}
+                      type="button"
+                      onClick={() => setMortStage(stg)}
+                      className={`min-h-10 py-1.5 text-xs font-bold rounded-lg border cursor-pointer ${
+                        mortStage === stg ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-[#1B4332] border-[#D5CFC1]'
+                      }`}
+                    >
+                      {stg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>
+                  Number of {isPoultry ? 'Chickens' : 'Heads'} Died
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  required
+                  value={mortQty}
+                  onChange={(e) => setMortQty(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Date Noted</label>
+                <input
+                  type="date"
+                  required
+                  value={mortDate}
+                  onChange={(e) => setMortDate(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className={labelCls}>Cause of Death</label>
+              <select
+                value={mortCause}
+                onChange={(e) => setMortCause(e.target.value)}
+                className={inputCls}
+              >
+                <option value="Illness / Disease">Illness / Disease</option>
+                <option value="Heat Stress">Heat Stress</option>
+                <option value="Predator">Predator</option>
+                <option value="Injury / Accident">Injury / Accident</option>
+                <option value="Age / Weak">Age / Weak</option>
+                <option value="Other / Unknown">Other / Unknown</option>
+              </select>
+            </div>
+
+            <div>
+              <label className={labelCls}>Notes / Remarks (Optional)</label>
+              <input
+                type="text"
+                value={mortNotes}
+                onChange={(e) => setMortNotes(e.target.value)}
+                placeholder="e.g. Found in Coop 2 during morning check"
+                className={inputCls}
+              />
+            </div>
+
+            {formError && <p className="text-xs font-bold text-rose-700">{formError}</p>}
+            <ModalActions onCancel={() => setShowMortalityModal(false)} submitLabel="Record & Deduct Headcount" />
           </form>
         </Modal>
       )}
