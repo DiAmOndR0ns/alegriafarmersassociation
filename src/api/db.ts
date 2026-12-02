@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { EggHarvestLog, EggSize, FundChannel, IgpLivestockInventory, IgpSale, LivestockMortalityLog } from '../types';
+import { EggHarvestLog, EggSize, FundChannel, IgpLivestockInventory, IgpProjectHandler, IgpSale, LivestockMortalityLog } from '../types';
 import {
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
@@ -809,6 +809,22 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
      END IF;
    END $$;`,
 
+  `CREATE TABLE IF NOT EXISTS igp_project_handlers(
+    id VARCHAR(100) PRIMARY KEY,
+    project_id VARCHAR(100) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    produce TEXT NOT NULL,
+    member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    member_name TEXT NOT NULL,
+    role_label VARCHAR(80),
+    assigned_date VARCHAR(50),
+    status VARCHAR(30) NOT NULL DEFAULT 'Active',
+    assigned_by TEXT,
+    notes TEXT
+  );`,
+  `CREATE INDEX IF NOT EXISTS igp_project_handlers_project_id_idx ON igp_project_handlers(project_id);`,
+  `CREATE INDEX IF NOT EXISTS igp_project_handlers_member_id_idx ON igp_project_handlers(member_id);`,
+  `UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+
   `CREATE TABLE IF NOT EXISTS afa_igp_harvest_grades(
     harvest_id VARCHAR(100) NOT NULL REFERENCES afa_igp_harvests(id) ON DELETE CASCADE,
     grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
@@ -973,7 +989,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
        'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
        'organization_fund_openings', 'financial_audit_receipts',
        'financial_audit_checklist_items', 'membership_year_roster',
-       'igp_projects', 'igp_closed_years', 'afa_igp_harvest_grades',
+       'igp_projects', 'igp_closed_years', 'igp_project_handlers', 'afa_igp_harvest_grades',
        'product_grade_prices', 'afa_igp_mortalities'
      ] LOOP
        IF to_regclass('public.' || t) IS NOT NULL THEN
@@ -988,7 +1004,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
            'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
            'organization_fund_openings', 'financial_audit_receipts',
            'financial_audit_checklist_items', 'membership_year_roster',
-           'igp_projects', 'igp_closed_years', 'afa_igp_harvest_grades',
+           'igp_projects', 'igp_closed_years', 'igp_project_handlers', 'afa_igp_harvest_grades',
            'product_grade_prices', 'afa_igp_mortalities',
            'v_organization_fund_balances', 'v_igp_livestock_headcounts'
          ] LOOP
@@ -1001,7 +1017,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-02-slim-users-v4';
+export const CURRENT_SCHEMA_VERSION = '2026-12-03-igp-handlers-v5';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
 function joinSqlBatch(statements: readonly string[]): string {
@@ -2519,6 +2535,9 @@ export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   mortality: 'afa_igp_mortalities', mortalities: 'afa_igp_mortalities',
   mortalitylog: 'afa_igp_mortalities', mortalitylogs: 'afa_igp_mortalities',
   afa_igp_mortality: 'afa_igp_mortalities', afa_igp_mortalities: 'afa_igp_mortalities',
+  handler: 'igp_project_handlers', handlers: 'igp_project_handlers',
+  projecthandler: 'igp_project_handlers', projecthandlers: 'igp_project_handlers',
+  igp_project_handler: 'igp_project_handlers', igp_project_handlers: 'igp_project_handlers',
   systemlog: 'system_logs', systemlogs: 'system_logs', log: 'system_logs', logs: 'system_logs'
 };
 
@@ -2781,7 +2800,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       { sql: 'SELECT request_id, scope FROM delegation_request_scopes ORDER BY scope ASC', safe: true },
       { sql: 'SELECT id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date FROM financial_audit_receipts ORDER BY is_primary DESC, id ASC', safe: true },
       { sql: 'SELECT audit_id, item_key, is_checked FROM financial_audit_checklist_items', safe: true },
-      { sql: 'SELECT year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid FROM membership_year_roster ORDER BY year DESC, member_name_snapshot ASC', safe: true }
+      { sql: 'SELECT year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid FROM membership_year_roster ORDER BY year DESC, member_name_snapshot ASC', safe: true },
+      { sql: 'SELECT id, project_id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes FROM igp_project_handlers ORDER BY produce ASC, assigned_date ASC, id ASC', safe: true }
     ];
 
     // On a real pg.Pool, dispatch queries via `pool.query` so pg-pool distributes
@@ -2833,7 +2853,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       delegationScopesRes,
       auditReceiptsRes,
       auditChecklistRes,
-      membershipRosterRes
+      membershipRosterRes,
+      igpHandlersRes
     ] = queryResults;
     const hogRes = hogQuery.rows.length > 0 ? hogQuery : await runQuery('SELECT * FROM afa_igp LIMIT 1');
 
@@ -3059,6 +3080,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     let hogState: {
       livestockInventory: IgpLivestockInventory[];
       produces: string[];
+      projectHandlers: IgpProjectHandler[];
       expenses: any[];
       sales: any[];
       mortalityLogs: LivestockMortalityLog[];
@@ -3068,6 +3090,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     } = {
       livestockInventory: [],
       produces: [],
+      projectHandlers: [],
       expenses: [],
       sales: [],
       mortalityLogs: [],
@@ -3075,6 +3098,18 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       eggHarvests: [],
       closedYears: []
     };
+
+    const normalizedHandlers: IgpProjectHandler[] = (igpHandlersRes?.rows || []).map((r) => ({
+      id: r.id,
+      produce: r.produce || 'Poultry Raising (RTL)',
+      memberId: r.member_id || '',
+      memberName: r.member_name || '',
+      ...(r.role_label ? { roleLabel: r.role_label } : {}),
+      assignedDate: r.assigned_date || '',
+      status: r.status === 'Inactive' ? 'Inactive' : 'Active',
+      ...(r.assigned_by ? { assignedBy: r.assigned_by } : {}),
+      ...(r.notes ? { notes: r.notes } : {})
+    }));
 
     const normalizedMortalities: LivestockMortalityLog[] = (igpMortalityRows?.rows || []).map((r) => ({
       id: r.id,
@@ -3149,6 +3184,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       hogState = {
         livestockInventory: normalizedLivestock,
         produces: cleanProduces,
+        projectHandlers: normalizedHandlers,
         expenses: mergeIgpRecords(
           mergeIgpExpenses(igpExpenseRows.rows),
           Array.isArray(row.expenses) ? row.expenses.map(normalizeLegacyIgpExpense) : []
@@ -3164,6 +3200,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     } else {
       hogState.livestockInventory = normalizedLivestock;
       hogState.produces = normalizedActiveProduces.filter((p: string) => p !== 'Tilapia Breeding' && !p.toLowerCase().includes('tilapia'));
+      hogState.projectHandlers = normalizedHandlers;
       hogState.expenses = mergeIgpExpenses(igpExpenseRows.rows);
       hogState.sales = normalizedSales;
       hogState.mortalityLogs = normalizedMortalities;
@@ -4115,6 +4152,49 @@ async function saveIgpMortalities(
   }
 }
 
+async function saveIgpProjectHandlers(
+  client: pg.PoolClient,
+  handlers: any[]
+) {
+  const ids: string[] = [];
+  for (const entry of handlers) {
+    if (typeof entry?.id !== 'string' || !entry.id.trim()) {
+      throw new Error('Cannot sync IGP project handler without a valid id');
+    }
+    const produce = cleanText(entry.produce, 200);
+    const memberId = cleanText(entry.memberId, 100);
+    if (!produce || !memberId) continue;
+    ids.push(entry.id);
+    await client.query(`
+      INSERT INTO igp_project_handlers(
+        id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes
+      )
+      VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (id) DO UPDATE SET
+        produce = EXCLUDED.produce,
+        member_id = EXCLUDED.member_id,
+        member_name = EXCLUDED.member_name,
+        role_label = EXCLUDED.role_label,
+        assigned_date = EXCLUDED.assigned_date,
+        status = EXCLUDED.status,
+        assigned_by = EXCLUDED.assigned_by,
+        notes = EXCLUDED.notes;
+    `, [
+      entry.id,
+      produce,
+      memberId,
+      cleanText(entry.memberName, 200) || 'Member',
+      cleanText(entry.roleLabel, 80) || 'Handler',
+      cleanDateString(entry.assignedDate, 50),
+      entry.status === 'Inactive' ? 'Inactive' : 'Active',
+      cleanText(entry.assignedBy, 200),
+      cleanText(entry.notes, 1000)
+    ]);
+  }
+
+  await client.query('DELETE FROM igp_project_handlers WHERE NOT (id = ANY($1::varchar[]))', [ids]);
+}
+
 export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
   console.log('[DB DEBUG] saveFullStateToPostgres called');
   console.log('[DB DEBUG] State keys:', Object.keys(state || {}));
@@ -4923,12 +5003,16 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       if (Array.isArray(state.livestockIgp.mortalityLogs)) {
         await saveIgpMortalities(client, state.livestockIgp.mortalityLogs);
       }
+      if (Array.isArray(state.livestockIgp.projectHandlers)) {
+        await saveIgpProjectHandlers(client, state.livestockIgp.projectHandlers);
+      }
       if (eggHarvests && eggHarvests.length > 0) await saveIgpHarvests(client, eggHarvests);
       await client.query(`UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       await client.query(`UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       await client.query(`UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       await client.query(`UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       await client.query(`UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      await client.query(`UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       await client.query(`UPDATE afa_igp_sales t SET egg_grade_code = g.code FROM egg_grades g WHERE t.egg_size IS NOT NULL AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code) AND (t.egg_grade_code IS DISTINCT FROM g.code);`);
       console.log('[DB DEBUG] AFA IGP state saved');
     }

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import {
   OfficerRole, Member, PendingMember, Meeting, Resolution,
   FinancialTransaction, Announcement, SyncQueueItem, SystemLog, User, LivestockIgpState,
-  IgpExpense, IgpSale, EggHarvestLog, LivestockMortalityLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
+  IgpExpense, IgpSale, IgpProjectHandler, EggHarvestLog, LivestockMortalityLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
   PasswordResetResult, DelegationRequest, DelegationScope,
   MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot
 } from './types';
@@ -3919,15 +3919,120 @@ export default function App() {
     if (!canManageIgpProjects) return;
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
-      produces: (livestockIgp.produces || []).filter(p => p !== produceName)
+      produces: (livestockIgp.produces || []).filter(p => p !== produceName),
+      projectHandlers: (livestockIgp.projectHandlers || []).filter(
+        h => h.produce.trim().toLowerCase() !== produceName.trim().toLowerCase()
+      )
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
       logAction('Removed AFA IGP Project', `Removed IGP project from active list: "${produceName}"`);
       showToastMessage(`Removed IGP project: "${produceName}"`, 'info');
-      pushAllDataToCloud({ livestockIgp: { produces: updatedState.produces } as unknown as LivestockIgpState }, { silent: true, source: 'Removed AFA IGP Project' });
+      pushAllDataToCloud({ livestockIgp: { produces: updatedState.produces, projectHandlers: updatedState.projectHandlers } as unknown as LivestockIgpState }, { silent: true, source: 'Removed AFA IGP Project' });
+    }
+  };
+
+  const handleAddProjectHandler = (entry: Omit<IgpProjectHandler, 'id' | 'assignedBy'>) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may assign IGP project handlers.', 'error');
+      return;
+    }
+    const cleanProduce = entry.produce.trim();
+    const cleanMemberId = entry.memberId.trim();
+    if (!cleanProduce || !cleanMemberId) return;
+    const existing = livestockIgp.projectHandlers || [];
+    const duplicate = existing.some(
+      h =>
+        h.produce.trim().toLowerCase() === cleanProduce.toLowerCase() &&
+        h.memberId === cleanMemberId &&
+        h.status !== 'Inactive'
+    );
+    if (duplicate) {
+      showToastMessage(`${entry.memberName} is already an active handler for ${cleanProduce}.`, 'warning');
+      return;
+    }
+    const newHandler: IgpProjectHandler = {
+      ...entry,
+      id: `igph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      produce: cleanProduce,
+      memberId: cleanMemberId,
+      memberName: entry.memberName.trim(),
+      roleLabel: entry.roleLabel?.trim() || 'Handler',
+      assignedDate: entry.assignedDate || new Date().toISOString().split('T')[0],
+      status: entry.status === 'Inactive' ? 'Inactive' : 'Active',
+      assignedBy: currentUser ? `${currentUser.role.replace(/_/g, ' ')} (${currentUser.name})` : 'Treasurer',
+    };
+    const updatedHandlers = [...existing, newHandler];
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      projectHandlers: updatedHandlers,
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Assigned IGP Handler', `Assigned ${newHandler.memberName} (${newHandler.roleLabel}) as handler for "${cleanProduce}".`);
+      showToastMessage(`Assigned ${newHandler.memberName} as handler for ${cleanProduce}.`, 'success');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Assigned IGP Handler' });
+    } else {
+      addToSyncQueue('create', 'igp_project_handler', newHandler);
+      showToastMessage(`Assigned ${newHandler.memberName} offline. Will sync on reconnection.`, 'info');
+    }
+  };
+
+  const handleToggleProjectHandlerStatus = (handlerId: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may update IGP project handlers.', 'error');
+      return;
+    }
+    const existing = livestockIgp.projectHandlers || [];
+    const target = existing.find(h => h.id === handlerId);
+    if (!target) return;
+    const nextStatus: 'Active' | 'Inactive' = target.status === 'Inactive' ? 'Active' : 'Inactive';
+    const updatedHandlers = existing.map(h => (h.id === handlerId ? { ...h, status: nextStatus } : h));
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      projectHandlers: updatedHandlers,
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Updated IGP Handler Status', `Marked ${target.memberName} (${target.produce}) as ${nextStatus}.`);
+      showToastMessage(`${target.memberName} marked ${nextStatus} for ${target.produce}.`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Updated IGP Handler Status' });
+    } else {
+      addToSyncQueue('update', 'igp_project_handler', { ...target, status: nextStatus });
+    }
+  };
+
+  const handleDeleteProjectHandler = (handlerId: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may remove IGP project handlers.', 'error');
+      return;
+    }
+    const existing = livestockIgp.projectHandlers || [];
+    const target = existing.find(h => h.id === handlerId);
+    const updatedHandlers = existing.filter(h => h.id !== handlerId);
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      projectHandlers: updatedHandlers,
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Removed IGP Handler', `Removed ${target?.memberName || 'handler'} from "${target?.produce || 'IGP'}".`);
+      showToastMessage(`Removed ${target?.memberName || 'handler'} from ${target?.produce || 'IGP'}.`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Removed IGP Handler' });
+    } else {
+      addToSyncQueue('delete', 'igp_project_handler', { id: handlerId });
     }
   };
 
@@ -6207,6 +6312,9 @@ export default function App() {
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
                   onAddMortality={handleAddLivestockMortality}
                   onDeleteMortality={handleDeleteLivestockMortality}
+                  onAddHandler={handleAddProjectHandler}
+                  onToggleHandlerStatus={handleToggleProjectHandlerStatus}
+                  onDeleteHandler={handleDeleteProjectHandler}
                   isAuditor={currentRole === 'Auditor'}
                   isPresident={currentRole === 'President'}
                   onAddProduce={handleAddProduce}
@@ -6351,132 +6459,4 @@ export default function App() {
             users={users}
             members={members}
             meetings={meetings}
-            resolutions={resolutions}
-            transactions={transactions}
-            announcements={announcements}
-            activities={activities}
-            achievements={achievements}
-            inventory={inventory}
-            products={products}
-            logs={logs}
-            funds={funds}
-            livestockIgp={livestockIgp}
-            delegationRequests={delegationRequests}
-            membershipPayments={membershipPayments}
-            onClose={() => setShowReportModal(false)}
-            onDownloadBackup={currentRole === 'President' ? handleDownloadSystemBackup : undefined}
-          />
-        </Suspense>
-      )}
-
-      {/* PRESIDENT'S LETTERHEAD REPORT (print / save as PDF) — UNIFIED EXECUTIVE SUMMARY:
-          no financial statements; those are the Treasurer's exclusive export. */}
-      {showPresidentReport && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4 print-modal-shell">
-          <div className="mx-auto max-w-[210mm] print-modal-shell">
-            <button
-              type="button"
-              onClick={() => setShowPresidentReport(false)}
-              className="mb-3 w-full rounded-xl bg-white px-4 py-2 text-sm font-black text-[#1B4332] shadow hover:bg-slate-100 cursor-pointer no-print print:hidden"
-            >
-              ✕ Close Report
-            </button>
-            <Suspense fallback={<div className="p-8 text-center text-white font-bold">Loading report...</div>}>
-              <PresidentReport
-                data={buildReportData({
-                  year: new Date().getFullYear(),
-                  users,
-                  members,
-                  meetings,
-                  resolutions,
-                  transactions,
-                  announcements,
-                  activities,
-                  achievements,
-                  inventory,
-                  products,
-                  livestockIgp,
-                  delegationRequests,
-                  membershipPayments,
-                })}
-              />
-            </Suspense>
-          </div>
-        </div>
-      )}
-
-      {/* PRODUCT MANAGEMENT MODAL */}
-      {showProductModal && (
-        <Suspense fallback={null}>
-          <ProductManagementModal
-            products={products}
-            currentRole={currentRole}
-            onAddProduct={handleAddProduct}
-            onUpdateProduct={handleUpdateProduct}
-            onDeleteProduct={handleDeleteProduct}
-            onClose={() => setShowProductModal(false)}
-            users={users}
-          />
-        </Suspense>
-      )}
-
-      {/* APPROVED FINANCIAL TRANSACTIONS TRANSPARENCY MODAL */}
-      {showApprovedLedgerModal && (
-        <Suspense fallback={null}>
-          <ApprovedTransactionsModal
-            isOpen={showApprovedLedgerModal}
-            onClose={() => setShowApprovedLedgerModal(false)}
-            transactions={transactions}
-            activities={activities}
-            meetings={meetings}
-          />
-        </Suspense>
-      )}
-
-      {/* CONFIRM CLEAR LOCAL CACHE IN-MODAL DIALOG */}
-      <ConfirmationModal
-        isOpen={showClearCacheConfirmModal}
-        title="Clear Local Browser Cache?"
-        description="Clear local browser table caches on this device? All official records are safely stored and synced to your live Supabase database."
-        notice="🔒 Clearing the cache enforces the Zero-Residual confidential storage policy on this computer."
-        icon={<Database className="w-6 h-6" />}
-        confirmLabel="Yes, Clear Cache"
-        cancelLabel="Cancel"
-        onCancel={() => setShowClearCacheConfirmModal(false)}
-        onConfirm={executeClearLocalCache}
-      />
-
-      {/* FIXED 5-TAB OFFICER MOBILE BOTTOM DOCK (<768px) */}
-      <nav
-        aria-label="Officer mobile navigation"
-        className="mobile-bottom-dock cols-5 no-print"
-      >
-        {([
-          { tab: 'tasks' as const, label: 'Suite', icon: ShieldCheck },
-          { tab: 'livestock' as const, label: 'IGP', icon: Briefcase },
-          { tab: 'announcements' as const, label: 'Notices', icon: Megaphone },
-          { tab: 'member-view' as const, label: 'My ID', icon: Users },
-          { tab: 'products' as const, label: 'Market', icon: ShoppingBag }
-        ]).map(({ tab, label, icon: Icon }) => {
-          const isActive = officerTab === tab;
-          return (
-            <button
-              key={tab}
-              type="button"
-              aria-current={isActive ? 'page' : undefined}
-              onClick={() => {
-                setOfficerTab(tab);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className={`mobile-dock-btn ${isActive ? 'is-active' : ''}`}
-            >
-              <Icon className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />
-              <span className="mobile-dock-label">{label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
-    </div>
-  );
-}
+ 

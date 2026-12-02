@@ -16,7 +16,7 @@ function assertEntityDeletePermission(actorRole: string, table: string | undefin
   if (isSecretaryRole(actorRole) && ['members', 'pending_members', 'users', 'meetings', 'resolutions'].includes(table)) {
     return;
   }
-  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members', 'afa_igp_mortalities'].includes(table)) {
+  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members', 'afa_igp_mortalities', 'igp_project_handlers'].includes(table)) {
     return;
   }
   if (normalizedRole === 'pio' && ['announcements', 'activities', 'achievements', 'products'].includes(table)) {

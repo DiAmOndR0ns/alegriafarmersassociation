@@ -483,15 +483,28 @@ export interface LivestockMortalityLog {
   recordedBy: string;
 }
 
+export interface IgpProjectHandler {
+  id: string;
+  produce: string; // IGP project name, e.g. "Poultry Raising (RTL)"
+  memberId: string; // FK -> members(id)
+  memberName: string; // Display name snapshot
+  roleLabel?: string; // e.g. "Lead Handler", "Caretaker", "Co-Handler"
+  assignedDate: string; // YYYY-MM-DD
+  status: 'Active' | 'Inactive';
+  assignedBy?: string;
+  notes?: string;
+}
+
 export interface LivestockIgpState {
   livestockInventory?: IgpLivestockInventory[];
   produces?: string[]; // Dynamic list of produce projects, e.g. ["Livestock", "Chairs Rental (Abang sa Lingkoranan)", "Sacks Rental (Abang sa Sako)", "Poultry Raising"]
+  projectHandlers?: IgpProjectHandler[]; // Assigned handlers/caretakers per IGP project (share 30% cut)
   expenses: IgpExpense[];
   sales: IgpSale[];
   mortalityLogs?: LivestockMortalityLog[]; // Chicken / livestock deaths — automatically deducted from live headcount
   /** @deprecated Legacy chore-log field — superseded by the eggHarvests collection. */
   choreLogs?: EggHarvestLog[];
-  eggHarvests?: EggHarvestLog[]; // Daily chicken-egg harvest submissions (member → Auditor → President)
+  eggHarvests?: EggHarvestLog[]; // Daily chicken-egg harvest submissions (member → Auditor)
   closedYears?: number[];
 }
 

@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  EGG_SIZES, EggSize, EggSizeBreakdown, FundChannel, LivestockIgpState, LivestockMortalityLog, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
+  EGG_SIZES, EggSize, EggSizeBreakdown, FundChannel, LivestockIgpState, LivestockMortalityLog, IgpProjectHandler, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
 } from '../types';
 import {
   Briefcase, Plus, Trash2, Printer, Calculator, Lock, ArrowDownRight, ArrowUpRight,
-  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle, FileText
+  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle, FileText, Users, UserPlus, UserCheck, UserX
 } from 'lucide-react';
 import AttendanceDividendCalculatorModal from './AttendanceDividendCalculatorModal';
+import { HANDLERS_SHARE_RATE } from '../utils/igpDividends';
 import {
   EGG_SIZE_SHORT_LABELS,
   formatEggSizeBreakdown,
@@ -34,6 +35,9 @@ interface LivestockMonitorProps {
   onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
   onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
   onDeleteMortality?: (mortalityId: string) => void;
+  onAddHandler?: (entry: Omit<IgpProjectHandler, 'id' | 'assignedBy'>) => void;
+  onToggleHandlerStatus?: (handlerId: string) => void;
+  onDeleteHandler?: (handlerId: string) => void;
   isAuditor?: boolean;
   isPresident?: boolean;
   onAddProduce?: (produce: string) => void;
@@ -127,6 +131,9 @@ export default function LivestockMonitor({
   onUpdateEggHarvestStatus,
   onAddMortality,
   onDeleteMortality,
+  onAddHandler,
+  onToggleHandlerStatus,
+  onDeleteHandler,
   isAuditor = false,
   isPresident = false,
 }: LivestockMonitorProps) {
@@ -196,6 +203,55 @@ export default function LivestockMonitor({
     () => (selected ? getIgpMortalityCount(selected, mortalityLogs, undefined, produces[0]) : 0),
     [selected, mortalityLogs, produces]
   );
+  const allProjectHandlers = state.projectHandlers || [];
+  const selectedProjectHandlers = useMemo(
+    () =>
+      allProjectHandlers.filter(
+        (h) => h.produce.trim().toLowerCase() === (selected || '').trim().toLowerCase()
+      ),
+    [allProjectHandlers, selected]
+  );
+  const activeProjectHandlers = useMemo(
+    () => selectedProjectHandlers.filter((h) => h.status !== 'Inactive'),
+    [selectedProjectHandlers]
+  );
+  const [handlerMemberId, setHandlerMemberId] = useState('');
+  const [handlerRoleLabel, setHandlerRoleLabel] = useState('Lead Handler');
+  const [handlerNotes, setHandlerNotes] = useState('');
+  const [handlerFormError, setHandlerFormError] = useState('');
+  const assignableMembers = useMemo(
+    () =>
+      [...members]
+        .filter((m) => m && m.id && m.name)
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))),
+    [members]
+  );
+  const submitAssignHandler = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isTreasurer || !onAddHandler || !selected) return;
+    const chosen = assignableMembers.find((m) => m.id === handlerMemberId);
+    if (!chosen) {
+      setHandlerFormError('Please select a member to assign as handler.');
+      return;
+    }
+    const alreadyActive = activeProjectHandlers.some((h) => h.memberId === chosen.id);
+    if (alreadyActive) {
+      setHandlerFormError(`${chosen.name} is already an active handler for ${selected}.`);
+      return;
+    }
+    onAddHandler({
+      produce: selected,
+      memberId: chosen.id,
+      memberName: chosen.name,
+      roleLabel: handlerRoleLabel.trim() || 'Handler',
+      assignedDate: today(),
+      status: 'Active',
+      notes: handlerNotes.trim() || undefined,
+    });
+    setHandlerMemberId('');
+    setHandlerNotes('');
+    setHandlerFormError('');
+  };
   const swineProduce = produces.find(isSwineProject) || '';
   const cattleProduce = produces.find(isCattleProject) || '';
   const poultryProduce = produces.find(isPoultryProject) || '';
@@ -275,7 +331,7 @@ export default function LivestockMonitor({
     }),
   ].sort((a, b) => b.date.localeCompare(a.date)), [expenses, sales, selected, STANDARD_SALE_STAGES]);
 
-  const [view, setView] = useState<'ledger' | 'report'>('ledger');
+  const [view, setView] = useState<'ledger' | 'report' | 'handlers'>('ledger');
   const [reportYear, setReportYear] = useState<number>(new Date().getFullYear());
   const yearOptions = useMemo(() => {
     const years = new Set<number>([new Date().getFullYear()]);
@@ -1075,6 +1131,24 @@ export default function LivestockMonitor({
             >
               Quarterly Report
             </button>
+            <button
+              type="button"
+              aria-pressed={view === 'handlers'}
+              onClick={() => setView('handlers')}
+              className={`min-h-11 px-4 py-2 text-sm font-bold cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300 ${
+                view === 'handlers' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] hover:bg-[#EAF4EC]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Handlers</span>
+              <span
+                className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded-full ${
+                  view === 'handlers' ? 'bg-white/20 text-white' : 'bg-[#EAF4EC] text-[#1B4332]'
+                }`}
+              >
+                {activeProjectHandlers.length}
+              </span>
+            </button>
           </div>
 
           {/* Action Buttons for Authorized Officers (Auditor, Treasurer, President, VP) */}
@@ -1221,7 +1295,7 @@ export default function LivestockMonitor({
               </table>
             </div>
           )
-        ) : (
+        ) : view === 'report' ? (
           /* VIEW 2: QUARTERLY FINANCIAL REPORT */
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -1318,7 +1392,225 @@ export default function LivestockMonitor({
               </table>
             </div>
           </div>
-        )}
+        ) : null}
+
+        {/* VIEW 3: PROJECT HANDLERS (30% CUT ASSIGNMENT — TREASURER MANAGED) */}
+        {view === 'handlers' && (() => {
+          const projectNet = Math.max(0, net);
+          const handlersPool = projectNet * HANDLERS_SHARE_RATE;
+          const estPerHandler = activeProjectHandlers.length > 0 ? handlersPool / activeProjectHandlers.length : 0;
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-2xl border border-[#D5CFC1] bg-[#FAF8F5] p-3.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+                    {selected} Net Income
+                  </div>
+                  <div className="text-lg font-black font-mono tabular-nums text-[#1B4332] mt-0.5">
+                    {peso(projectNet)}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900">
+                    30% Handlers Cut Pool
+                  </div>
+                  <div className="text-lg font-black font-mono tabular-nums text-emerald-800 mt-0.5">
+                    {peso(handlersPool)}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-black uppercase tracking-wider text-amber-900">
+                      Est. Share / Active Handler ({activeProjectHandlers.length})
+                    </div>
+                    <div className="text-lg font-black font-mono tabular-nums text-amber-900 mt-0.5">
+                      {activeProjectHandlers.length > 0 ? peso(estPerHandler) : 'Unassigned'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowDividends(true)}
+                    className="px-2.5 py-1.5 text-[11px] font-black rounded-xl bg-[#1B4332] text-white hover:bg-[#143326] cursor-pointer flex items-center gap-1 shrink-0"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>Calculator</span>
+                  </button>
+                </div>
+              </div>
+
+              {isTreasurer && onAddHandler ? (
+                <form
+                  onSubmit={submitAssignHandler}
+                  className="rounded-2xl border border-[#B7CDBB] bg-[#FAF8F5] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-[#1B4332] flex items-center gap-1.5">
+                      <UserPlus className="w-4 h-4 text-emerald-700" />
+                      <span>Assign Handler to {selected}</span>
+                    </h4>
+                    <span className="text-[10px] font-bold text-slate-600">
+                      Equal split of 30% net income across active handlers
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                    <div className="md:col-span-5">
+                      <label className="block text-[10px] font-black uppercase text-[#1B4332] mb-1">
+                        Association Member
+                      </label>
+                      <select
+                        value={handlerMemberId}
+                        onChange={(e) => {
+                          setHandlerMemberId(e.target.value);
+                          setHandlerFormError('');
+                        }}
+                        className="w-full form-input px-3 py-2 text-xs font-semibold text-[#163327]"
+                        required
+                      >
+                        <option value="">Select member...</option>
+                        {assignableMembers.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}{m.farmLocation ? ` — ${m.farmLocation}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className="block text-[10px] font-black uppercase text-[#1B4332] mb-1">
+                        Handler Duty / Role
+                      </label>
+                      <select
+                        value={handlerRoleLabel}
+                        onChange={(e) => setHandlerRoleLabel(e.target.value)}
+                        className="w-full form-input px-3 py-2 text-xs font-semibold text-[#163327]"
+                      >
+                        <option value="Lead Handler">Lead Handler</option>
+                        <option value="Co-Handler">Co-Handler</option>
+                        <option value="Caretaker">Caretaker</option>
+                        <option value="Project Handler">Project Handler</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-4">
+                      <label className="block text-[10px] font-black uppercase text-[#1B4332] mb-1">
+                        Notes (Optional)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={handlerNotes}
+                          onChange={(e) => setHandlerNotes(e.target.value)}
+                          placeholder="e.g. Daily feeding & coop care"
+                          className="w-full form-input px-3 py-2 text-xs font-semibold text-[#163327]"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3.5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black cursor-pointer shrink-0"
+                        >
+                          Assign
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {handlerFormError && (
+                    <p className="text-xs font-bold text-rose-700">{handlerFormError}</p>
+                  )}
+                </form>
+              ) : (
+                <div className="rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] px-3.5 py-2.5 text-xs text-slate-600 font-semibold">
+                  Project handler assignments are managed exclusively by the Treasurer or Assistant Treasurer.
+                </div>
+              )}
+
+              {selectedProjectHandlers.length === 0 ? (
+                <div className="text-center py-10 bg-[#FAF8F5] rounded-2xl border border-dashed border-[#D5CFC1] space-y-1.5">
+                  <Users className="w-8 h-8 text-[#2D6A4F]/60 mx-auto" />
+                  <p className="text-sm font-bold text-[#1B4332]">No handlers assigned to {selected} yet</p>
+                  <p className="text-xs text-slate-600">
+                    Assign one or more association members above so their 30% handlers cut is calculated automatically in the Dividends Calculator.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 border-b border-slate-200">
+                        <th className="py-2.5 px-3 font-black">Handler Name</th>
+                        <th className="py-2.5 px-3 font-black">Duty / Role</th>
+                        <th className="py-2.5 px-3 font-black">Assigned Date</th>
+                        <th className="py-2.5 px-3 font-black">Status</th>
+                        <th className="py-2.5 px-3 text-right font-black">Est. 30% Share</th>
+                        {isTreasurer && <th className="py-2.5 px-3 text-center font-black">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedProjectHandlers.map((h) => {
+                        const isActiveHandler = h.status !== 'Inactive';
+                        const linkedMember = members.find((m) => m.id === h.memberId);
+                        return (
+                          <tr key={h.id} className={!isActiveHandler ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50'}>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-[#1B4332]">{h.memberName}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {linkedMember?.farmLocation || 'Association Member'}
+                                {h.notes ? ` • ${h.notes}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-700">{h.roleLabel || 'Handler'}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-600">{h.assignedDate || '—'}</td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                  isActiveHandler
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {isActiveHandler ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
+                                {isActiveHandler ? 'Active' : 'Inactive'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800">
+                              {isActiveHandler ? peso(estPerHandler) : '₱0.00'}
+                            </td>
+                            {isTreasurer && (
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center justify-center gap-1.5">
+                                  {onToggleHandlerStatus && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onToggleHandlerStatus(h.id)}
+                                      className="px-2 py-1 text-[10px] font-bold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                                    >
+                                      {isActiveHandler ? 'Deactivate' : 'Reactivate'}
+                                    </button>
+                                  )}
+                                  {onDeleteHandler && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (window.confirm(`Remove ${h.memberName} as handler for ${selected}?`)) {
+                                          onDeleteHandler(h.id);
+                                        }
+                                      }}
+                                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      title="Remove handler"
+                                      aria-label={`Remove ${h.memberName}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* ========================================================================= */}

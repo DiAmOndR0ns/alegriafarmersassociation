@@ -477,7 +477,7 @@ export default function OfficerReportModal({
         <div class="section-title">1. MEMBERSHIP ROSTER & RSBSA REGISTRATION STATISTICS</div>
         <table>
           <tr><th>Secretariat Metric</th><th>Count</th><th>Remarks</th></tr>
-          <tr><td>Total Active Registered Members</td><td style="color: green; font-weight: bold;">${activeMembers.length} Members</td><td>Eligible for 50/30/20 Dividends & Seeds</td></tr>
+          <tr><td>Total Active Registered Members</td><td style="color: green; font-weight: bold;">${activeMembers.length} Members</td><td>Eligible for 20% December Member Dividends (50/30/20 IGP Split) & Seeds</td></tr>
           <tr><td>Inactive / On-Leave Members</td><td>${inactiveMembers.length} Members</td><td>For active roster reactivation</td></tr>
           <tr style="background:#f1f5f9;"><td><strong>Total Registered Association Roster</strong></td><td><strong>${members.length} Members</strong></td><td><strong>SEC & RSBSA Official Roster</strong></td></tr>
         </table>
