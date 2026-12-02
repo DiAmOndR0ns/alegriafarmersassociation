@@ -2,12 +2,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cleanDatabaseUrl,
+  eggSizeToGradeCode,
   fetchAllDataFromPostgres,
-  mergeIgpExpenses,
   getPool,
   getTableStats,
+  gradeCodeToEggSize,
+  igpProjectIdForName,
+  inferIgpProjectType,
+  initDatabaseSchema,
   isDatabaseConfigured,
   isLoopbackDatabaseUrl,
+  mergeIgpExpenses,
   saveFullStateToPostgres
 } from './db';
 
@@ -774,5 +779,160 @@ describe('pool lifecycle and pg@9 client concurrency safety', () => {
     await fetchAllDataFromPostgres(pool as any);
 
     expect(maxConcurrentOnClient).toBe(1);
+  });
+});
+
+describe('3NF normalized tables, child sync, and hydration', () => {
+  it('maps egg sizes and IGP project slugs/types deterministically', () => {
+    expect(eggSizeToGradeCode('Cracked / Slightly Broken')).toBe('cracked');
+    expect(gradeCodeToEggSize('cracked')).toBe('Cracked / Slightly Broken');
+    expect(gradeCodeToEggSize('xl')).toBe('Extra Large (XL)');
+    expect(igpProjectIdForName('Poultry Raising (RTL)')).toBe('igp-poultry-raising-rtl');
+    expect(inferIgpProjectType('Poultry Raising (RTL)')).toBe('poultry');
+    expect(inferIgpProjectType('Corn Production')).toBe('crop');
+  });
+
+  it('creates all 3NF lookup tables, child tables, and derived SQL views during initDatabaseSchema', async () => {
+    const queries: string[] = [];
+    const pool = {
+      connect: async () => ({
+        query: async (sql: string) => {
+          queries.push(sql);
+          return { rows: [], rowCount: 1 };
+        },
+        release: () => undefined
+      })
+    };
+
+    await initDatabaseSchema(pool as any);
+
+    for (const expected of [
+      'CREATE TABLE IF NOT EXISTS fund_channels',
+      'CREATE TABLE IF NOT EXISTS egg_grades',
+      'CREATE TABLE IF NOT EXISTS member_crops',
+      'CREATE TABLE IF NOT EXISTS member_affiliations',
+      'CREATE TABLE IF NOT EXISTS user_password_history',
+      'CREATE TABLE IF NOT EXISTS meeting_attendance',
+      'CREATE TABLE IF NOT EXISTS delegation_request_scopes',
+      'CREATE TABLE IF NOT EXISTS organization_fund_openings',
+      'CREATE TABLE IF NOT EXISTS financial_audit_receipts',
+      'CREATE TABLE IF NOT EXISTS financial_audit_checklist_items',
+      'CREATE TABLE IF NOT EXISTS membership_year_roster',
+      'CREATE TABLE IF NOT EXISTS igp_projects',
+      'CREATE TABLE IF NOT EXISTS igp_closed_years',
+      'CREATE TABLE IF NOT EXISTS afa_igp_harvest_grades',
+      'CREATE TABLE IF NOT EXISTS product_grade_prices',
+      'CREATE OR REPLACE VIEW v_organization_fund_balances',
+      'CREATE OR REPLACE VIEW v_igp_livestock_headcounts'
+    ]) {
+      expect(queries.some(sql => sql.includes(expected))).toBe(true);
+    }
+  });
+
+  it('syncs normalized child tables when saving harvests, products, funds, members, and meetings', async () => {
+    const queries: Array<{ sql: string; values?: unknown[] }> = [];
+    const pool = {
+      connect: async () => ({
+        query: async (sql: string, values?: unknown[]) => {
+          queries.push({ sql, values });
+          return { rows: [], rowCount: 1 };
+        },
+        release: () => undefined
+      })
+    };
+
+    await saveFullStateToPostgres(pool as any, {
+      members: [{
+        id: 'm-1',
+        name: 'Juan Dela Cruz',
+        primaryCrops: ['Corn', 'Vegetables']
+      }],
+      meetings: [{
+        id: 'mt-1',
+        title: 'Monthly Assembly',
+        date: '2026-12-01',
+        location: 'Hall',
+        attendanceRecord: { 'm-1': 'Present' }
+      }],
+      products: [{
+        id: 'prod-eggs',
+        name: 'Chicken Eggs',
+        price: 8,
+        eggSizePrices: { Medium: 8, 'Cracked / Slightly Broken': 5 }
+      }],
+      funds: [{
+        id: 'fund-1',
+        name: 'General Fund',
+        code: 'GEN',
+        initialFcct: 10000,
+        initialCash: 5000,
+        initialCollectibles: 1500
+      }],
+      livestockIgp: {
+        produces: ['Poultry Raising (RTL)', 'Corn Production'],
+        closedYears: [2025],
+        eggHarvests: [{
+          id: 'h-1',
+          produce: 'Poultry Raising (RTL)',
+          date: '2026-12-02',
+          time: '07:00',
+          collectedBy: 'Caretaker',
+          eggCount: 56,
+          sizeBreakdown: { Medium: 50, 'Cracked / Slightly Broken': 6 },
+          status: 'Signed'
+        }]
+      }
+    });
+
+    expect(queries.some(q => q.sql.includes('INSERT INTO igp_projects') && q.values?.[1] === 'Poultry Raising (RTL)')).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO igp_closed_years') && q.values?.[0] === 2025)).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO afa_igp_harvest_grades') && q.values?.[1] === 'cracked' && q.values?.[2] === 6)).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO product_grade_prices') && q.values?.[1] === 'cracked' && q.values?.[2] === 5)).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO organization_fund_openings') && q.values?.[1] === 'fcct' && q.values?.[2] === 10000)).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO member_crops') && q.values?.[1] === 'Corn')).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO meeting_attendance') && q.values?.[1] === 'm-1' && q.values?.[2] === 'Present')).toBe(true);
+  });
+
+  it('hydrates egg grades, product prices, fund openings, crops, attendance, and IGP projects from normalized child tables', async () => {
+    const pool = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM members')) return { rows: [{ id: 'm-1', name: 'Ana', primary_crops: [] }] };
+        if (sql.includes('FROM member_crops')) return { rows: [{ member_id: 'm-1', crop_name: 'Corn' }] };
+        if (sql.includes('FROM meetings')) return { rows: [{ id: 'mt-1', title: 'GA', date: '2026-12-01', attendance_record: {} }] };
+        if (sql.includes('FROM meeting_attendance')) return { rows: [{ meeting_id: 'mt-1', member_id: 'm-1', attendance_status: 'Present' }] };
+        if (sql.includes('FROM products')) return { rows: [{ id: 'p-1', name: 'Eggs', price: 8 }] };
+        if (sql.includes('FROM product_grade_prices')) return { rows: [{ product_id: 'p-1', grade_code: 'cracked', price: 5 }] };
+        if (sql.includes('FROM organization_funds')) return { rows: [{ id: 'f-1', name: 'General', code: 'GEN', initial_fund: 0, current_balance: 15000 }] };
+        if (sql.includes('FROM organization_fund_openings')) {
+          return {
+            rows: [
+              { fund_id: 'f-1', channel_code: 'fcct', opening_amount: 10000 },
+              { fund_id: 'f-1', channel_code: 'cash', opening_amount: 5000 }
+            ]
+          };
+        }
+        if (sql.includes('FROM igp_projects')) return { rows: [{ id: 'igp-poultry', name: 'Poultry', project_type: 'poultry', is_active: true }] };
+        if (sql.includes('FROM igp_closed_years')) return { rows: [{ year: 2025 }] };
+        if (sql.includes('FROM afa_igp_harvests')) return { rows: [{ id: 'h-1', produce: 'Poultry', date: '2026-12-02', time: '07:00', collected_by: 'Ana', egg_count: 6, status: 'Signed' }] };
+        if (sql.includes('FROM afa_igp_harvest_grades')) return { rows: [{ harvest_id: 'h-1', grade_code: 'cracked', quantity: 6 }] };
+        return { rows: [] };
+      },
+      connect: async () => ({
+        query: async () => ({ rows: [] }),
+        release: () => undefined
+      })
+    };
+
+    const data = await fetchAllDataFromPostgres(pool as any);
+
+    expect(data.members[0].primaryCrops).toEqual(['Corn']);
+    expect(data.meetings[0].attendanceRecord).toEqual({ 'm-1': 'Present' });
+    expect(data.products[0].eggSizePrices).toEqual({ 'Cracked / Slightly Broken': 5 });
+    expect(data.funds[0].initialFcct).toBe(10000);
+    expect(data.funds[0].initialCash).toBe(5000);
+    expect(data.funds[0].initialFund).toBe(15000);
+    expect(data.livestockIgp.produces).toEqual(['Poultry']);
+    expect(data.livestockIgp.closedYears).toEqual([2025]);
+    expect(data.livestockIgp.eggHarvests[0].sizeBreakdown).toEqual({ 'Cracked / Slightly Broken': 6 });
   });
 });

@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { EggHarvestLog, FundChannel, IgpLivestockInventory, IgpSale, LivestockMortalityLog } from '../types';
+import { EggHarvestLog, EggSize, FundChannel, IgpLivestockInventory, IgpSale, LivestockMortalityLog } from '../types';
 import {
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
@@ -191,6 +191,649 @@ export function getPool(): pg.Pool {
 
   return pool;
 }
+
+export const EGG_GRADE_CODE_BY_SIZE: Readonly<Record<EggSize, string>> = {
+  'Small': 'small',
+  'Medium': 'medium',
+  'Large': 'large',
+  'Extra Large (XL)': 'xl',
+  'Jumbo': 'jumbo',
+  'Cracked / Slightly Broken': 'cracked'
+};
+
+export const EGG_SIZE_BY_GRADE_CODE: Readonly<Record<string, EggSize>> = {
+  small: 'Small',
+  medium: 'Medium',
+  large: 'Large',
+  xl: 'Extra Large (XL)',
+  jumbo: 'Jumbo',
+  cracked: 'Cracked / Slightly Broken'
+};
+
+export function eggSizeToGradeCode(size: unknown): string | null {
+  const normalized = normalizeEggSize(size);
+  return normalized ? EGG_GRADE_CODE_BY_SIZE[normalized] : null;
+}
+
+export function gradeCodeToEggSize(code: unknown): EggSize | undefined {
+  if (typeof code !== 'string') return undefined;
+  const key = code.trim().toLowerCase();
+  return EGG_SIZE_BY_GRADE_CODE[key] || normalizeEggSize(code);
+}
+
+export function inferIgpProjectType(name: string): string {
+  const lower = (name || '').toLowerCase();
+  if (/poultry|rtl|manok|chicken|egg|layer/.test(lower)) return 'poultry';
+  if (/swine|hog|baboy/.test(lower)) return 'swine';
+  if (/cattle|baka/.test(lower)) return 'cattle';
+  if (/goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish/.test(lower)) return 'livestock';
+  if (/rental|lingkoranan|sako/.test(lower)) return 'rental';
+  if (/corn|rice|palay|vegetable|crop|coconut|banana|coffee|cacao|cassava|ginger|farm/.test(lower)) return 'crop';
+  return 'other';
+}
+
+export function igpProjectIdForName(name: string): string {
+  const slug = (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `igp-${(slug || 'project').slice(0, 88)}`;
+}
+
+/**
+ * 3NF normalized lookup tables, parent/child tables, referential constraints,
+ * idempotent backfills from existing production rows, and derived SQL views.
+ * Executed at the end of both `runSchemaMigrations` and `initDatabaseSchema`.
+ */
+const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
+  // 1. Lookup tables: fund custody channels & egg grades
+  `CREATE TABLE IF NOT EXISTS fund_channels(
+    code VARCHAR(30) PRIMARY KEY,
+    label VARCHAR(60) NOT NULL
+  );`,
+  `INSERT INTO fund_channels(code, label) VALUES
+    ('fcct', 'Savings Deposit (FCCT)'),
+    ('cash', 'Cash on Hand'),
+    ('collectibles', 'Collectibles')
+  ON CONFLICT (code) DO UPDATE SET label = EXCLUDED.label;`,
+
+  `CREATE TABLE IF NOT EXISTS egg_grades(
+    code VARCHAR(30) PRIMARY KEY,
+    label VARCHAR(60) UNIQUE NOT NULL,
+    short_label VARCHAR(20) NOT NULL,
+    is_discounted BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );`,
+  `INSERT INTO egg_grades(code, label, short_label, is_discounted, sort_order) VALUES
+    ('small', 'Small', 'S', FALSE, 1),
+    ('medium', 'Medium', 'M', FALSE, 2),
+    ('large', 'Large', 'L', FALSE, 3),
+    ('xl', 'Extra Large (XL)', 'XL', FALSE, 4),
+    ('jumbo', 'Jumbo', 'Jumbo', FALSE, 5),
+    ('cracked', 'Cracked / Slightly Broken', 'Cracked', TRUE, 6)
+  ON CONFLICT (code) DO UPDATE SET
+    label = EXCLUDED.label,
+    short_label = EXCLUDED.short_label,
+    is_discounted = EXCLUDED.is_discounted,
+    sort_order = EXCLUDED.sort_order;`,
+
+  // 2. People & Governance 1NF child tables + users.member_id FK
+  `CREATE TABLE IF NOT EXISTS member_crops(
+    member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    crop_name TEXT NOT NULL,
+    PRIMARY KEY (member_id, crop_name)
+  );`,
+  `INSERT INTO member_crops(member_id, crop_name)
+   SELECT m.id, trim(c)
+   FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
+   WHERE trim(c) <> ''
+   ON CONFLICT DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS member_affiliations(
+    id VARCHAR(100) PRIMARY KEY,
+    member_id VARCHAR(100) NOT NULL,
+    name TEXT NOT NULL,
+    id_number VARCHAR(100),
+    affiliation_type VARCHAR(80)
+  );`,
+  `CREATE INDEX IF NOT EXISTS member_affiliations_member_id_idx ON member_affiliations(member_id);`,
+  `INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
+   SELECT
+     COALESCE(NULLIF(trim(elem->>'id'), ''), pm.id || '-aff-' || ord::text),
+     pm.id,
+     COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)),
+     NULLIF(trim(elem->>'idNumber'), ''),
+     NULLIF(trim(elem->>'type'), '')
+   FROM pending_members pm
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(pm.affiliations) = 'array' THEN pm.affiliations ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id VARCHAR(100);`,
+  `UPDATE users u
+   SET member_id = m.id
+   FROM members m
+   WHERE u.member_id IS NULL
+     AND (
+       m.id = u.id
+       OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
+     );`,
+  `UPDATE users u
+   SET member_id = NULL
+   WHERE u.member_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'users_member_id_fkey' AND conrelid = 'users'::regclass
+     ) THEN
+       ALTER TABLE users
+         ADD CONSTRAINT users_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS users_member_id_idx ON users(member_id);`,
+
+  `CREATE TABLE IF NOT EXISTS user_password_history(
+    id VARCHAR(100) PRIMARY KEY,
+    user_id VARCHAR(100) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    password_hash VARCHAR(255) NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+  `CREATE INDEX IF NOT EXISTS user_password_history_user_id_idx ON user_password_history(user_id);`,
+  `INSERT INTO user_password_history(id, user_id, password_hash, changed_at)
+   SELECT
+     u.id || '-pwd-' || ord::text,
+     u.id,
+     elem->>'hash',
+     CASE
+       WHEN COALESCE(elem->>'changedAt', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+         THEN (elem->>'changedAt')::timestamptz
+       ELSE NOW()
+     END
+   FROM users u
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(u.password_history) = 'array' THEN u.password_history ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE jsonb_typeof(elem) = 'object' AND COALESCE(elem->>'hash', '') <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS meeting_attendance(
+    meeting_id VARCHAR(100) NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    member_id VARCHAR(100) NOT NULL,
+    attendance_status VARCHAR(30) NOT NULL DEFAULT 'Present',
+    PRIMARY KEY (meeting_id, member_id)
+  );`,
+  `CREATE INDEX IF NOT EXISTS meeting_attendance_member_id_idx ON meeting_attendance(member_id);`,
+  `INSERT INTO meeting_attendance(meeting_id, member_id, attendance_status)
+   SELECT
+     mt.id,
+     kv.key,
+     CASE WHEN kv.value IN ('Present', 'Absent', 'Excused') THEN kv.value ELSE 'Present' END
+   FROM meetings mt
+   CROSS JOIN LATERAL jsonb_each_text(
+     CASE WHEN jsonb_typeof(mt.attendance_record) = 'object' THEN mt.attendance_record ELSE '{}'::jsonb END
+   ) AS kv(key, value)
+   WHERE trim(kv.key) <> ''
+   ON CONFLICT (meeting_id, member_id) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS delegation_request_scopes(
+    request_id VARCHAR(100) NOT NULL REFERENCES delegation_requests(id) ON DELETE CASCADE,
+    scope VARCHAR(60) NOT NULL,
+    PRIMARY KEY (request_id, scope)
+  );`,
+  `INSERT INTO delegation_request_scopes(request_id, scope)
+   SELECT
+     dr.id,
+     trim(both '"' FROM elem::text)
+   FROM delegation_requests dr
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(dr.scopes) = 'array' THEN dr.scopes ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT DO NOTHING;`,
+
+  // 3. Finance, Funds, Audits & Membership Dues 3NF child tables + FKs
+  `CREATE TABLE IF NOT EXISTS organization_fund_openings(
+    fund_id VARCHAR(100) NOT NULL REFERENCES organization_funds(id) ON DELETE CASCADE,
+    channel_code VARCHAR(30) NOT NULL REFERENCES fund_channels(code),
+    opening_amount NUMERIC NOT NULL DEFAULT 0,
+    PRIMARY KEY (fund_id, channel_code)
+  );`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'fcct', COALESCE(f.initial_fcct, 0)
+   FROM organization_funds f
+   WHERE f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'cash',
+     CASE
+       WHEN f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+         THEN COALESCE(f.initial_cash, 0)
+       ELSE COALESCE(f.initial_fund, 0)
+     END
+   FROM organization_funds f
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'collectibles', COALESCE(f.initial_collectibles, 0)
+   FROM organization_funds f
+   WHERE f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+
+  `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `UPDATE financial_transactions ft
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE ft.fund_id IS NULL
+     AND ft.fund_source IS NOT NULL
+     AND trim(ft.fund_source) <> ''
+     AND (
+       lower(trim(ft.fund_source)) = lower(trim(f.id))
+       OR lower(trim(ft.fund_source)) = lower(trim(f.code))
+       OR lower(trim(ft.fund_source)) = lower(trim(f.name))
+       OR lower(trim(ft.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+     );`,
+  `UPDATE financial_transactions ft
+   SET fund_id = NULL
+   WHERE ft.fund_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM organization_funds f WHERE f.id = ft.fund_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'financial_transactions_fund_id_fkey' AND conrelid = 'financial_transactions'::regclass
+     ) THEN
+       ALTER TABLE financial_transactions
+         ADD CONSTRAINT financial_transactions_fund_id_fkey
+         FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS financial_transactions_fund_id_idx ON financial_transactions(fund_id);`,
+
+  `CREATE TABLE IF NOT EXISTS financial_audit_receipts(
+    id VARCHAR(100) PRIMARY KEY,
+    audit_id VARCHAR(100) NOT NULL REFERENCES financial_audits(id) ON DELETE CASCADE,
+    receipt_number VARCHAR(100),
+    image_url TEXT NOT NULL,
+    receipt_hash VARCHAR(128),
+    is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    submitted_by TEXT,
+    submitted_date VARCHAR(50)
+  );`,
+  `CREATE INDEX IF NOT EXISTS financial_audit_receipts_audit_id_idx ON financial_audit_receipts(audit_id);`,
+  `INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+   SELECT
+     fa.id || '-primary',
+     fa.id,
+     fa.receipt_number,
+     fa.receipt_image_url,
+     fa.receipt_hash,
+     TRUE,
+     fa.receipt_submitted_by,
+     fa.receipt_submitted_date
+   FROM financial_audits fa
+   WHERE fa.receipt_image_url IS NOT NULL AND trim(fa.receipt_image_url) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+  `INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+   SELECT
+     fa.id || '-extra-' || ord::text,
+     fa.id,
+     fa.receipt_number,
+     trim(both '"' FROM elem::text),
+     NULL,
+     FALSE,
+     fa.receipt_submitted_by,
+     fa.receipt_submitted_date
+   FROM financial_audits fa
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(fa.additional_receipt_urls) = 'array' THEN fa.additional_receipt_urls ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS financial_audit_checklist_items(
+    audit_id VARCHAR(100) NOT NULL REFERENCES financial_audits(id) ON DELETE CASCADE,
+    item_key VARCHAR(100) NOT NULL,
+    is_checked BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (audit_id, item_key)
+  );`,
+  `INSERT INTO financial_audit_checklist_items(audit_id, item_key, is_checked)
+   SELECT
+     fa.id,
+     kv.key,
+     lower(kv.value) = 'true'
+   FROM financial_audits fa
+   CROSS JOIN LATERAL jsonb_each_text(
+     CASE WHEN jsonb_typeof(fa.checklist) = 'object' THEN fa.checklist ELSE '{}'::jsonb END
+   ) AS kv(key, value)
+   WHERE trim(kv.key) <> ''
+   ON CONFLICT (audit_id, item_key) DO NOTHING;`,
+
+  `UPDATE membership_payments mp
+   SET transaction_id = NULL
+   WHERE mp.transaction_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM financial_transactions ft WHERE ft.id = mp.transaction_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'membership_payments_member_id_fkey' AND conrelid = 'membership_payments'::regclass
+     ) THEN
+       ALTER TABLE membership_payments
+         ADD CONSTRAINT membership_payments_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'membership_payments_transaction_id_fkey' AND conrelid = 'membership_payments'::regclass
+     ) THEN
+       ALTER TABLE membership_payments
+         ADD CONSTRAINT membership_payments_transaction_id_fkey
+         FOREIGN KEY (transaction_id) REFERENCES financial_transactions(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS membership_payments_transaction_id_idx ON membership_payments(transaction_id);`,
+
+  `CREATE TABLE IF NOT EXISTS membership_year_roster(
+    year INTEGER NOT NULL REFERENCES membership_year_snapshots(year) ON DELETE CASCADE,
+    member_id VARCHAR(100) NOT NULL,
+    member_name_snapshot TEXT,
+    member_id_number_snapshot VARCHAR(100),
+    farm_location_snapshot TEXT,
+    amount_paid NUMERIC DEFAULT 0,
+    date_paid VARCHAR(50),
+    is_paid BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (year, member_id)
+  );`,
+  `INSERT INTO membership_year_roster(
+     year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid
+   )
+   SELECT
+     s.year,
+     elem->>'memberId',
+     elem->>'name',
+     NULLIF(elem->>'memberIdNumber', ''),
+     elem->>'farmLocation',
+     CASE WHEN COALESCE(elem->>'amountPaid', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (elem->>'amountPaid')::numeric ELSE 0 END,
+     NULLIF(elem->>'datePaid', ''),
+     TRUE
+   FROM membership_year_snapshots s
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(s.listed_members) = 'array' THEN s.listed_members ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE jsonb_typeof(elem) = 'object' AND COALESCE(elem->>'memberId', '') <> ''
+   ON CONFLICT (year, member_id) DO NOTHING;`,
+  `INSERT INTO membership_year_roster(year, member_id, is_paid)
+   SELECT
+     s.year,
+     trim(both '"' FROM elem::text),
+     FALSE
+   FROM membership_year_snapshots s
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(s.unpaid_member_ids) = 'array' THEN s.unpaid_member_ids ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT (year, member_id) DO NOTHING;`,
+
+  // 4. IGP Projects, Closed Years, Egg Harvest Grades & Product Grade Prices (3NF)
+  `CREATE TABLE IF NOT EXISTS igp_projects(
+    id VARCHAR(100) PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    project_type VARCHAR(50) NOT NULL DEFAULT 'other',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
+  );`,
+  `CREATE TABLE IF NOT EXISTS igp_closed_years(
+    year INTEGER PRIMARY KEY
+  );`,
+  `INSERT INTO igp_projects(id, name, project_type, is_active)
+   SELECT DISTINCT
+     'igp-' || left(COALESCE(NULLIF(trim(both '-' FROM regexp_replace(lower(trim(p_name)), '[^a-z0-9]+', '-', 'g')), ''), 'project'), 88),
+     trim(p_name),
+     CASE
+       WHEN lower(p_name) ~ '(poultry|rtl|manok|chicken|egg|layer)' THEN 'poultry'
+       WHEN lower(p_name) ~ '(swine|hog|baboy)' THEN 'swine'
+       WHEN lower(p_name) ~ '(cattle|baka)' THEN 'cattle'
+       WHEN lower(p_name) ~ '(goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish)' THEN 'livestock'
+       WHEN lower(p_name) ~ '(rental|lingkoranan|sako)' THEN 'rental'
+       WHEN lower(p_name) ~ '(corn|rice|palay|vegetable|crop|coconut|banana|coffee|cacao|cassava|ginger|farm)' THEN 'crop'
+       ELSE 'other'
+     END,
+     TRUE
+   FROM (
+     SELECT unnest(COALESCE(produces, ARRAY[]::TEXT[])) AS p_name FROM afa_igp
+     UNION SELECT produce FROM afa_igp_livestocks
+     UNION SELECT produce FROM afa_igp_expenses
+     UNION SELECT produce FROM afa_igp_sales
+     UNION SELECT produce FROM afa_igp_harvests
+     UNION SELECT produce FROM afa_igp_mortalities
+   ) AS all_projects
+   WHERE p_name IS NOT NULL AND trim(p_name) <> ''
+   ON CONFLICT DO NOTHING;`,
+  `INSERT INTO igp_closed_years(year)
+   SELECT DISTINCT y
+   FROM afa_igp, unnest(COALESCE(closed_years, ARRAY[]::INT[])) AS y
+   WHERE y IS NOT NULL
+   ON CONFLICT (year) DO NOTHING;`,
+
+  `ALTER TABLE afa_igp_livestocks ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS egg_grade_code VARCHAR(30);`,
+  `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_mortalities ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+
+  `UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+
+  `UPDATE afa_igp_expenses t
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE t.fund_id IS NULL AND t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+     AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)));`,
+  `UPDATE afa_igp_sales t
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE t.fund_id IS NULL AND t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+     AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)));`,
+  `UPDATE afa_igp_sales t
+   SET egg_grade_code = g.code
+   FROM egg_grades g
+   WHERE t.egg_grade_code IS NULL AND t.egg_size IS NOT NULL
+     AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code);`,
+
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_livestocks_project_id_fkey' AND conrelid = 'afa_igp_livestocks'::regclass) THEN
+       ALTER TABLE afa_igp_livestocks ADD CONSTRAINT afa_igp_livestocks_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_expenses_project_id_fkey' AND conrelid = 'afa_igp_expenses'::regclass) THEN
+       ALTER TABLE afa_igp_expenses ADD CONSTRAINT afa_igp_expenses_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_expenses_fund_id_fkey' AND conrelid = 'afa_igp_expenses'::regclass) THEN
+       ALTER TABLE afa_igp_expenses ADD CONSTRAINT afa_igp_expenses_fund_id_fkey FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_project_id_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_fund_id_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_fund_id_fkey FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_egg_grade_code_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_egg_grade_code_fkey FOREIGN KEY (egg_grade_code) REFERENCES egg_grades(code) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_harvests_project_id_fkey' AND conrelid = 'afa_igp_harvests'::regclass) THEN
+       ALTER TABLE afa_igp_harvests ADD CONSTRAINT afa_igp_harvests_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_mortalities_project_id_fkey' AND conrelid = 'afa_igp_mortalities'::regclass) THEN
+       ALTER TABLE afa_igp_mortalities ADD CONSTRAINT afa_igp_mortalities_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+
+  `CREATE TABLE IF NOT EXISTS afa_igp_harvest_grades(
+    harvest_id VARCHAR(100) NOT NULL REFERENCES afa_igp_harvests(id) ON DELETE CASCADE,
+    grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (harvest_id, grade_code)
+  );`,
+  `INSERT INTO afa_igp_harvest_grades(harvest_id, grade_code, quantity)
+   SELECT h.id, v.grade_code, v.qty
+   FROM afa_igp_harvests h
+   CROSS JOIN LATERAL (
+     VALUES
+       ('small', COALESCE(h.small_count, 0)),
+       ('medium', COALESCE(h.medium_count, 0)),
+       ('large', COALESCE(h.large_count, 0)),
+       ('xl', COALESCE(h.xl_count, 0)),
+       ('jumbo', COALESCE(h.jumbo_count, 0)),
+       ('cracked', COALESCE(h.cracked_count, 0))
+   ) AS v(grade_code, qty)
+   WHERE v.qty > 0
+   ON CONFLICT (harvest_id, grade_code) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS product_grade_prices(
+    product_id VARCHAR(100) NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
+    price NUMERIC NOT NULL,
+    PRIMARY KEY (product_id, grade_code)
+  );`,
+  `INSERT INTO product_grade_prices(product_id, grade_code, price)
+   SELECT p.id, v.grade_code, v.grade_price
+   FROM products p
+   CROSS JOIN LATERAL (
+     VALUES
+       ('small', p.small_price),
+       ('medium', p.medium_price),
+       ('large', p.large_price),
+       ('xl', p.xl_price),
+       ('jumbo', p.jumbo_price),
+       ('cracked', p.cracked_price)
+   ) AS v(grade_code, grade_price)
+   WHERE v.grade_price IS NOT NULL AND v.grade_price > 0
+   ON CONFLICT (product_id, grade_code) DO NOTHING;`,
+
+  `ALTER TABLE products ADD COLUMN IF NOT EXISTS seller_member_id VARCHAR(100);`,
+  `UPDATE products p
+   SET seller_member_id = m.id
+   FROM members m
+   WHERE p.seller_member_id IS NULL
+     AND p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
+     AND lower(trim(p.farmer_name)) = lower(trim(m.name));`,
+  `UPDATE products p
+   SET seller_member_id = NULL
+   WHERE p.seller_member_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = p.seller_member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'products_seller_member_id_fkey' AND conrelid = 'products'::regclass
+     ) THEN
+       ALTER TABLE products
+         ADD CONSTRAINT products_seller_member_id_fkey
+         FOREIGN KEY (seller_member_id) REFERENCES members(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS products_seller_member_id_idx ON products(seller_member_id);`,
+
+  // 5. Derived SQL Views (live fund custody balances & livestock headcounts)
+  `CREATE OR REPLACE VIEW v_organization_fund_balances AS
+   WITH openings AS (
+     SELECT
+       fund_id,
+       COALESCE(SUM(CASE WHEN channel_code = 'fcct' THEN opening_amount ELSE 0 END), 0) AS initial_fcct,
+       COALESCE(SUM(CASE WHEN channel_code = 'cash' THEN opening_amount ELSE 0 END), 0) AS initial_cash,
+       COALESCE(SUM(CASE WHEN channel_code = 'collectibles' THEN opening_amount ELSE 0 END), 0) AS initial_collectibles
+     FROM organization_fund_openings
+     GROUP BY fund_id
+   ),
+   tx_deltas AS (
+     SELECT
+       fund_id,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'fcct' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_fcct,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'cash' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_cash,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'collectibles' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_collectibles
+     FROM financial_transactions
+     WHERE fund_id IS NOT NULL
+     GROUP BY fund_id
+   )
+   SELECT
+     f.id AS fund_id,
+     f.name,
+     f.code,
+     COALESCE(o.initial_fcct, 0) AS initial_fcct,
+     COALESCE(o.initial_cash, 0) AS initial_cash,
+     COALESCE(o.initial_collectibles, 0) AS initial_collectibles,
+     (COALESCE(o.initial_fcct, 0) + COALESCE(o.initial_cash, 0) + COALESCE(o.initial_collectibles, 0)) AS initial_fund,
+     (COALESCE(o.initial_fcct, 0) + COALESCE(t.delta_fcct, 0)) AS savings_deposit_fcct,
+     (COALESCE(o.initial_cash, 0) + COALESCE(t.delta_cash, 0)) AS cash_on_hand,
+     (COALESCE(o.initial_collectibles, 0) + COALESCE(t.delta_collectibles, 0)) AS collectibles,
+     (
+       COALESCE(o.initial_fcct, 0) + COALESCE(o.initial_cash, 0) + COALESCE(o.initial_collectibles, 0) +
+       COALESCE(t.delta_fcct, 0) + COALESCE(t.delta_cash, 0) + COALESCE(t.delta_collectibles, 0)
+     ) AS current_balance
+   FROM organization_funds f
+   LEFT JOIN openings o ON o.fund_id = f.id
+   LEFT JOIN tx_deltas t ON t.fund_id = f.id;`,
+
+  `CREATE OR REPLACE VIEW v_igp_livestock_headcounts AS
+   WITH purchases AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, FLOOR(COALESCE(quantity, 0)))), 0)::integer AS purchased
+     FROM afa_igp_expenses
+     WHERE lower(COALESCE(category, '')) ~ '(piglet|stock|calve|cattle|pullet|rtl|bird|chick|livestock|goat|duck)'
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   ),
+   sold AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, FLOOR(COALESCE(quantity, 0)))), 0)::integer AS sold_qty
+     FROM afa_igp_sales
+     WHERE lower(COALESCE(stage, '')) NOT LIKE 'egg%'
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   ),
+   deaths AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, COALESCE(quantity, 0))), 0)::integer AS died_qty
+     FROM afa_igp_mortalities
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   )
+   SELECT
+     COALESCE(p.project_id, s.project_id, d.project_id) AS project_id,
+     COALESCE(p.produce, s.produce, d.produce) AS produce,
+     COALESCE(p.stage, s.stage, d.stage) AS stage,
+     COALESCE(p.purchased, 0) AS purchased,
+     COALESCE(s.sold_qty, 0) AS sold,
+     COALESCE(d.died_qty, 0) AS died,
+     GREATEST(0, COALESCE(p.purchased, 0) - COALESCE(s.sold_qty, 0) - COALESCE(d.died_qty, 0)) AS head_count
+   FROM purchases p
+   FULL OUTER JOIN sold s
+     ON COALESCE(p.project_id, p.produce) = COALESCE(s.project_id, s.produce) AND p.stage = s.stage
+   FULL OUTER JOIN deaths d
+     ON COALESCE(p.project_id, s.project_id, p.produce, s.produce) = COALESCE(d.project_id, d.produce)
+    AND COALESCE(p.stage, s.stage) = d.stage;`
+];
 
 export async function runSchemaMigrations(client: pg.PoolClient) {
   const statements = [
@@ -1086,7 +1729,9 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
          WHERE pm.id = u.id
             OR (pm.username IS NOT NULL AND pm.username <> '' AND lower(trim(pm.username)) = lower(trim(u.username)))
             OR lower(trim(pm.name)) = lower(trim(u.name))
-       );`
+       );`,
+
+    ...NORMALIZED_SCHEMA_STATEMENTS
   ];
 
   const failures: Array<{ statement: string; error: string }> = [];
@@ -1602,6 +2247,11 @@ export async function initDatabaseSchema(pool: pg.Pool) {
   );
   `);
 
+    // 16. 3NF Normalized Lookup Tables, Child Tables, Foreign Keys, Backfills & Derived Views
+    for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
+      await client.query(stmt);
+    }
+
     await client.query('COMMIT');
     console.log('[DB DEBUG] Database schema initialized successfully');
   } catch (err: any) {
@@ -1931,7 +2581,19 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       { sql: 'SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC', safe: true },
       { sql: 'SELECT * FROM membership_year_snapshots ORDER BY year DESC', safe: true },
       { sql: 'SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC', safe: true },
-      { sql: 'SELECT * FROM afa_igp_mortalities ORDER BY date DESC, id ASC', safe: true }
+      { sql: 'SELECT * FROM afa_igp_mortalities ORDER BY date DESC, id ASC', safe: true },
+      { sql: 'SELECT id, name, project_type, is_active FROM igp_projects ORDER BY name ASC', safe: true },
+      { sql: 'SELECT year FROM igp_closed_years ORDER BY year ASC', safe: true },
+      { sql: 'SELECT harvest_id, grade_code, quantity FROM afa_igp_harvest_grades', safe: true },
+      { sql: 'SELECT product_id, grade_code, price FROM product_grade_prices', safe: true },
+      { sql: 'SELECT fund_id, channel_code, opening_amount FROM organization_fund_openings', safe: true },
+      { sql: 'SELECT member_id, crop_name FROM member_crops ORDER BY crop_name ASC', safe: true },
+      { sql: 'SELECT id, member_id, name, id_number, affiliation_type FROM member_affiliations ORDER BY id ASC', safe: true },
+      { sql: 'SELECT meeting_id, member_id, attendance_status FROM meeting_attendance', safe: true },
+      { sql: 'SELECT request_id, scope FROM delegation_request_scopes ORDER BY scope ASC', safe: true },
+      { sql: 'SELECT id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date FROM financial_audit_receipts ORDER BY is_primary DESC, id ASC', safe: true },
+      { sql: 'SELECT audit_id, item_key, is_checked FROM financial_audit_checklist_items', safe: true },
+      { sql: 'SELECT year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid FROM membership_year_roster ORDER BY year DESC, member_name_snapshot ASC', safe: true }
     ];
 
     // On a real pg.Pool, dispatch queries via `pool.query` so pg-pool distributes
@@ -1972,42 +2634,181 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       payRes,
       snapRes,
       auditsRes,
-      igpMortalityRows
+      igpMortalityRows,
+      igpProjectsRes,
+      igpClosedYearsRes,
+      harvestGradesRes,
+      productGradePricesRes,
+      fundOpeningsRes,
+      memberCropsRes,
+      memberAffiliationsRes,
+      meetingAttendanceRes,
+      delegationScopesRes,
+      auditReceiptsRes,
+      auditChecklistRes,
+      membershipRosterRes
     ] = queryResults;
     const hogRes = hogQuery.rows.length > 0 ? hogQuery : await runQuery('SELECT * FROM afa_igp LIMIT 1');
 
-    const pendingMembers: any[] = pmRes.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      username: r.username || undefined,
-      farmLocation: r.farm_location || 'Sitio Tapon',
-      primaryCrops: r.primary_crops || [],
-      contactNumber: r.contact_number || 'None',
-      joinedDate: r.joined_date || '',
-      rsbsaNumber: r.rsbsa_number || undefined,
-      isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-      avatarUrl: r.avatar_url || undefined,
-      gender: r.gender || undefined,
-      birthDate: r.birth_date || undefined,
-      affiliations: Array.isArray(r.affiliations) ? r.affiliations : [],
-      registrationStatus: r.registration_status === 'Awaiting Treasurer Fee' ? 'Awaiting Treasurer Fee' : 'Pending Secretary Approval',
-      approvedBySecretary: r.approved_by_secretary || undefined,
-      approvedBySecretaryDate: r.approved_by_secretary_date || undefined
-    }));
+    // Index normalized 3NF child tables for O(1) hydration (gracefully falls back to parent columns if empty)
+    const harvestGradesById = new Map<string, Partial<Record<EggSize, number>>>();
+    for (const row of harvestGradesRes?.rows || []) {
+      const size = gradeCodeToEggSize(row.grade_code);
+      const qty = Math.max(0, Math.floor(Number(row.quantity) || 0));
+      if (!row.harvest_id || !size || qty <= 0) continue;
+      const existing = harvestGradesById.get(row.harvest_id) || {};
+      existing[size] = qty;
+      harvestGradesById.set(row.harvest_id, existing);
+    }
 
-    const delegationRequests: any[] = delRes.rows.map(r => ({
-      id: r.id,
-      requestedBy: r.requested_by,
-      reason: r.reason,
-      scopes: Array.isArray(r.scopes) ? r.scopes : [],
-      requestedDate: r.requested_date,
-      effectiveStart: r.effective_start,
-      effectiveEnd: r.effective_end,
-      status: r.status,
-      reviewedBy: r.reviewed_by,
-      reviewedDate: r.reviewed_date,
-      remarks: r.remarks
-    }));
+    const productPricesById = new Map<string, Partial<Record<EggSize, number>>>();
+    for (const row of productGradePricesRes?.rows || []) {
+      const size = gradeCodeToEggSize(row.grade_code);
+      const price = Number(row.price);
+      if (!row.product_id || !size || !Number.isFinite(price) || price <= 0) continue;
+      const existing = productPricesById.get(row.product_id) || {};
+      existing[size] = price;
+      productPricesById.set(row.product_id, existing);
+    }
+
+    const fundOpeningsById = new Map<string, Partial<Record<FundChannel, number>>>();
+    for (const row of fundOpeningsRes?.rows || []) {
+      const channel = cleanOptionalFundChannel(row.channel_code);
+      if (!row.fund_id || !channel) continue;
+      const existing = fundOpeningsById.get(row.fund_id) || {};
+      existing[channel] = Number(row.opening_amount || 0);
+      fundOpeningsById.set(row.fund_id, existing);
+    }
+
+    const cropsByMemberId = new Map<string, string[]>();
+    for (const row of memberCropsRes?.rows || []) {
+      if (!row.member_id || !row.crop_name) continue;
+      const list = cropsByMemberId.get(row.member_id) || [];
+      list.push(String(row.crop_name));
+      cropsByMemberId.set(row.member_id, list);
+    }
+
+    const affiliationsByMemberId = new Map<string, Array<{ id: string; name: string; idNumber?: string; type?: string }>>();
+    for (const row of memberAffiliationsRes?.rows || []) {
+      if (!row.member_id || !row.name) continue;
+      const list = affiliationsByMemberId.get(row.member_id) || [];
+      list.push({
+        id: row.id,
+        name: row.name,
+        ...(row.id_number ? { idNumber: row.id_number } : {}),
+        ...(row.affiliation_type ? { type: row.affiliation_type } : {})
+      });
+      affiliationsByMemberId.set(row.member_id, list);
+    }
+
+    const attendanceByMeetingId = new Map<string, Record<string, 'Present' | 'Absent' | 'Excused'>>();
+    for (const row of meetingAttendanceRes?.rows || []) {
+      if (!row.meeting_id || !row.member_id) continue;
+      const rec = attendanceByMeetingId.get(row.meeting_id) || {};
+      rec[row.member_id] =
+        row.attendance_status === 'Absent' || row.attendance_status === 'Excused'
+          ? row.attendance_status
+          : 'Present';
+      attendanceByMeetingId.set(row.meeting_id, rec);
+    }
+
+    const scopesByRequestId = new Map<string, string[]>();
+    for (const row of delegationScopesRes?.rows || []) {
+      if (!row.request_id || !row.scope) continue;
+      const list = scopesByRequestId.get(row.request_id) || [];
+      list.push(String(row.scope));
+      scopesByRequestId.set(row.request_id, list);
+    }
+
+    const receiptsByAuditId = new Map<string, { primary?: any; extras: string[] }>();
+    for (const row of auditReceiptsRes?.rows || []) {
+      if (!row.audit_id || !row.image_url) continue;
+      const bucket = receiptsByAuditId.get(row.audit_id) || { extras: [] };
+      if (row.is_primary && !bucket.primary) {
+        bucket.primary = row;
+      } else {
+        bucket.extras.push(String(row.image_url));
+      }
+      receiptsByAuditId.set(row.audit_id, bucket);
+    }
+
+    const checklistByAuditId = new Map<string, Record<string, boolean>>();
+    for (const row of auditChecklistRes?.rows || []) {
+      if (!row.audit_id || !row.item_key) continue;
+      const map = checklistByAuditId.get(row.audit_id) || {};
+      map[String(row.item_key)] = Boolean(row.is_checked);
+      checklistByAuditId.set(row.audit_id, map);
+    }
+
+    const rosterByYear = new Map<number, { listed: any[]; unpaid: string[] }>();
+    for (const row of membershipRosterRes?.rows || []) {
+      const y = Number(row.year);
+      if (!y || !row.member_id) continue;
+      const bucket = rosterByYear.get(y) || { listed: [], unpaid: [] };
+      if (row.is_paid) {
+        bucket.listed.push({
+          memberId: row.member_id,
+          name: row.member_name_snapshot || '',
+          ...(row.member_id_number_snapshot ? { memberIdNumber: row.member_id_number_snapshot } : {}),
+          farmLocation: row.farm_location_snapshot || '',
+          amountPaid: Number(row.amount_paid || 0),
+          ...(row.date_paid ? { datePaid: row.date_paid } : {})
+        });
+      } else {
+        bucket.unpaid.push(String(row.member_id));
+      }
+      rosterByYear.set(y, bucket);
+    }
+
+    const normalizedActiveProduces = (igpProjectsRes?.rows || [])
+      .filter((r: any) => r.is_active !== false && r.name && String(r.name).trim())
+      .map((r: any) => String(r.name).trim());
+    const normalizedClosedYears = (igpClosedYearsRes?.rows || [])
+      .map((r: any) => Number(r.year))
+      .filter((y: number) => Number.isFinite(y) && y >= 2000 && y <= 2100);
+
+    const pendingMembers: any[] = pmRes.rows.map(r => {
+      const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+      return {
+        id: r.id,
+        name: r.name,
+        username: r.username || undefined,
+        farmLocation: r.farm_location || 'Sitio Tapon',
+        primaryCrops: r.primary_crops || [],
+        contactNumber: r.contact_number || 'None',
+        joinedDate: r.joined_date || '',
+        rsbsaNumber: r.rsbsa_number || undefined,
+        isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+        avatarUrl: r.avatar_url || undefined,
+        gender: r.gender || undefined,
+        birthDate: r.birth_date || undefined,
+        affiliations: normalizedAffiliations && normalizedAffiliations.length > 0
+          ? normalizedAffiliations
+          : (Array.isArray(r.affiliations) ? r.affiliations : []),
+        registrationStatus: r.registration_status === 'Awaiting Treasurer Fee' ? 'Awaiting Treasurer Fee' : 'Pending Secretary Approval',
+        approvedBySecretary: r.approved_by_secretary || undefined,
+        approvedBySecretaryDate: r.approved_by_secretary_date || undefined
+      };
+    });
+
+    const delegationRequests: any[] = delRes.rows.map(r => {
+      const normalizedScopes = scopesByRequestId.get(r.id);
+      return {
+        id: r.id,
+        requestedBy: r.requested_by,
+        reason: r.reason,
+        scopes: normalizedScopes && normalizedScopes.length > 0
+          ? normalizedScopes
+          : (Array.isArray(r.scopes) ? r.scopes : []),
+        requestedDate: r.requested_date,
+        effectiveStart: r.effective_start,
+        effectiveEnd: r.effective_end,
+        status: r.status,
+        reviewedBy: r.reviewed_by,
+        reviewedDate: r.reviewed_date,
+        remarks: r.remarks
+      };
+    });
 
     const membershipPayments: MembershipPayment[] = payRes.rows.map(r => ({
       id: r.id,
@@ -2031,19 +2832,27 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       transactionId: r.transaction_id || undefined
     }));
 
-    const membershipYearSnapshots: MembershipYearSnapshot[] = snapRes.rows.map(r => ({
-      year: Number(r.year),
-      closedBy: r.closed_by || '',
-      closedAt: r.closed_at || '',
-      duesAmount: Number(r.dues_amount || 0),
-      totalMembers: Number(r.total_members || 0),
-      paidMembers: Number(r.paid_members || 0),
-      unpaidMembers: Number(r.unpaid_members || 0),
-      totalCollected: Number(r.total_collected || 0),
-      listedMembers: Array.isArray(r.listed_members) ? r.listed_members : [],
-      unpaidMemberIds: Array.isArray(r.unpaid_member_ids) ? r.unpaid_member_ids : [],
-      remarks: r.remarks || undefined
-    }));
+    const membershipYearSnapshots: MembershipYearSnapshot[] = snapRes.rows.map(r => {
+      const year = Number(r.year);
+      const roster = rosterByYear.get(year);
+      return {
+        year,
+        closedBy: r.closed_by || '',
+        closedAt: r.closed_at || '',
+        duesAmount: Number(r.dues_amount || 0),
+        totalMembers: Number(r.total_members || 0),
+        paidMembers: Number(r.paid_members || 0),
+        unpaidMembers: Number(r.unpaid_members || 0),
+        totalCollected: Number(r.total_collected || 0),
+        listedMembers: roster && roster.listed.length > 0
+          ? roster.listed
+          : (Array.isArray(r.listed_members) ? r.listed_members : []),
+        unpaidMemberIds: roster && (roster.unpaid.length > 0 || roster.listed.length > 0)
+          ? roster.unpaid
+          : (Array.isArray(r.unpaid_member_ids) ? r.unpaid_member_ids : []),
+        remarks: r.remarks || undefined
+      };
+    });
 
     let hogState: {
       livestockInventory: IgpLivestockInventory[];
@@ -2077,7 +2886,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     }));
 
     const normalizedSales: IgpSale[] = igpSalesRows.rows.map((r) => {
-      const parsedEggSize = normalizeEggSize(r.egg_size);
+      const parsedEggSize = gradeCodeToEggSize(r.egg_grade_code) || normalizeEggSize(r.egg_size);
       return {
         id: r.id,
         date: r.date || '',
@@ -2093,7 +2902,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       };
     });
     const normalizedHarvests: EggHarvestLog[] = igpHarvestRows.rows.map((r) => {
-      const parsedBreakdown = extractEggSizeBreakdownFromRow(r);
+      const parsedBreakdown = sanitizeEggSizeBreakdown(harvestGradesById.get(r.id)) || extractEggSizeBreakdownFromRow(r);
       const breakdownTotal = sumEggSizeBreakdown(parsedBreakdown);
       const rawEggCount = Number(r.egg_count || 0);
       return {
@@ -2131,7 +2940,9 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
 
     if (hogRes.rows.length > 0) {
       const row = hogRes.rows[0];
-      const rawProduces: string[] = Array.isArray(row.produces) ? row.produces : [];
+      const rawProduces: string[] = Array.isArray(row.produces) && row.produces.length > 0
+        ? row.produces
+        : normalizedActiveProduces;
       const cleanProduces = rawProduces.filter((p: string) => Boolean(p && p.trim()) && p !== 'Tilapia Breeding' && !p.toLowerCase().includes('tilapia'));
       hogState = {
         livestockInventory: normalizedLivestock,
@@ -2144,37 +2955,47 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         mortalityLogs: normalizedMortalities,
         choreLogs: mergeIgpRecords(normalizedHarvests, Array.isArray(row.chore_logs) ? row.chore_logs : []),
         eggHarvests: mergeIgpRecords(normalizedHarvests, Array.isArray(row.chore_logs) ? row.chore_logs : []),
-        closedYears: row.closed_years || []
+        closedYears: Array.isArray(row.closed_years) && row.closed_years.length > 0
+          ? row.closed_years
+          : normalizedClosedYears
       };
     } else {
       hogState.livestockInventory = normalizedLivestock;
+      hogState.produces = normalizedActiveProduces.filter((p: string) => p !== 'Tilapia Breeding' && !p.toLowerCase().includes('tilapia'));
       hogState.expenses = mergeIgpExpenses(igpExpenseRows.rows);
       hogState.sales = normalizedSales;
       hogState.mortalityLogs = normalizedMortalities;
       hogState.choreLogs = normalizedHarvests;
       hogState.eggHarvests = normalizedHarvests;
+      hogState.closedYears = normalizedClosedYears;
     }
 
-    const members = membersRes.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      farmLocation: r.farm_location,
-      primaryCrops: r.primary_crops || [],
-      contactNumber: r.contact_number,
-      status: r.status,
-      joinedDate: r.joined_date,
-      memberIdNumber: r.member_id_number,
-      rsbsaNumber: r.rsbsa_number,
-      isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-      avatarUrl: r.avatar_url,
-      gender: r.gender,
-      birthDate: r.birth_date,
-      membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
-      inactiveReason: r.inactive_reason || undefined
-    }));
+    const members = membersRes.rows.map(r => {
+      const normalizedCrops = cropsByMemberId.get(r.id);
+      const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+      return {
+        id: r.id,
+        name: r.name,
+        farmLocation: r.farm_location,
+        primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (r.primary_crops || []),
+        contactNumber: r.contact_number,
+        status: r.status,
+        joinedDate: r.joined_date,
+        memberIdNumber: r.member_id_number,
+        rsbsaNumber: r.rsbsa_number,
+        isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+        avatarUrl: r.avatar_url,
+        gender: r.gender,
+        birthDate: r.birth_date,
+        ...(normalizedAffiliations && normalizedAffiliations.length > 0 ? { affiliations: normalizedAffiliations } : {}),
+        membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
+        inactiveReason: r.inactive_reason || undefined
+      };
+    });
 
     const users = usersRes.rows.map(r => ({
       id: r.id,
+      ...(r.member_id ? { memberId: r.member_id } : {}),
       username: r.username,
       name: r.name,
       role: r.role,
@@ -2194,21 +3015,27 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       mfaEnabled: Boolean(r.mfa_enabled)
     }));
 
-    const meetings = meetingsRes.rows.map(r => ({
-      id: r.id,
-      title: r.title,
-      date: r.date,
-      location: r.location,
-      attendanceCount: Number(r.attendance_count || 0),
-      agenda: r.agenda,
-      minutes: r.minutes,
-      officerInCharge: r.officer_in_charge,
-      attendanceRecord: r.attendance_record || {},
-      minutesApprovalStatus: r.minutes_approval_status || undefined,
-      approvedBy: r.approved_by || undefined,
-      approvedDate: r.approved_date || undefined,
-      approvalRemarks: r.approval_remarks || undefined
-    }));
+    const meetings = meetingsRes.rows.map(r => {
+      const normalizedAttendance = attendanceByMeetingId.get(r.id);
+      const attendanceRecord = normalizedAttendance && Object.keys(normalizedAttendance).length > 0
+        ? normalizedAttendance
+        : (r.attendance_record || {});
+      return {
+        id: r.id,
+        title: r.title,
+        date: r.date,
+        location: r.location,
+        attendanceCount: Number(r.attendance_count || 0),
+        agenda: r.agenda,
+        minutes: r.minutes,
+        officerInCharge: r.officer_in_charge,
+        attendanceRecord,
+        minutesApprovalStatus: r.minutes_approval_status || undefined,
+        approvedBy: r.approved_by || undefined,
+        approvedDate: r.approved_date || undefined,
+        approvalRemarks: r.approval_remarks || undefined
+      };
+    });
 
     const resolutions = resolutionsRes.rows.map(r => ({
       id: r.id,
@@ -2224,30 +3051,38 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       status: r.status
     }));
 
-    const financialAudits: FinancialAuditRecord[] = auditsRes.rows.map(r => ({
-      id: r.id,
-      transactionId: r.transaction_id,
-      auditorId: r.auditor_id || undefined,
-      activityId: r.activity_id || undefined,
-      approvedAmount: Number(r.approved_amount ?? 0),
-      liquidatedAmount: r.liquidated_amount == null ? undefined : Number(r.liquidated_amount),
-      varianceAmount: r.variance_amount == null ? undefined : Number(r.variance_amount),
-      receiptNumber: r.receipt_number || undefined,
-      receiptImageUrl: r.receipt_image_url || undefined,
-      additionalReceiptUrls: Array.isArray(r.additional_receipt_urls) ? r.additional_receipt_urls : undefined,
-      receiptHash: r.receipt_hash || undefined,
-      liquidationOpenedDate: r.liquidation_opened_date || '',
-      liquidationDeadline: r.liquidation_deadline || '',
-      receiptSubmittedBy: r.receipt_submitted_by || undefined,
-      receiptSubmittedDate: r.receipt_submitted_date || undefined,
-      auditStatus: (['Pending Receipts', 'Receipts Submitted', 'Audited', 'Flagged'].includes(r.audit_status)
-        ? r.audit_status
-        : 'Pending Receipts') as FinancialAuditRecord['auditStatus'],
-      auditorName: r.auditor_name || undefined,
-      auditedDate: r.audited_date || undefined,
-      auditNotes: r.audit_notes || undefined,
-      checklist: r.checklist && typeof r.checklist === 'object' ? r.checklist : undefined
-    }));
+    const financialAudits: FinancialAuditRecord[] = auditsRes.rows.map(r => {
+      const normReceipts = receiptsByAuditId.get(r.id);
+      const normChecklist = checklistByAuditId.get(r.id);
+      return {
+        id: r.id,
+        transactionId: r.transaction_id,
+        auditorId: r.auditor_id || undefined,
+        activityId: r.activity_id || undefined,
+        approvedAmount: Number(r.approved_amount ?? 0),
+        liquidatedAmount: r.liquidated_amount == null ? undefined : Number(r.liquidated_amount),
+        varianceAmount: r.variance_amount == null ? undefined : Number(r.variance_amount),
+        receiptNumber: normReceipts?.primary?.receipt_number || r.receipt_number || undefined,
+        receiptImageUrl: normReceipts?.primary?.image_url || r.receipt_image_url || undefined,
+        additionalReceiptUrls: normReceipts && normReceipts.extras.length > 0
+          ? normReceipts.extras
+          : (Array.isArray(r.additional_receipt_urls) ? r.additional_receipt_urls : undefined),
+        receiptHash: normReceipts?.primary?.receipt_hash || r.receipt_hash || undefined,
+        liquidationOpenedDate: r.liquidation_opened_date || '',
+        liquidationDeadline: r.liquidation_deadline || '',
+        receiptSubmittedBy: normReceipts?.primary?.submitted_by || r.receipt_submitted_by || undefined,
+        receiptSubmittedDate: normReceipts?.primary?.submitted_date || r.receipt_submitted_date || undefined,
+        auditStatus: (['Pending Receipts', 'Receipts Submitted', 'Audited', 'Flagged'].includes(r.audit_status)
+          ? r.audit_status
+          : 'Pending Receipts') as FinancialAuditRecord['auditStatus'],
+        auditorName: r.auditor_name || undefined,
+        auditedDate: r.audited_date || undefined,
+        auditNotes: r.audit_notes || undefined,
+        checklist: normChecklist && Object.keys(normChecklist).length > 0
+          ? (normChecklist as unknown as FinancialAuditRecord['checklist'])
+          : (r.checklist && typeof r.checklist === 'object' ? r.checklist : undefined)
+      };
+    });
     const auditByTxId = new Map<string, FinancialAuditRecord>();
     for (const a of financialAudits) {
       if (a.transactionId) auditByTxId.set(a.transactionId, a);
@@ -2325,7 +3160,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     }));
 
     const products = productsRes.rows.map(r => {
-      const parsedSizePrices = extractEggSizePricesFromRow(r);
+      const parsedSizePrices = sanitizeEggSizePrices(productPricesById.get(r.id)) || extractEggSizePricesFromRow(r);
       return {
         id: r.id,
         name: r.name,
@@ -2400,24 +3235,33 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       icon: r.icon
     }));
 
-    const funds = fundsRes.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      code: r.code,
-      initialFund: Number(r.initial_fund ?? r.allocated_amount ?? 0),
-      currentBalance: Number(r.current_balance || 0),
-      ...(r.initial_fcct != null ? { initialFcct: Number(r.initial_fcct) } : {}),
-      ...(r.initial_cash != null ? { initialCash: Number(r.initial_cash) } : {}),
-      ...(r.initial_collectibles != null ? { initialCollectibles: Number(r.initial_collectibles) } : {}),
-      ...(r.savings_deposit_fcct != null ? { savingsDepositFcct: Number(r.savings_deposit_fcct) } : {}),
-      ...(r.cash_on_hand != null ? { cashOnHand: Number(r.cash_on_hand) } : {}),
-      ...(r.collectibles != null ? { collectibles: Number(r.collectibles) } : {}),
-      category: r.category || '',
-      source: r.source_origin || '',
-      description: r.description,
-      custodian: r.custodian,
-      lastUpdated: r.last_updated
-    }));
+    const funds = fundsRes.rows.map(r => {
+      const openings = fundOpeningsById.get(r.id);
+      const initialFcct = openings?.fcct ?? (r.initial_fcct != null ? Number(r.initial_fcct) : undefined);
+      const initialCash = openings?.cash ?? (r.initial_cash != null ? Number(r.initial_cash) : undefined);
+      const initialCollectibles = openings?.collectibles ?? (r.initial_collectibles != null ? Number(r.initial_collectibles) : undefined);
+      const derivedInitialFund = openings
+        ? (openings.fcct || 0) + (openings.cash || 0) + (openings.collectibles || 0)
+        : Number(r.initial_fund ?? r.allocated_amount ?? 0);
+      return {
+        id: r.id,
+        name: r.name,
+        code: r.code,
+        initialFund: derivedInitialFund,
+        currentBalance: Number(r.current_balance || 0),
+        ...(initialFcct != null ? { initialFcct } : {}),
+        ...(initialCash != null ? { initialCash } : {}),
+        ...(initialCollectibles != null ? { initialCollectibles } : {}),
+        ...(r.savings_deposit_fcct != null ? { savingsDepositFcct: Number(r.savings_deposit_fcct) } : {}),
+        ...(r.cash_on_hand != null ? { cashOnHand: Number(r.cash_on_hand) } : {}),
+        ...(r.collectibles != null ? { collectibles: Number(r.collectibles) } : {}),
+        category: r.category || '',
+        source: r.source_origin || '',
+        description: r.description,
+        custodian: r.custodian,
+        lastUpdated: r.last_updated
+      };
+    });
 
     return {
       users,
@@ -2699,6 +3543,297 @@ async function saveIgpHarvests(
       cleanText(harvest.signatureRemarks, 2000),
       hasBreakdown
     ]);
+    if (hasBreakdown && cleanBreakdown) {
+      await syncIgpHarvestGrades(client, harvest.id, cleanBreakdown);
+    }
+  }
+}
+
+async function syncIgpProjects(
+  client: pg.PoolClient,
+  produces: string[],
+  closedYears?: number[] | null
+) {
+  const cleanProduces = Array.from(
+    new Set(
+      (Array.isArray(produces) ? produces : [])
+        .map((p) => cleanText(p, 200))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+  for (const name of cleanProduces) {
+    const projectType = inferIgpProjectType(name);
+    await client.query(`
+      INSERT INTO igp_projects(id, name, project_type, is_active)
+      VALUES($1, $2, $3, TRUE)
+      ON CONFLICT DO NOTHING;
+    `, [igpProjectIdForName(name), name, projectType]);
+    await client.query(
+      'UPDATE igp_projects SET project_type = $2, is_active = TRUE WHERE lower(trim(name)) = lower(trim($1));',
+      [name, projectType]
+    );
+  }
+  if (cleanProduces.length > 0) {
+    await client.query(
+      'UPDATE igp_projects SET is_active = (name = ANY($1::text[]))',
+      [cleanProduces]
+    );
+  }
+  if (Array.isArray(closedYears)) {
+    const cleanYears = Array.from(
+      new Set(
+        closedYears
+          .map((y) => Math.floor(cleanNumber(y)))
+          .filter((y) => y >= 2000 && y <= 2100)
+      )
+    );
+    for (const year of cleanYears) {
+      await client.query(
+        'INSERT INTO igp_closed_years(year) VALUES($1) ON CONFLICT (year) DO NOTHING;',
+        [year]
+      );
+    }
+    await client.query(
+      'DELETE FROM igp_closed_years WHERE NOT (year = ANY($1::int[]))',
+      [cleanYears]
+    );
+  }
+}
+
+async function syncIgpHarvestGrades(
+  client: pg.PoolClient,
+  harvestId: string,
+  cleanBreakdown: Partial<Record<EggSize, number>>
+) {
+  await client.query('DELETE FROM afa_igp_harvest_grades WHERE harvest_id = $1', [harvestId]);
+  for (const [size, rawQty] of Object.entries(cleanBreakdown)) {
+    const gradeCode = eggSizeToGradeCode(size);
+    const qty = Math.max(0, Math.floor(Number(rawQty) || 0));
+    if (!gradeCode || qty <= 0) continue;
+    await client.query(`
+      INSERT INTO afa_igp_harvest_grades(harvest_id, grade_code, quantity)
+      VALUES($1, $2, $3)
+      ON CONFLICT (harvest_id, grade_code) DO UPDATE SET quantity = EXCLUDED.quantity;
+    `, [harvestId, gradeCode, qty]);
+  }
+}
+
+async function syncProductGradePrices(
+  client: pg.PoolClient,
+  productId: string,
+  cleanSizePrices?: Partial<Record<EggSize, number>>
+) {
+  await client.query('DELETE FROM product_grade_prices WHERE product_id = $1', [productId]);
+  if (!cleanSizePrices) return;
+  for (const [size, rawPrice] of Object.entries(cleanSizePrices)) {
+    const gradeCode = eggSizeToGradeCode(size);
+    const price = Number(rawPrice);
+    if (!gradeCode || !Number.isFinite(price) || price <= 0) continue;
+    await client.query(`
+      INSERT INTO product_grade_prices(product_id, grade_code, price)
+      VALUES($1, $2, $3)
+      ON CONFLICT (product_id, grade_code) DO UPDATE SET price = EXCLUDED.price;
+    `, [productId, gradeCode, price]);
+  }
+}
+
+async function syncFundOpenings(client: pg.PoolClient, fund: any) {
+  const initFcct = cleanOptionalSignedNumber(fund.initialFcct);
+  const initCash = cleanOptionalSignedNumber(fund.initialCash);
+  const initColl = cleanOptionalSignedNumber(fund.initialCollectibles);
+  const hasSplit = initFcct !== null || initCash !== null || initColl !== null;
+  const rows: Array<[FundChannel, number]> = hasSplit
+    ? [
+        ['fcct', initFcct ?? 0],
+        ['cash', initCash ?? 0],
+        ['collectibles', initColl ?? 0]
+      ]
+    : [
+        ['fcct', 0],
+        ['cash', cleanNumber(getInitialFund(fund))],
+        ['collectibles', 0]
+      ];
+  for (const [channelCode, amount] of rows) {
+    await client.query(`
+      INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+      VALUES($1, $2, $3)
+      ON CONFLICT (fund_id, channel_code) DO UPDATE SET opening_amount = EXCLUDED.opening_amount;
+    `, [fund.id, channelCode, amount]);
+  }
+}
+
+async function syncMemberCrops(client: pg.PoolClient, memberId: string, primaryCrops: unknown) {
+  const crops = Array.from(new Set(cleanTextList(primaryCrops)));
+  await client.query('DELETE FROM member_crops WHERE member_id = $1', [memberId]);
+  for (const crop of crops) {
+    await client.query(`
+      INSERT INTO member_crops(member_id, crop_name)
+      VALUES($1, $2)
+      ON CONFLICT DO NOTHING;
+    `, [memberId, crop]);
+  }
+}
+
+async function syncMemberAffiliations(client: pg.PoolClient, memberId: string, affiliations: unknown) {
+  if (!Array.isArray(affiliations)) return;
+  await client.query('DELETE FROM member_affiliations WHERE member_id = $1', [memberId]);
+  for (let idx = 0; idx < affiliations.length; idx++) {
+    const raw = affiliations[idx];
+    const name = typeof raw === 'string' ? cleanText(raw, 200) : cleanText((raw as any)?.name, 200);
+    if (!name) continue;
+    const affId = (typeof raw === 'object' && raw !== null ? cleanText((raw as any).id, 100) : null) || `${memberId}-aff-${idx + 1}`;
+    const idNumber = typeof raw === 'object' && raw !== null ? cleanText((raw as any).idNumber, 100) : null;
+    const affType = typeof raw === 'object' && raw !== null ? cleanText((raw as any).type, 80) : null;
+    await client.query(`
+      INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
+      VALUES($1, $2, $3, $4, $5)
+      ON CONFLICT (id) DO UPDATE SET
+        member_id = EXCLUDED.member_id,
+        name = EXCLUDED.name,
+        id_number = EXCLUDED.id_number,
+        affiliation_type = EXCLUDED.affiliation_type;
+    `, [affId, memberId, name, idNumber, affType]);
+  }
+}
+
+async function syncMeetingAttendance(client: pg.PoolClient, meetingId: string, attendanceRecord: unknown) {
+  if (!attendanceRecord || typeof attendanceRecord !== 'object' || Array.isArray(attendanceRecord)) return;
+  const entries = Object.entries(attendanceRecord as Record<string, unknown>);
+  await client.query('DELETE FROM meeting_attendance WHERE meeting_id = $1', [meetingId]);
+  for (const [rawMemberId, rawStatus] of entries) {
+    const memberId = cleanText(rawMemberId, 100);
+    if (!memberId) continue;
+    const status = rawStatus === 'Absent' || rawStatus === 'Excused' ? rawStatus : 'Present';
+    await client.query(`
+      INSERT INTO meeting_attendance(meeting_id, member_id, attendance_status)
+      VALUES($1, $2, $3)
+      ON CONFLICT (meeting_id, member_id) DO UPDATE SET attendance_status = EXCLUDED.attendance_status;
+    `, [meetingId, memberId, status]);
+  }
+}
+
+async function syncDelegationRequestScopes(client: pg.PoolClient, requestId: string, scopes: unknown) {
+  if (!Array.isArray(scopes)) return;
+  const cleanScopes = Array.from(
+    new Set(
+      scopes
+        .map((s) => cleanText(s, 60))
+        .filter((s): s is string => Boolean(s))
+    )
+  );
+  await client.query('DELETE FROM delegation_request_scopes WHERE request_id = $1', [requestId]);
+  for (const scope of cleanScopes) {
+    await client.query(`
+      INSERT INTO delegation_request_scopes(request_id, scope)
+      VALUES($1, $2)
+      ON CONFLICT DO NOTHING;
+    `, [requestId, scope]);
+  }
+}
+
+async function syncFinancialAuditChildren(
+  client: pg.PoolClient,
+  auditId: string,
+  params: {
+    receiptNumber: string | null;
+    primaryImg: string | null;
+    extraImgs: string[];
+    receiptHash: string | null;
+    submittedBy: string | null;
+    submittedDate: string | null;
+    checklist: unknown;
+  }
+) {
+  if (params.primaryImg || params.extraImgs.length > 0) {
+    await client.query('DELETE FROM financial_audit_receipts WHERE audit_id = $1', [auditId]);
+    if (params.primaryImg) {
+      await client.query(`
+        INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+        VALUES($1, $2, $3, $4, $5, TRUE, $6, $7)
+        ON CONFLICT (id) DO UPDATE SET
+          receipt_number = EXCLUDED.receipt_number,
+          image_url = EXCLUDED.image_url,
+          receipt_hash = EXCLUDED.receipt_hash,
+          submitted_by = EXCLUDED.submitted_by,
+          submitted_date = EXCLUDED.submitted_date;
+      `, [
+        `${auditId}-primary`,
+        auditId,
+        params.receiptNumber,
+        params.primaryImg,
+        params.receiptHash,
+        params.submittedBy,
+        params.submittedDate
+      ]);
+    }
+    for (let i = 0; i < params.extraImgs.length; i++) {
+      await client.query(`
+        INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+        VALUES($1, $2, $3, $4, NULL, FALSE, $5, $6)
+        ON CONFLICT (id) DO UPDATE SET
+          image_url = EXCLUDED.image_url,
+          submitted_by = EXCLUDED.submitted_by,
+          submitted_date = EXCLUDED.submitted_date;
+      `, [
+        `${auditId}-extra-${i + 1}`,
+        auditId,
+        params.receiptNumber,
+        params.extraImgs[i],
+        params.submittedBy,
+        params.submittedDate
+      ]);
+    }
+  }
+  if (params.checklist && typeof params.checklist === 'object' && !Array.isArray(params.checklist)) {
+    for (const [key, value] of Object.entries(params.checklist as Record<string, unknown>)) {
+      const cleanKey = cleanText(key, 100);
+      if (!cleanKey) continue;
+      await client.query(`
+        INSERT INTO financial_audit_checklist_items(audit_id, item_key, is_checked)
+        VALUES($1, $2, $3)
+        ON CONFLICT (audit_id, item_key) DO UPDATE SET is_checked = EXCLUDED.is_checked;
+      `, [auditId, cleanKey, Boolean(value)]);
+    }
+  }
+}
+
+async function syncMembershipYearRoster(
+  client: pg.PoolClient,
+  year: number,
+  listedMembers: unknown,
+  unpaidMemberIds: unknown
+) {
+  if (Array.isArray(listedMembers)) {
+    for (const entry of listedMembers) {
+      const memberId = cleanText((entry as any)?.memberId, 100);
+      if (!memberId) continue;
+      await client.query(`
+        INSERT INTO membership_year_roster(
+          year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid
+        )
+        VALUES($1, $2, $3, $4, $5, $6, $7, TRUE)
+        ON CONFLICT (year, member_id) DO NOTHING;
+      `, [
+        year,
+        memberId,
+        cleanText((entry as any)?.name, 200),
+        cleanText((entry as any)?.memberIdNumber, 100),
+        cleanText((entry as any)?.farmLocation, 200),
+        cleanNumber((entry as any)?.amountPaid),
+        cleanDateString((entry as any)?.datePaid, 50)
+      ]);
+    }
+  }
+  if (Array.isArray(unpaidMemberIds)) {
+    for (const rawId of unpaidMemberIds) {
+      const memberId = cleanText(rawId, 100);
+      if (!memberId) continue;
+      await client.query(`
+        INSERT INTO membership_year_roster(year, member_id, is_paid)
+        VALUES($1, $2, FALSE)
+        ON CONFLICT (year, member_id) DO NOTHING;
+      `, [year, memberId]);
+    }
   }
 }
 
@@ -3189,6 +4324,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(pm.approvedBySecretary, 200),
           cleanDateString(pm.approvedBySecretaryDate, 50)
         ]);
+        await syncMemberAffiliations(client, pm.id, pm.affiliations);
       }
       // Always purge any pending_members rows that already exist in confirmed `members`.
       await client.query(`
@@ -3338,6 +4474,15 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           Boolean(state.auditorReviewOnly)
         ]
       );
+      await syncFinancialAuditChildren(client, auditId, {
+        receiptNumber: cleanOrNo,
+        primaryImg,
+        extraImgs,
+        receiptHash: computedHash,
+        submittedBy: cleanText(tx.receiptSubmittedBy, 200),
+        submittedDate: cleanDateString(tx.receiptSubmittedDate, 50),
+        checklist: tx.auditChecklist
+      });
     };
 
     const rawTxList = state.financialTransactions || state.transactions;
@@ -3501,6 +4646,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(mt.minutesApprovalStatus, 50), cleanText(mt.approvedBy, 200),
           cleanDateString(mt.approvedDate, 50), cleanText(mt.approvalRemarks, 2000)
         ]);
+        await syncMeetingAttendance(client, mt.id, mt.attendanceRecord);
       }
       console.log('[DB DEBUG] Meetings saved');
     }
@@ -3573,6 +4719,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         Array.isArray(state.livestockIgp.closedYears) ? state.livestockIgp.closedYears : null
       ]);
       await client.query("DELETE FROM afa_igp WHERE id != 'main_state'");
+      await syncIgpProjects(
+        client,
+        Array.isArray(state.livestockIgp.produces) ? state.livestockIgp.produces : [],
+        Array.isArray(state.livestockIgp.closedYears) ? state.livestockIgp.closedYears : null
+      );
       if (livestockInventory) {
         await saveIgpLivestock(client, livestockInventory);
       }
@@ -3590,6 +4741,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         await saveIgpMortalities(client, state.livestockIgp.mortalityLogs);
       }
       if (eggHarvests && eggHarvests.length > 0) await saveIgpHarvests(client, eggHarvests);
+      await client.query(`UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      await client.query(`UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      await client.query(`UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      await client.query(`UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      await client.query(`UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      await client.query(`UPDATE afa_igp_sales t SET egg_grade_code = g.code FROM egg_grades g WHERE t.egg_size IS NOT NULL AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code) AND (t.egg_grade_code IS DISTINCT FROM g.code);`);
       console.log('[DB DEBUG] AFA IGP state saved');
     }
 
@@ -3601,6 +4758,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         eggHarvests = eggHarvests.filter((harvest: any) => !existingIds.has(harvest?.id));
       }
       await saveIgpHarvests(client, eggHarvests);
+      await client.query(`UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
     }
 
     if (Array.isArray(state.mortalityLogs) && !state.livestockIgp) {
@@ -3612,6 +4770,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         mortalityLogs = mortalityLogs.filter((entry: any) => !existingIds.has(entry?.id));
       }
       await saveIgpMortalities(client, mortalityLogs, { appendOnly });
+      await client.query(`UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       // Immediately recompute normalized live headcounts so mortalities logged by
       // Caretakers, Auditor, or President automatically deduct in afa_igp_livestocks.
       const [expRows, saleRows, mortRows] = await Promise.all([
@@ -3726,6 +4885,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(p.contactPerson, 200), safeImageUrl(p.imageUrl), p.isPublished !== false,
           cleanText(p.updatedBy, 200), cleanText(p.managedBy, 200), cleanDateString(p.dateUpdated, 50)
         ]);
+        await syncProductGradePrices(client, p.id, cleanSizePrices);
       }
       console.log('[DB DEBUG] Products saved');
     }
@@ -3880,6 +5040,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanDateString(f.lastUpdated, 50) || new Date().toISOString().split('T')[0],
           cleanText(f.category, 100), cleanText(f.source, 200)
         ]);
+        await syncFundOpenings(client, f);
       }
       console.log('[DB DEBUG] Organization funds saved');
     }
@@ -3946,6 +5107,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           JSON.stringify(Array.isArray(snap.unpaidMemberIds) ? snap.unpaidMemberIds : []),
           cleanText(snap.remarks, 2000)
         ]);
+        await syncMembershipYearRoster(client, year, snap.listedMembers, snap.unpaidMemberIds);
       }
     }
 
@@ -4131,7 +5293,81 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           };
         });
       }
-      if (Array.isArray(rows)) await saveEntity(client, rows, mapping);
+      if (Array.isArray(rows)) {
+        await saveEntity(client, rows, mapping);
+        if (mapping.table === 'members') {
+          for (const m of rows) {
+            if (!m?.id || deletedMemberIds.has(m.id)) continue;
+            if (m.primaryCrops !== undefined) {
+              await syncMemberCrops(client, m.id, m.primaryCrops);
+            }
+            if (Array.isArray(m.affiliations)) {
+              await syncMemberAffiliations(client, m.id, m.affiliations);
+            }
+          }
+        } else if (mapping.table === 'delegation_requests') {
+          for (const dr of rows) {
+            if (!dr?.id || deletedDelegationIds.has(dr.id)) continue;
+            if (Array.isArray(dr.scopes)) {
+              await syncDelegationRequestScopes(client, dr.id, dr.scopes);
+            }
+          }
+        }
+      }
+    }
+
+    // Keep normalized Foreign Key links synchronized for touched entities
+    if (Array.isArray(state.financialTransactions || state.transactions) || Array.isArray(state.organizationFunds || state.funds)) {
+      await client.query(`
+        UPDATE financial_transactions ft
+        SET fund_id = f.id
+        FROM organization_funds f
+        WHERE ft.fund_source IS NOT NULL AND trim(ft.fund_source) <> ''
+          AND (
+            lower(trim(ft.fund_source)) = lower(trim(f.id))
+            OR lower(trim(ft.fund_source)) = lower(trim(f.code))
+            OR lower(trim(ft.fund_source)) = lower(trim(f.name))
+            OR lower(trim(ft.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+          )
+          AND (ft.fund_id IS DISTINCT FROM f.id);
+      `);
+    }
+    if (state.livestockIgp || Array.isArray(state.organizationFunds || state.funds)) {
+      await client.query(`
+        UPDATE afa_igp_expenses t
+        SET fund_id = f.id
+        FROM organization_funds f
+        WHERE t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+          AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)))
+          AND (t.fund_id IS DISTINCT FROM f.id);
+      `);
+      await client.query(`
+        UPDATE afa_igp_sales t
+        SET fund_id = f.id
+        FROM organization_funds f
+        WHERE t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+          AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)))
+          AND (t.fund_id IS DISTINCT FROM f.id);
+      `);
+    }
+    if (Array.isArray(state.members) || Array.isArray(state.users)) {
+      await client.query(`
+        UPDATE users u
+        SET member_id = m.id
+        FROM members m
+        WHERE (m.id = u.id OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number))
+          AND (u.member_id IS DISTINCT FROM m.id);
+      `);
+    }
+    if (Array.isArray(state.products) || Array.isArray(state.members)) {
+      await client.query(`
+        UPDATE products p
+        SET seller_member_id = m.id
+        FROM members m
+        WHERE p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
+          AND lower(trim(p.farmer_name)) = lower(trim(m.name))
+          AND (p.seller_member_id IS DISTINCT FROM m.id);
+      `);
     }
 
     console.log('[DB DEBUG] Committing transaction...');

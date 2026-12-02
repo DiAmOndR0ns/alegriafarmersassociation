@@ -870,6 +870,12 @@ export async function passwordChangeHandler(req: any, res: any) {
     const updated = await pool.query(`UPDATE users SET password = $1, password_history = $2::jsonb,
       password_changed_at = NOW(), must_change_password = FALSE, failed_login_attempts = 0, locked_until = NULL
       WHERE id = $3 RETURNING *`, [newHash, JSON.stringify(nextHistory), row.id]);
+    if (typeof row.password === 'string' && row.password) {
+      await pool.query(
+        'INSERT INTO user_password_history(id, user_id, password_hash, changed_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT DO NOTHING',
+        [randomBytes(12).toString('hex'), row.id, row.password]
+      ).catch(() => undefined);
+    }
     return sendResponse(res, 200, { success: true, user: safeUser(updated.rows[0]) });
   } catch (error) {
     console.error('[Auth password change failure]', error);
@@ -949,6 +955,12 @@ export async function passwordResetHandler(req: any, res: any) {
         is_approved = CASE WHEN password IS NULL OR password = '' OR password NOT LIKE '$2%' THEN TRUE ELSE is_approved END
         WHERE id = $3 RETURNING *`,
         [newHash, JSON.stringify(nextHistory), target.id]);
+      if (typeof target.password === 'string' && target.password.startsWith('$2')) {
+        await client.query(
+          'INSERT INTO user_password_history(id, user_id, password_hash, changed_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT DO NOTHING',
+          [randomBytes(12).toString('hex'), target.id, target.password]
+        ).catch(() => undefined);
+      }
       target = updated.rows[0];
       await client.query('COMMIT');
     } catch (error) {

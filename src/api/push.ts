@@ -170,14 +170,22 @@ async function handleDelegationAction(
       return;
     }
 
+    const requestId = randomUUID();
     const inserted = await pool.query(
       `INSERT INTO delegation_requests
         (id, requested_by, reason, scopes, requested_date, effective_start, effective_end, status)
        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, 'Pending')
        RETURNING id, requested_by, reason, scopes, requested_date, effective_start, effective_end,
                  status, reviewed_by, reviewed_date, remarks`,
-      [randomUUID(), user.id, reason, JSON.stringify(scopes), today, effectiveStart, effectiveEnd]
+      [requestId, user.id, reason, JSON.stringify(scopes), today, effectiveStart, effectiveEnd]
     );
+    const createdId = inserted.rows[0]?.id || requestId;
+    for (const scope of scopes) {
+      await pool.query(
+        'INSERT INTO delegation_request_scopes(request_id, scope) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [createdId, scope]
+      ).catch(() => undefined);
+    }
     sendResponse(res, 200, {
       success: true,
       delegationRequest: toDelegationRequest(inserted.rows[0])
