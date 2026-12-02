@@ -6459,4 +6459,132 @@ export default function App() {
             users={users}
             members={members}
             meetings={meetings}
- 
+            resolutions={resolutions}
+            transactions={transactions}
+            announcements={announcements}
+            activities={activities}
+            achievements={achievements}
+            inventory={inventory}
+            products={products}
+            logs={logs}
+            funds={funds}
+            livestockIgp={livestockIgp}
+            delegationRequests={delegationRequests}
+            membershipPayments={membershipPayments}
+            onClose={() => setShowReportModal(false)}
+            onDownloadBackup={currentRole === 'President' ? handleDownloadSystemBackup : undefined}
+          />
+        </Suspense>
+      )}
+
+      {/* PRESIDENT'S LETTERHEAD REPORT (print / save as PDF) — UNIFIED EXECUTIVE SUMMARY:
+          no financial statements; those are the Treasurer's exclusive export. */}
+      {showPresidentReport && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4 print-modal-shell">
+          <div className="mx-auto max-w-[210mm] print-modal-shell">
+            <button
+              type="button"
+              onClick={() => setShowPresidentReport(false)}
+              className="mb-3 w-full rounded-xl bg-white px-4 py-2 text-sm font-black text-[#1B4332] shadow hover:bg-slate-100 cursor-pointer no-print print:hidden"
+            >
+              ✕ Close Report
+            </button>
+            <Suspense fallback={<div className="p-8 text-center text-white font-bold">Loading report...</div>}>
+              <PresidentReport
+                data={buildReportData({
+                  year: new Date().getFullYear(),
+                  users,
+                  members,
+                  meetings,
+                  resolutions,
+                  transactions,
+                  announcements,
+                  activities,
+                  achievements,
+                  inventory,
+                  products,
+                  livestockIgp,
+                  delegationRequests,
+                  membershipPayments,
+                })}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
+
+      {/* PRODUCT MANAGEMENT MODAL */}
+      {showProductModal && (
+        <Suspense fallback={null}>
+          <ProductManagementModal
+            products={products}
+            currentRole={currentRole}
+            onAddProduct={handleAddProduct}
+            onUpdateProduct={handleUpdateProduct}
+            onDeleteProduct={handleDeleteProduct}
+            onClose={() => setShowProductModal(false)}
+            users={users}
+          />
+        </Suspense>
+      )}
+
+      {/* APPROVED FINANCIAL TRANSACTIONS TRANSPARENCY MODAL */}
+      {showApprovedLedgerModal && (
+        <Suspense fallback={null}>
+          <ApprovedTransactionsModal
+            isOpen={showApprovedLedgerModal}
+            onClose={() => setShowApprovedLedgerModal(false)}
+            transactions={transactions}
+            activities={activities}
+            meetings={meetings}
+          />
+        </Suspense>
+      )}
+
+      {/* CONFIRM CLEAR LOCAL CACHE IN-MODAL DIALOG */}
+      <ConfirmationModal
+        isOpen={showClearCacheConfirmModal}
+        title="Clear Local Browser Cache?"
+        description="Clear local browser table caches on this device? All official records are safely stored and synced to your live Supabase database."
+        notice="🔒 Clearing the cache enforces the Zero-Residual confidential storage policy on this computer."
+        icon={<Database className="w-6 h-6" />}
+        confirmLabel="Yes, Clear Cache"
+        cancelLabel="Cancel"
+        onCancel={() => setShowClearCacheConfirmModal(false)}
+        onConfirm={executeClearLocalCache}
+      />
+
+      {/* FIXED 5-TAB OFFICER MOBILE BOTTOM DOCK (<768px) */}
+      <nav
+        aria-label="Officer mobile navigation"
+        className="mobile-bottom-dock cols-5 no-print"
+      >
+        {([
+          { tab: 'tasks' as const, label: 'Suite', icon: ShieldCheck },
+          { tab: 'livestock' as const, label: 'IGP', icon: Briefcase },
+          { tab: 'announcements' as const, label: 'Notices', icon: Megaphone },
+          { tab: 'member-view' as const, label: 'My ID', icon: Users },
+          { tab: 'products' as const, label: 'Market', icon: ShoppingBag }
+        ]).map(({ tab, label, icon: Icon }) => {
+          const isActive = officerTab === tab;
+          return (
+            <button
+              key={tab}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => {
+                setOfficerTab(tab);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`mobile-dock-btn ${isActive ? 'is-active' : ''}`}
+            >
+              <Icon className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />
+              <span className="mobile-dock-label">{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+    </div>
+  );
+}
