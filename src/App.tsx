@@ -1141,6 +1141,10 @@ export default function App() {
       activities: 'activities',
       fund: 'funds',
       funds: 'funds',
+      organizationFund: 'funds',
+      organizationFunds: 'funds',
+      organization_fund: 'funds',
+      organization_funds: 'funds',
       inventory: 'inventory',
       achievement: 'achievements',
       achievements: 'achievements',
@@ -1158,6 +1162,7 @@ export default function App() {
       const res = await fetch('/api/db/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({ entity, ids })
       }).catch(() => null);
 
@@ -1177,6 +1182,7 @@ export default function App() {
         const pushRes = await fetch('/api/sync/push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
           body: JSON.stringify({
             deleteItem: { entity, id: ids[0] },
             deletedIds: { [mappedKey]: ids }
@@ -2851,19 +2857,32 @@ export default function App() {
     }
   };
 
-  const handleDeleteFund = (id: string) => {
+  const handleDeleteFund = async (id: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may remove fund sources.', 'error');
+      return;
+    }
     const target = funds.find(f => f.id === id);
     const updated = funds.filter(f => f.id !== id);
     setFunds(updated);
+    appDataRef.current.funds = updated;
     updateStorage('bafa_funds', updated);
+    storeDeletedId('funds', id);
+
+    // Immediately and permanently remove from PostgreSQL Cloud Database (with offline tombstone persistence)
+    await deleteFromDatabase('fund', id);
 
     if (isOnline) {
       logAction('Removed Fund Source', `Deleted fund source "${target?.name || id}"`);
-      showToastMessage('Fund source removed.', 'info');
-      pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Source Removed' });
+      showToastMessage(`Fund source "${target?.name || id}" permanently removed.`, 'info');
+      const allDeleted = getStoredDeletedIds();
+      pushAllDataToCloud(
+        { funds: updated, deletedIds: allDeleted },
+        { silent: false, source: 'Fund Source Removed' }
+      );
     } else {
       addToSyncQueue('delete', 'fund', { id });
-      showToastMessage('Fund source removed from offline storage.', 'info');
+      showToastMessage('Fund source removed offline. Will permanently delete on reconnection.', 'info');
     }
   };
 
@@ -3551,7 +3570,7 @@ export default function App() {
     }
   };
 
-  const handleDeleteAchievement = (id: string) => {
+  const handleDeleteAchievement = async (id: string) => {
     if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
       showToastMessage('Only the PIO or President may manage association achievements.', 'error');
       return;
@@ -3560,12 +3579,16 @@ export default function App() {
     const target = achievements.find(achievement => achievement.id === id);
     const updated = achievements.filter(achievement => achievement.id !== id);
     setAchievements(updated);
+    appDataRef.current.achievements = updated;
     updateStorage('bafa_achievements', updated);
+    storeDeletedId('achievements', id);
+
+    await deleteFromDatabase('achievement', id);
 
     if (isOnline) {
       logAction('Deleted Association Achievement', `Removed "${target?.title || id}"`);
       pushAllDataToCloud(
-        { achievements: updated, deletedIds: { achievements: [id] } },
+        { achievements: updated, deletedIds: getStoredDeletedIds() },
         { silent: true, source: 'Achievement Deleted' }
       );
     } else {

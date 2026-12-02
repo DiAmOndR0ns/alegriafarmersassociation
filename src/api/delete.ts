@@ -12,10 +12,17 @@ const KNOWN_DELETE_ERROR_MESSAGES = new Set([
 function assertEntityDeletePermission(actorRole: string, table: string | undefined) {
   if (!table) return;
   if (isPresidentRole(actorRole)) return;
+  const normalizedRole = actorRole.trim().toLowerCase().replace(/\s+/g, '_');
   if (isSecretaryRole(actorRole) && ['members', 'pending_members', 'users', 'meetings', 'resolutions'].includes(table)) {
     return;
   }
-  if (isTreasurerRole(actorRole) && ['members', 'pending_members'].includes(table)) {
+  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members'].includes(table)) {
+    return;
+  }
+  if (normalizedRole === 'pio' && ['announcements', 'activities', 'achievements', 'products'].includes(table)) {
+    return;
+  }
+  if (normalizedRole === 'auditor' && ['inventory'].includes(table)) {
     return;
   }
   throw new Error('President access is required for deletion.');
@@ -37,7 +44,14 @@ export default async function handler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return sendResponse(res, 403, { success: false, message: 'Cross-origin requests are not allowed.' });
   const user = await requireAuthenticated(req, res);
   if (!user) return;
-  if (!isPresidentRole(user.role) && !isSecretaryRole(user.role) && !isTreasurerRole(user.role)) {
+  const normalizedRole = user.role.trim().toLowerCase().replace(/\s+/g, '_');
+  const canDeleteAnyScopedEntity =
+    isPresidentRole(user.role) ||
+    isSecretaryRole(user.role) ||
+    isTreasurerRole(user.role) ||
+    normalizedRole === 'pio' ||
+    normalizedRole === 'auditor';
+  if (!canDeleteAnyScopedEntity) {
     return sendResponse(res, 403, { success: false, message: 'President access is required for deletion.' });
   }
   if (!isDatabaseConfigured()) return sendResponse(res, 503, { success: false, message: 'Database is not configured.' });

@@ -678,6 +678,22 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
           message: `Only the Treasurer or Assistant Treasurer may update financial records (${stripped.join(', ')}).`,
         });
       }
+      const fundDeleteEntity = String(safeState.deleteItem?.entity || '').toLowerCase().replace(/[\s-]/g, '_');
+      const hasFundDeletions =
+        ['fund', 'funds', 'organization_fund', 'organization_funds', 'organizationfund', 'organizationfunds'].includes(fundDeleteEntity) ||
+        Boolean(
+          safeState.deletedIds &&
+          typeof safeState.deletedIds === 'object' &&
+          (['funds', 'organizationFunds', 'organization_funds'] as const).some(
+            (k) => Array.isArray((safeState.deletedIds as Record<string, unknown>)[k]) && ((safeState.deletedIds as Record<string, unknown>)[k] as unknown[]).length > 0
+          )
+        );
+      if (hasFundDeletions && !isPresidentRole(user.role)) {
+        return sendResponse(res, 403, {
+          success: false,
+          message: 'Only the Treasurer or Assistant Treasurer may remove fund sources.',
+        });
+      }
     }
     if (safeState.deletedIds && typeof safeState.deletedIds === 'object') {
       const rawDeletedUsers = (safeState.deletedIds as Record<string, unknown>).users;
