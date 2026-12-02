@@ -247,6 +247,10 @@ export function igpProjectIdForName(name: string): string {
  * Executed at the end of both `runSchemaMigrations` and `initDatabaseSchema`.
  */
 const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
+  // Flush any deferred FK trigger events immediately so subsequent ALTER TABLE
+  // statements in the same migration transaction never fail with SQLSTATE 55006.
+  `SET CONSTRAINTS ALL IMMEDIATE;`,
+
   // 1. Lookup tables: fund custody channels & egg grades
   `CREATE TABLE IF NOT EXISTS fund_channels(
     code VARCHAR(30) PRIMARY KEY,
@@ -376,6 +380,8 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
          SET member_id = u.id
          WHERE u.member_id IS NULL
            AND EXISTS (SELECT 1 FROM members m WHERE m.id = u.id);
+
+         SET CONSTRAINTS ALL IMMEDIATE;
 
          ALTER TABLE users
            DROP COLUMN IF EXISTS name,
