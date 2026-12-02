@@ -685,32 +685,7 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
       const delegatedRecordApproval = isVicePresident && delegationScopes.has('record_approval');
       const presidentApproval = extractPresidentFinancialApproval(state, user.role, delegatedRecordApproval);
       const auditorReview = extractAuditorReview(state, user.role);
-      const canManageIgpProduces =
-        isTreasurerRole(user.role) ||
-        isPresidentRole(user.role) ||
-        (isVicePresident && delegationScopes.size > 0);
-      const incomingIgp = state.livestockIgp && typeof state.livestockIgp === 'object'
-        ? state.livestockIgp as Record<string, unknown>
-        : null;
-      const incomingIgpKeys = incomingIgp ? Object.keys(incomingIgp) : [];
-      const isIgpProducesOnly = Boolean(
-        canManageIgpProduces &&
-        incomingIgp &&
-        incomingIgpKeys.length === 1 &&
-        incomingIgpKeys[0] === 'produces' &&
-        Array.isArray(incomingIgp.produces)
-      );
       safeState = separateEggHarvestsFromFinancialState(safeState, user.role, user.name, delegatedRecordApproval);
-      if (isIgpProducesOnly && incomingIgp) {
-        const cleanProduces = Array.from(
-          new Set(
-            (incomingIgp.produces as unknown[])
-              .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-              .map(p => p.trim().slice(0, 200))
-          )
-        );
-        safeState.livestockIgp = { produces: cleanProduces };
-      }
       if (presidentApproval) {
         safeState.financialTransactions = presidentApproval;
         safeState.presidentApprovalOnly = true;
@@ -722,8 +697,7 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
       const stripped = ['transactions', 'financialTransactions', 'funds', 'organizationFunds', 'livestockIgp']
         .filter((key) =>
           key in state &&
-          !(allowedFinancialWrite && key === 'financialTransactions') &&
-          !(isIgpProducesOnly && key === 'livestockIgp')
+          !(allowedFinancialWrite && key === 'financialTransactions')
         );
       if (stripped.length > 0) {
         console.warn(`[Cloud DB Push] Ignoring financial fields from role "${user.role}": ${stripped.join(', ')}`);

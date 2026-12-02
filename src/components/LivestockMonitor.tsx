@@ -721,7 +721,7 @@ export default function LivestockMonitor({
             <p className="text-xs text-[#4A5F57]">
               {canManageProjects
                 ? 'Click "Add New IGP" above to add an association livelihood project (such as RTL Chickens, Swine Raising, or Chairs Rental). Egg harvest tracking automatically appears when an RTL Chicken / Poultry IGP is added.'
-                : 'Association officers have not registered any active IGP projects yet.'}
+                : 'The Treasurer has not registered any active IGP projects yet.'}
             </p>
           </div>
         ) : (

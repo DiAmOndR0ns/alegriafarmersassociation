@@ -396,9 +396,7 @@ export default function App() {
   const hasDelegatedContentPosting = currentRole === 'Vice_President' && activeDelegationScopes.has('announcements_activities');
   const canManageIgpProjects =
     currentRole === 'Treasurer' ||
-    currentRole === 'Assistant_Treasurer' ||
-    currentRole === 'President' ||
-    (currentRole === 'Vice_President' && activeDelegationScopes.size > 0);
+    currentRole === 'Assistant_Treasurer';
   const [isHydrating, setIsHydrating] = useState(true);
   const [hasPendingCloudSync, setHasPendingCloudSync] = useState(false);
 
