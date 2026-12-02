@@ -58,17 +58,22 @@ export default function RollCallModal({
 
   // Filter members based on search and sitio
   const filteredMembers = activeMembers.filter(m => {
-    const matchesSearch = m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.farmLocation.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesSitio = selectedSitio === 'All' || m.farmLocation.includes(selectedSitio);
+    const name = String(m.name || '');
+    const loc = String(m.farmLocation || '').trim();
+    const matchesSearch = name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      loc.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSitio = selectedSitio === 'All' ||
+      (selectedSitio === 'Unassigned' ? !loc : loc.includes(selectedSitio));
     return matchesSearch && matchesSitio;
   });
 
   // Unique Sitios for filtering
   const sitios = ['All', ...Array.from(new Set(activeMembers.map(m => {
+    const loc = String(m.farmLocation || '').trim();
+    if (!loc) return 'Unassigned';
     // Extract a cleaner Sitio name if possible, or just use the full string
-    const match = m.farmLocation.match(/Sitio\s+[^,]+/i);
-    return match ? match[0] : m.farmLocation;
+    const match = loc.match(/Sitio\s+[^,]+/i);
+    return match ? match[0] : loc;
   })))];
 
   const handleMarkStatus = (memberId: string, status: 'Present' | 'Absent' | 'Excused') => {
@@ -256,7 +261,7 @@ export default function RollCallModal({
                         <div className="flex items-center gap-1.5 text-[10px] text-[#365447] mt-0.5">
                           <span className="flex items-center gap-0.5 font-sans truncate">
                             <MapPin className="w-2.5 h-2.5 text-[#2D6A4F] shrink-0" />
-                            {member.farmLocation}
+                            {member.farmLocation || 'Unassigned Sitio'}
                           </span>
                         </div>
                       </div>

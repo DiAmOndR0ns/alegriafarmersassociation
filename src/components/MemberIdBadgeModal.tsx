@@ -128,15 +128,15 @@ export default function MemberIdBadgeModal({
                     </div>
                     <div class="field-row">
                       <span class="field-label">Sitio Address:</span> 
-                      <span class="field-val">${escapeHtml(m.farmLocation)}</span>
+                      <span class="field-val">${escapeHtml(m.farmLocation || 'Unassigned')}</span>
                     </div>
                     <div class="field-row">
                       <span class="field-label">Contact No:</span> 
-                      <span class="field-val">${escapeHtml(m.contactNumber)}</span>
+                      <span class="field-val">${escapeHtml(m.contactNumber || 'N/A')}</span>
                     </div>
                     <div class="field-row">
                       <span class="field-label">Primary Crops / IGP:</span> 
-                      <span class="field-val">${escapeHtml(m.primaryCrops.join(', '))}</span>
+                      <span class="field-val">${escapeHtml((Array.isArray(m.primaryCrops) ? m.primaryCrops : []).join(', ') || 'None specified')}</span>
                     </div>
                     <div>
                       <span class="rsbsa-badge">

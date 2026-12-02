@@ -64,7 +64,7 @@ export default function PrintAttendanceModal({
     
     if (sheetType === 'prepopulated') {
       tableContent = activeMembers.map((member, index) => 
-        `${(index + 1).toString().padEnd(4)} | ${member.name.padEnd(25)} | ${member.farmLocation.padEnd(22)} | ${member.contactNumber.padEnd(14)} | [ Signature ]`
+        `${(index + 1).toString().padEnd(4)} | ${String(member.name || '').padEnd(25)} | ${String(member.farmLocation || 'Unassigned').padEnd(22)} | ${String(member.contactNumber || '').padEnd(14)} | [ Signature ]`
       ).join('\n');
     } else {
       tableContent = Array.from({ length: blankRowsCount }).map((_, index) => 
@@ -119,7 +119,7 @@ Attested by:
     
     if (sheetType === 'prepopulated') {
       tableContent = activeMembers.map((member, index) => 
-        `${(index + 1).toString().padEnd(4)} | ${member.name.padEnd(25)} | ${member.farmLocation.padEnd(22)} | ${member.contactNumber.padEnd(14)} | [ Signature ]`
+        `${(index + 1).toString().padEnd(4)} | ${String(member.name || '').padEnd(25)} | ${String(member.farmLocation || 'Unassigned').padEnd(22)} | ${String(member.contactNumber || '').padEnd(14)} | [ Signature ]`
       ).join('\n');
     } else {
       tableContent = Array.from({ length: blankRowsCount }).map((_, index) => 

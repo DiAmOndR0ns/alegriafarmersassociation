@@ -916,16 +916,19 @@ export default function OfficerReportModal({
       csvRows.push('MEMBERSHIP ROSTER');
       csvRows.push('ID,Surname,Name,Member ID,RSBSA Number,Sitio Location,Primary Crops,Status,Joined Date');
       membersBySurname.forEach(m => {
+        const memberName = String(m.name || '');
+        const memberLoc = String(m.farmLocation || '');
+        const memberCrops = Array.isArray(m.primaryCrops) ? m.primaryCrops : [];
         csvRows.push([
           m.id,
-          `"${getSurname(m.name).replace(/"/g, '""')}"`,
-          `"${m.name.replace(/"/g, '""')}"`,
+          `"${getSurname(memberName).replace(/"/g, '""')}"`,
+          `"${memberName.replace(/"/g, '""')}"`,
           `"${m.memberIdNumber || 'Pending'}"`,
           `"${m.rsbsaNumber || 'Pending'}"`,
-          `"${m.farmLocation.replace(/"/g, '""')}"`,
-          `"${m.primaryCrops.join('; ').replace(/"/g, '""')}"`,
-          m.status,
-          m.joinedDate
+          `"${memberLoc.replace(/"/g, '""')}"`,
+          `"${memberCrops.join('; ').replace(/"/g, '""')}"`,
+          m.status || 'Active',
+          m.joinedDate || ''
         ].join(','));
       });
       csvRows.push('');

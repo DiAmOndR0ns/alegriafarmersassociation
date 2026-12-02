@@ -479,10 +479,11 @@ export default function SecretaryView({
   };
   const pendingApprovalCount = members.filter(isMemberPendingSecretaryApproval).length;
   const filteredMembers = members.filter(member => {
-    const matchesSearch = member.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    const memberCrops = Array.isArray(member.primaryCrops) ? member.primaryCrops : [];
+    const matchesSearch = (member.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
                           (member.memberIdNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          member.primaryCrops.some(c => c.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesSitio = selectedSitio === 'All' || member.farmLocation === selectedSitio;
+                          memberCrops.some(c => String(c || '').toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesSitio = selectedSitio === 'All' || (member.farmLocation || '') === selectedSitio;
     const isPending = isMemberPendingSecretaryApproval(member);
     const standing = getMembershipStanding(member, membershipPayments, currentYear);
     const matchesStatus =
@@ -868,12 +869,12 @@ export default function SecretaryView({
                         <td className="px-3 py-4">
                           <div className="flex items-center gap-1">
                             <MapPin className="w-3.5 h-3.5 text-[#4A5F57]" />
-                            <span>{member.farmLocation}</span>
+                            <span>{member.farmLocation || 'Unassigned'}</span>
                           </div>
                         </td>
                         <td className="px-3 py-4">
                           <div className="flex flex-wrap gap-1">
-                            {member.primaryCrops.map((crop, idx) => (
+                            {(Array.isArray(member.primaryCrops) ? member.primaryCrops : []).map((crop, idx) => (
                               <span key={idx} className="bg-white text-[#1B4332] text-[10px] px-2 py-0.5 rounded-full border border-[#D5CFC1]">
                                 {crop}
                               </span>
