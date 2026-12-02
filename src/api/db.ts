@@ -842,7 +842,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
      t TEXT;
    BEGIN
      FOREACH t IN ARRAY ARRAY[
-       'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+       'schema_meta', 'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
        'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
        'organization_fund_openings', 'financial_audit_receipts',
        'financial_audit_checklist_items', 'membership_year_roster',
@@ -857,7 +857,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
      FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
          FOREACH t IN ARRAY ARRAY[
-           'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+           'schema_meta', 'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
            'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
            'organization_fund_openings', 'financial_audit_receipts',
            'financial_audit_checklist_items', 'membership_year_roster',
@@ -874,7 +874,29 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export async function runSchemaMigrations(client: pg.PoolClient) {
+export const CURRENT_SCHEMA_VERSION = '2026-12-02-3nf-rls-v2';
+const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
+
+async function readCurrentSchemaVersion(
+  queryFn: (sql: string, values?: unknown[]) => Promise<any>
+): Promise<string | null> {
+  try {
+    const existsRes = await queryFn("SELECT to_regclass('public.schema_meta') AS tbl");
+    if (!existsRes?.rows?.[0]?.tbl) return null;
+    const versionRes = await queryFn(
+      "SELECT value FROM schema_meta WHERE key = 'schema_version' LIMIT 1"
+    );
+    const val = versionRes?.rows?.[0]?.value;
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function runSchemaMigrations(
+  client: pg.PoolClient,
+  options: { failFast?: boolean } = {}
+) {
   const statements = [
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS membership_paid_through INTEGER;`,
@@ -1781,6 +1803,9 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
       const message = error?.message || String(error);
       failures.push({ statement: stmt, error: message });
       console.error('[Schema Migration Failure]:', message, '\nStatement:', stmt);
+      if (options.failFast) {
+        throw error;
+      }
     }
   }
 
@@ -1790,10 +1815,18 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
   }
 }
 
-export async function initDatabaseSchema(pool: pg.Pool) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+async function initDatabaseSchemaOnClient(
+  client: pg.PoolClient,
+  options: { includeNormalized?: boolean } = { includeNormalized: true }
+) {
+    // 0. Schema version metadata (enables fast-path cold-start skip across Vercel serverless containers)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_meta(
+    key VARCHAR(100) PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  `);
 
     // 1. Users
     await client.query(`
@@ -2287,14 +2320,23 @@ export async function initDatabaseSchema(pool: pg.Pool) {
   `);
 
     // 16. 3NF Normalized Lookup Tables, Child Tables, Foreign Keys, Backfills & Derived Views
-    for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
-      await client.query(stmt);
+    if (options.includeNormalized !== false) {
+      for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
+        await client.query(stmt);
+      }
     }
+}
 
+export async function initDatabaseSchema(pool: pg.Pool) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [SCHEMA_INIT_LOCK_KEY]);
+    await initDatabaseSchemaOnClient(client, { includeNormalized: true });
     await client.query('COMMIT');
     console.log('[DB DEBUG] Database schema initialized successfully');
   } catch (err: any) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => undefined);
     console.error('[DB DEBUG] Schema initialization failed:', err?.message || err);
     throw err;
   } finally {
@@ -2467,21 +2509,57 @@ export async function deleteEntityFromPostgres(
   }
 }
 
-/** Ensures every base table exists, then applies additive migrations. */
+/** Ensures every base table exists, then applies additive migrations under a transaction advisory lock. */
 export async function ensureDatabaseSchema(pool: pg.Pool) {
   if (schemaInitialized) return;
   if (schemaInitInFlight) return schemaInitInFlight;
   schemaInitInFlight = (async () => {
     try {
+      // Fast path: if another serverless container already migrated this database to
+      // CURRENT_SCHEMA_VERSION, skip all DDL (zero AccessExclusiveLocks, zero deadlocks).
+      if (typeof (pool as any)?.query === 'function') {
+        const currentVer = await readCurrentSchemaVersion((sql, values) => (pool as any).query(sql, values));
+        if (currentVer === CURRENT_SCHEMA_VERSION) {
+          schemaInitialized = true;
+          return;
+        }
+      }
+
       console.log('[DB DEBUG] Ensuring all database tables exist...');
-      await initDatabaseSchema(pool);
       const client = await pool.connect();
       try {
-        await runSchemaMigrations(client);
+        await client.query('BEGIN');
+        // Transaction-scoped advisory lock works safely even behind Supabase's
+        // transaction pooler (port 6543) and serializes cold-start DDL across containers.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [SCHEMA_INIT_LOCK_KEY]);
+
+        // Re-check inside the lock in case another container finished migrating while we waited.
+        const lockedVer = await readCurrentSchemaVersion((sql, values) => client.query(sql, values));
+        if (lockedVer === CURRENT_SCHEMA_VERSION) {
+          await client.query('COMMIT');
+          schemaInitialized = true;
+          return;
+        }
+
+        // Run base schema creation + full migrations ONCE (includeNormalized: false avoids
+        // executing NORMALIZED_SCHEMA_STATEMENTS twice inside the same transaction).
+        await initDatabaseSchemaOnClient(client, { includeNormalized: false });
+        await runSchemaMigrations(client, { failFast: true });
+        await client.query(
+          `INSERT INTO schema_meta(key, value, updated_at)
+           VALUES('schema_version', $1, NOW())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();`,
+          [CURRENT_SCHEMA_VERSION]
+        );
+        await client.query('COMMIT');
+        console.log('[DB DEBUG] Database schema initialized successfully');
+        schemaInitialized = true;
+      } catch (innerErr: any) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw innerErr;
       } finally {
         client.release();
       }
-      schemaInitialized = true;
     } catch (err: any) {
       console.error('[DB DEBUG] ensureDatabaseSchema failed:', {
         message: err?.message,

@@ -807,6 +807,8 @@ describe('3NF normalized tables, child sync, and hydration', () => {
     await initDatabaseSchema(pool as any);
 
     for (const expected of [
+      'pg_advisory_xact_lock',
+      'CREATE TABLE IF NOT EXISTS schema_meta',
       'CREATE TABLE IF NOT EXISTS fund_channels',
       'CREATE TABLE IF NOT EXISTS egg_grades',
       'CREATE TABLE IF NOT EXISTS member_crops',
