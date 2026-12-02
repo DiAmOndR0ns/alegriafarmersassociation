@@ -10,11 +10,11 @@ const pool = {
   })),
   query: vi.fn(async (sql: string, params: any[] = []) => {
     const text = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-    if (text.startsWith('select * from users where lower(username) = lower($1) limit 1')) {
+    if (text.includes('from users') && text.includes('where lower(u.username) = lower($1) limit 1')) {
       const row = [...users.values()].find(user => user.username.toLowerCase() === String(params[0]).toLowerCase());
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
-    if (text.startsWith('select * from users where id = $1')) {
+    if (text.includes('from users') && (text.includes('where u.id = $1') || text.startsWith('select * from users where id = $1'))) {
       const row = users.get(params[0]);
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
@@ -36,13 +36,19 @@ const pool = {
       }
       return { rows: [], rowCount: row ? 1 : 0 };
     }
-    if (text.startsWith('update users set username = $1, password = $2, name = $3')) {
+    if (text.startsWith('insert into members')) {
+      const [id, name] = params;
+      const existing = users.get(id);
+      if (existing) existing.name = name;
+      return { rows: [{ id, name }], rowCount: 1 };
+    }
+    if (text.startsWith('update users set username = $1, password = $2, member_id =')) {
       const row = users.get(params[4]);
       if (row) {
         const hadHash = typeof row.password === 'string' && row.password.startsWith('$2');
         row.username = params[0];
         row.password = params[1];
-        row.name = params[2];
+        row.member_id = params[2];
         row.password_history = JSON.parse(params[3]);
         row.is_approved = hadHash ? row.is_approved : true;
         row.password_changed_at = new Date().toISOString();
@@ -54,15 +60,14 @@ const pool = {
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
     if (text.startsWith('insert into users')) {
-      const [id, username, password, name, role] = params;
+      const [id, username, password, role] = params;
       const row = {
         id,
+        member_id: id,
         username,
         password,
-        name,
         role,
         is_approved: true,
-        joined_date: new Date().toISOString(),
         password_history: [],
         must_change_password: false,
         mfa_enabled: false,

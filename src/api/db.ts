@@ -278,18 +278,17 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
     is_discounted = EXCLUDED.is_discounted,
     sort_order = EXCLUDED.sort_order;`,
 
-  // 2. People & Governance 1NF child tables + users.member_id FK
+  // 2. Unified Members (merging pending_members) + Slim Users (auth/role/MFA only) + 1NF child tables
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS registration_status VARCHAR(80) NOT NULL DEFAULT 'Confirmed';`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS approved_by_secretary TEXT;`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS approved_by_secretary_date VARCHAR(50);`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS affiliations JSONB DEFAULT '[]'::jsonb;`,
+
   `CREATE TABLE IF NOT EXISTS member_crops(
     member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE,
     crop_name TEXT NOT NULL,
     PRIMARY KEY (member_id, crop_name)
   );`,
-  `INSERT INTO member_crops(member_id, crop_name)
-   SELECT m.id, trim(c)
-   FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
-   WHERE trim(c) <> ''
-   ON CONFLICT DO NOTHING;`,
-
   `CREATE TABLE IF NOT EXISTS member_affiliations(
     id VARCHAR(100) PRIMARY KEY,
     member_id VARCHAR(100) NOT NULL,
@@ -298,29 +297,136 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
     affiliation_type VARCHAR(80)
   );`,
   `CREATE INDEX IF NOT EXISTS member_affiliations_member_id_idx ON member_affiliations(member_id);`,
+
+  // Migrate any legacy pending_members rows into unified members table, then drop pending_members.
+  `DO $$
+   BEGIN
+     IF to_regclass('public.pending_members') IS NOT NULL THEN
+       EXECUTE $mig$
+         INSERT INTO members(
+           id, name, farm_location, primary_crops, contact_number, status, joined_date,
+           rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, affiliations,
+           registration_status, approved_by_secretary, approved_by_secretary_date
+         )
+         SELECT
+           pm.id, pm.name, pm.farm_location, pm.primary_crops, pm.contact_number, 'Inactive', pm.joined_date,
+           pm.rsbsa_number, COALESCE(pm.is_rsbsa_registered, FALSE), pm.avatar_url, pm.gender, pm.birth_date,
+           COALESCE(pm.affiliations, '[]'::jsonb),
+           COALESCE(NULLIF(pm.registration_status, ''), 'Pending Secretary Approval'),
+           pm.approved_by_secretary, pm.approved_by_secretary_date
+         FROM pending_members pm
+         WHERE NOT EXISTS (
+           SELECT 1 FROM members m
+           WHERE m.id = pm.id OR lower(trim(m.name)) = lower(trim(pm.name))
+         )
+         ON CONFLICT (id) DO NOTHING;
+
+         DROP TABLE IF EXISTS pending_members;
+       $mig$;
+     END IF;
+   END $$;`,
+
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id VARCHAR(100);`,
+
+  // Migrate every user's profile (including officers!) into members, link users.member_id,
+  // and drop the 10 duplicated farmer profile columns from users so users holds auth/security only.
+  `DO $$
+   BEGIN
+     IF EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'name'
+     ) THEN
+       EXECUTE $mig$
+         UPDATE users u
+         SET member_id = m.id
+         FROM members m
+         WHERE u.member_id IS NULL
+           AND (
+             m.id = u.id
+             OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
+             OR (u.name IS NOT NULL AND trim(u.name) <> '' AND lower(trim(m.name)) = lower(trim(u.name)))
+           );
+
+         INSERT INTO members(
+           id, name, farm_location, primary_crops, contact_number, status, joined_date,
+           member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
+         )
+         SELECT
+           u.id,
+           COALESCE(NULLIF(trim(u.name), ''), u.username),
+           u.farm_location,
+           COALESCE(u.primary_crops, ARRAY[]::TEXT[]),
+           u.contact_number,
+           COALESCE(NULLIF(u.status, ''), 'Active'),
+           u.joined_date,
+           u.member_id_number,
+           u.rsbsa_number,
+           COALESCE(u.is_rsbsa_registered, FALSE),
+           u.avatar_url,
+           CASE WHEN u.is_approved IS FALSE AND lower(replace(u.role, ' ', '_')) = 'member'
+             THEN 'Pending Secretary Approval'
+             ELSE 'Confirmed'
+           END
+         FROM users u
+         WHERE u.member_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.id)
+         ON CONFLICT (id) DO NOTHING;
+
+         UPDATE users u
+         SET member_id = u.id
+         WHERE u.member_id IS NULL
+           AND EXISTS (SELECT 1 FROM members m WHERE m.id = u.id);
+
+         ALTER TABLE users
+           DROP COLUMN IF EXISTS name,
+           DROP COLUMN IF EXISTS joined_date,
+           DROP COLUMN IF EXISTS farm_location,
+           DROP COLUMN IF EXISTS primary_crops,
+           DROP COLUMN IF EXISTS contact_number,
+           DROP COLUMN IF EXISTS status,
+           DROP COLUMN IF EXISTS avatar_url,
+           DROP COLUMN IF EXISTS member_id_number,
+           DROP COLUMN IF EXISTS rsbsa_number,
+           DROP COLUMN IF EXISTS is_rsbsa_registered;
+       $mig$;
+     END IF;
+   END $$;`,
+
+  `INSERT INTO member_crops(member_id, crop_name)
+   SELECT m.id, trim(c)
+   FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
+   WHERE trim(c) <> ''
+   ON CONFLICT DO NOTHING;`,
+
   `INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
    SELECT
-     COALESCE(NULLIF(trim(elem->>'id'), ''), pm.id || '-aff-' || ord::text),
-     pm.id,
+     COALESCE(NULLIF(trim(elem->>'id'), ''), m.id || '-aff-' || ord::text),
+     m.id,
      COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)),
      NULLIF(trim(elem->>'idNumber'), ''),
      NULLIF(trim(elem->>'type'), '')
-   FROM pending_members pm
+   FROM members m
    CROSS JOIN LATERAL jsonb_array_elements(
-     CASE WHEN jsonb_typeof(pm.affiliations) = 'array' THEN pm.affiliations ELSE '[]'::jsonb END
+     CASE WHEN jsonb_typeof(m.affiliations) = 'array' THEN m.affiliations ELSE '[]'::jsonb END
    ) WITH ORDINALITY AS arr(elem, ord)
    WHERE COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)) <> ''
    ON CONFLICT (id) DO NOTHING;`,
 
-  `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id VARCHAR(100);`,
-  `UPDATE users u
-   SET member_id = m.id
-   FROM members m
-   WHERE u.member_id IS NULL
-     AND (
-       m.id = u.id
-       OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
-     );`,
+  `DELETE FROM member_affiliations ma
+   WHERE NOT EXISTS (SELECT 1 FROM members m WHERE m.id = ma.member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'member_affiliations_member_id_fkey' AND conrelid = 'member_affiliations'::regclass
+     ) THEN
+       ALTER TABLE member_affiliations
+         ADD CONSTRAINT member_affiliations_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+
   `UPDATE users u
    SET member_id = NULL
    WHERE u.member_id IS NOT NULL
@@ -338,6 +444,21 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
      END IF;
    END $$;`,
   `CREATE INDEX IF NOT EXISTS users_member_id_idx ON users(member_id);`,
+
+  // Auto-approve plain member accounts whose linked member profile is Active & Confirmed,
+  // and clean up orphaned plain member accounts whose linked member record was deleted.
+  `UPDATE users u
+   SET is_approved = TRUE
+   FROM members m
+   WHERE lower(replace(u.role, ' ', '_')) = 'member'
+     AND (u.member_id = m.id OR u.id = m.id)
+     AND COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+     AND m.status = 'Active'
+     AND m.member_id_number IS NOT NULL
+     AND trim(m.member_id_number) <> '';`,
+  `DELETE FROM users u
+   WHERE lower(replace(u.role, ' ', '_')) = 'member'
+     AND (u.member_id IS NULL OR NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.member_id));`,
 
   `CREATE TABLE IF NOT EXISTS user_password_history(
     id VARCHAR(100) PRIMARY KEY,
@@ -874,7 +995,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-02-3nf-rls-v3';
+export const CURRENT_SCHEMA_VERSION = '2026-12-02-slim-users-v4';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
 function joinSqlBatch(statements: readonly string[]): string {
@@ -930,39 +1051,7 @@ export async function runSchemaMigrations(
          OR trim(inactive_reason) = ''
          OR inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee')
        );`,
-    `UPDATE users u
-       SET status = 'Active',
-           is_approved = TRUE,
-           member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number)
-      FROM members m
-     WHERE lower(replace(u.role, ' ', '_')) = 'member'
-       AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)))
-       AND m.status = 'Active'
-       AND m.member_id_number IS NOT NULL
-       AND trim(m.member_id_number) <> '';`,
-    `CREATE TABLE IF NOT EXISTS pending_members(
-      id VARCHAR(100) PRIMARY KEY,
-      name TEXT NOT NULL,
-      username VARCHAR(100),
-      farm_location TEXT,
-      primary_crops TEXT[],
-      contact_number VARCHAR(50),
-      joined_date VARCHAR(50),
-      rsbsa_number VARCHAR(100),
-      is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-      avatar_url TEXT,
-      gender VARCHAR(20),
-      birth_date VARCHAR(50),
-      affiliations JSONB DEFAULT '[]'::jsonb,
-      registration_status VARCHAR(80) DEFAULT 'Pending Secretary Approval',
-      approved_by_secretary TEXT,
-      approved_by_secretary_date VARCHAR(50)
-    );`,
 
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS rsbsa_number VARCHAR(100);`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_rsbsa_registered BOOLEAN DEFAULT FALSE;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_history JSONB DEFAULT '[]'::jsonb;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;`,
@@ -1777,32 +1866,7 @@ export async function runSchemaMigrations(
             RAISE NOTICE 'Preserving non-empty legacy sync_queue table';
           END IF;
         END IF;
-      END $$; `,
-
-    // Clean up any pending_members row whose applicant has already been confirmed into `members`.
-    `DELETE FROM pending_members pm
-     WHERE EXISTS (
-       SELECT 1 FROM members m
-       WHERE m.id = pm.id
-          OR lower(trim(m.name)) = lower(trim(pm.name))
-     );`,
-
-    // Clean up orphaned plain Member accounts in `users` whose corresponding member
-    // or pending_member record was already deleted earlier.
-    `DELETE FROM users u
-     WHERE lower(replace(u.role, ' ', '_')) = 'member'
-       AND NOT EXISTS (
-         SELECT 1 FROM members m
-         WHERE m.id = u.id
-            OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
-            OR lower(trim(m.name)) = lower(trim(u.name))
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM pending_members pm
-         WHERE pm.id = u.id
-            OR (pm.username IS NOT NULL AND pm.username <> '' AND lower(trim(pm.username)) = lower(trim(u.username)))
-            OR lower(trim(pm.name)) = lower(trim(u.name))
-       );`
+      END $$; `
   ];
 
   // Execute legacy migrations and 3NF migrations as 2 batched PostgreSQL Simple Query
@@ -1862,42 +1926,7 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 1. Users
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS users(
-    id VARCHAR(100) PRIMARY KEY,
-    username VARCHAR(100) UNIQUE NOT NULL,
-    password VARCHAR(255) NOT NULL,
-    name TEXT NOT NULL,
-    role VARCHAR(50) NOT NULL,
-    is_approved BOOLEAN DEFAULT TRUE,
-    joined_date VARCHAR(50),
-    farm_location TEXT,
-    primary_crops TEXT[],
-    contact_number VARCHAR(50),
-    status VARCHAR(50),
-    avatar_url TEXT,
-    member_id_number VARCHAR(100),
-    rsbsa_number VARCHAR(100),
-    is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-    password_history JSONB DEFAULT '[]':: jsonb,
-    password_changed_at TIMESTAMPTZ,
-    must_change_password BOOLEAN DEFAULT FALSE,
-    failed_login_attempts INTEGER DEFAULT 0,
-    locked_until TIMESTAMPTZ,
-    total_failed_logins INTEGER DEFAULT 0,
-    reset_requested BOOLEAN DEFAULT FALSE
-    , totp_secret TEXT
-    , pending_totp_secret TEXT
-    , mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE
-    , totp_last_used_step BIGINT
-  );
-  `);
-    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
-      ON users(lower(replace(role, ' ', '_')))
-      WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
-
-    // 2. Members
+    // 1. Members (single source of truth for all farmers, officers, and pending applicants)
     await client.query(`
       CREATE TABLE IF NOT EXISTS members(
     id VARCHAR(100) PRIMARY KEY,
@@ -1908,35 +1937,45 @@ async function initDatabaseSchemaOnClient(
     status VARCHAR(50) DEFAULT 'Active',
     joined_date VARCHAR(50),
     member_id_number VARCHAR(100),
-    rsbsa_number VARCHAR(100),
-    is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-    avatar_url TEXT,
-    gender VARCHAR(20),
-    birth_date VARCHAR(50)
-  );
-  `);
-
-    // 2b. Pending Members (Unconfirmed applications awaiting Secretary approval and/or Treasurer membership fee confirmation)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS pending_members(
-    id VARCHAR(100) PRIMARY KEY,
-    name TEXT NOT NULL,
-    username VARCHAR(100),
-    farm_location TEXT,
-    primary_crops TEXT[],
-    contact_number VARCHAR(50),
-    joined_date VARCHAR(50),
+    membership_paid_through INTEGER,
+    inactive_reason TEXT,
     rsbsa_number VARCHAR(100),
     is_rsbsa_registered BOOLEAN DEFAULT FALSE,
     avatar_url TEXT,
     gender VARCHAR(20),
     birth_date VARCHAR(50),
     affiliations JSONB DEFAULT '[]'::jsonb,
-    registration_status VARCHAR(80) DEFAULT 'Pending Secretary Approval',
+    registration_status VARCHAR(80) NOT NULL DEFAULT 'Confirmed',
     approved_by_secretary TEXT,
     approved_by_secretary_date VARCHAR(50)
   );
   `);
+
+    // 2. Users (authentication, role, lockout, and MFA only — profile data lives in members)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS users(
+    id VARCHAR(100) PRIMARY KEY,
+    member_id VARCHAR(100) REFERENCES members(id) ON DELETE SET NULL,
+    username VARCHAR(100) UNIQUE NOT NULL,
+    password VARCHAR(255) NOT NULL,
+    role VARCHAR(50) NOT NULL,
+    is_approved BOOLEAN DEFAULT TRUE,
+    password_history JSONB DEFAULT '[]':: jsonb,
+    password_changed_at TIMESTAMPTZ,
+    must_change_password BOOLEAN DEFAULT FALSE,
+    failed_login_attempts INTEGER DEFAULT 0,
+    locked_until TIMESTAMPTZ,
+    total_failed_logins INTEGER DEFAULT 0,
+    reset_requested BOOLEAN DEFAULT FALSE,
+    totp_secret TEXT,
+    pending_totp_secret TEXT,
+    mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    totp_last_used_step BIGINT
+  );
+  `);
+    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
+      ON users(lower(replace(role, ' ', '_')))
+      WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
 
     // 3. Meetings
     await client.query(`
@@ -2452,8 +2491,8 @@ let schemaInitInFlight: Promise<void> | null = null;
 export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   user: 'users', users: 'users', officer: 'users', officers: 'users',
   member: 'members', members: 'members',
-  pendingmember: 'pending_members', pendingmembers: 'pending_members',
-  pending_member: 'pending_members', pending_members: 'pending_members',
+  pendingmember: 'members', pendingmembers: 'members',
+  pending_member: 'members', pending_members: 'members',
   meeting: 'meetings', meetings: 'meetings',
   resolution: 'resolutions', resolutions: 'resolutions',
   transaction: 'financial_transactions', transactions: 'financial_transactions',
@@ -2503,41 +2542,18 @@ export async function deleteEntityFromPostgres(
 
   const client = await pool.connect();
   try {
-    let deletedMemberIdNumbers: string[] = [];
-    let deletedMemberNames: string[] = [];
-    if (tableName === 'members' || tableName === 'pending_members') {
-      try {
-        const lookupCol = tableName === 'members' ? 'id, name, member_id_number' : 'id, name';
-        const existing = await client.query(`SELECT ${lookupCol} FROM ${tableName} WHERE id = ANY($1)`, [idList]);
-        deletedMemberIdNumbers = existing.rows
-          .map((r: any) => typeof r.member_id_number === 'string' ? r.member_id_number.trim() : '')
-          .filter(Boolean);
-        deletedMemberNames = existing.rows
-          .map((r: any) => typeof r.name === 'string' ? r.name.trim().toLowerCase() : '')
-          .filter(Boolean);
-      } catch {
-        // Ignore lookup error and proceed with primary deletion
-      }
-    }
-
-    const res = await client.query(`DELETE FROM ${tableName} WHERE id = ANY($1)`, [idList]);
-
-    if (tableName === 'members' || tableName === 'pending_members') {
+    if (tableName === 'members') {
       // Cascade-delete linked plain Member portal accounts in `users` (never officers)
       await client.query(
         `DELETE FROM users
          WHERE lower(replace(role, ' ', '_')) = 'member'
-           AND (
-             id = ANY($1)
-             OR (member_id_number IS NOT NULL AND member_id_number <> '' AND member_id_number = ANY($2))
-             OR (lower(trim(name)) = ANY($3))
-           )`,
-        [idList, deletedMemberIdNumbers, deletedMemberNames]
+           AND (id = ANY($1) OR member_id = ANY($1))`,
+        [idList]
       );
-      if (tableName === 'members') {
-        await client.query('DELETE FROM membership_payments WHERE member_id = ANY($1)', [idList]);
-      }
+      await client.query('DELETE FROM membership_payments WHERE member_id = ANY($1)', [idList]);
     }
+
+    const res = await client.query(`DELETE FROM ${tableName} WHERE id = ANY($1)`, [idList]);
 
     console.log(`[DB DELETE] Removed ${res.rowCount || 0} record(s) from "${tableName}"(IDs: ${idList.join(', ')})`);
     return { success: true, deletedCount: res.rowCount || 0, entity, table: tableName };
@@ -2716,7 +2732,17 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     };
 
     const querySpecs: Array<{ sql: string; safe?: boolean }> = [
-      { sql: 'SELECT * FROM users ORDER BY name ASC' },
+      {
+        sql: `SELECT u.*,
+                     COALESCE(m.name, u.username) AS member_name,
+                     m.farm_location, m.primary_crops, m.contact_number,
+                     m.status AS member_status, m.joined_date, m.avatar_url,
+                     m.member_id_number, m.rsbsa_number, m.is_rsbsa_registered,
+                     m.membership_paid_through, m.inactive_reason
+              FROM users u
+              LEFT JOIN members m ON m.id = u.member_id
+              ORDER BY COALESCE(m.name, u.username) ASC`
+      },
       { sql: 'SELECT * FROM members ORDER BY name ASC' },
       { sql: 'SELECT * FROM meetings ORDER BY date DESC' },
       { sql: 'SELECT * FROM resolutions ORDER BY date_agreed DESC' },
@@ -2733,7 +2759,6 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       { sql: 'SELECT * FROM activities ORDER BY scheduled_date DESC' },
       { sql: 'SELECT * FROM achievements ORDER BY year DESC, title ASC' },
       { sql: 'SELECT * FROM organization_funds ORDER BY name ASC' },
-      { sql: 'SELECT * FROM pending_members ORDER BY joined_date DESC, name ASC', safe: true },
       { sql: 'SELECT * FROM delegation_requests ORDER BY requested_date DESC', safe: true },
       { sql: 'SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC', safe: true },
       { sql: 'SELECT * FROM membership_year_snapshots ORDER BY year DESC', safe: true },
@@ -2786,7 +2811,6 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       activitiesRes,
       achievementsRes,
       fundsRes,
-      pmRes,
       delRes,
       payRes,
       snapRes,
@@ -2924,29 +2948,44 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       .map((r: any) => Number(r.year))
       .filter((y: number) => Number.isFinite(y) && y >= 2000 && y <= 2100);
 
-    const pendingMembers: any[] = pmRes.rows.map(r => {
-      const normalizedAffiliations = affiliationsByMemberId.get(r.id);
-      return {
-        id: r.id,
-        name: r.name,
-        username: r.username || undefined,
-        farmLocation: r.farm_location || 'Sitio Tapon',
-        primaryCrops: r.primary_crops || [],
-        contactNumber: r.contact_number || 'None',
-        joinedDate: r.joined_date || '',
-        rsbsaNumber: r.rsbsa_number || undefined,
-        isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-        avatarUrl: r.avatar_url || undefined,
-        gender: r.gender || undefined,
-        birthDate: r.birth_date || undefined,
-        affiliations: normalizedAffiliations && normalizedAffiliations.length > 0
-          ? normalizedAffiliations
-          : (Array.isArray(r.affiliations) ? r.affiliations : []),
-        registrationStatus: r.registration_status === 'Awaiting Treasurer Fee' ? 'Awaiting Treasurer Fee' : 'Pending Secretary Approval',
-        approvedBySecretary: r.approved_by_secretary || undefined,
-        approvedBySecretaryDate: r.approved_by_secretary_date || undefined
-      };
-    });
+    const usernameByMemberId = new Map<string, string>();
+    for (const u of usersRes.rows) {
+      if (u.username) {
+        if (u.member_id) usernameByMemberId.set(u.member_id, u.username);
+        if (u.id) usernameByMemberId.set(u.id, u.username);
+      }
+    }
+
+    const isPendingMemberRow = (r: any) =>
+      r.registration_status === 'Pending Secretary Approval' ||
+      r.registration_status === 'Awaiting Treasurer Fee';
+
+    const pendingMembers: any[] = membersRes.rows
+      .filter(isPendingMemberRow)
+      .map(r => {
+        const normalizedCrops = cropsByMemberId.get(r.id);
+        const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          username: usernameByMemberId.get(r.id) || r.username || undefined,
+          farmLocation: r.farm_location || 'Sitio Tapon',
+          primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (r.primary_crops || []),
+          contactNumber: r.contact_number || 'None',
+          joinedDate: r.joined_date || '',
+          rsbsaNumber: r.rsbsa_number || undefined,
+          isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+          avatarUrl: r.avatar_url || undefined,
+          gender: r.gender || undefined,
+          birthDate: r.birth_date || undefined,
+          affiliations: normalizedAffiliations && normalizedAffiliations.length > 0
+            ? normalizedAffiliations
+            : (Array.isArray(r.affiliations) ? r.affiliations : []),
+          registrationStatus: r.registration_status === 'Awaiting Treasurer Fee' ? 'Awaiting Treasurer Fee' : 'Pending Secretary Approval',
+          approvedBySecretary: r.approved_by_secretary || undefined,
+          approvedBySecretaryDate: r.approved_by_secretary_date || undefined
+        };
+      });
 
     const delegationRequests: any[] = delRes.rows.map(r => {
       const normalizedScopes = scopesByRequestId.get(r.id);
@@ -3127,50 +3166,56 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       hogState.closedYears = normalizedClosedYears;
     }
 
-    const members = membersRes.rows.map(r => {
-      const normalizedCrops = cropsByMemberId.get(r.id);
-      const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+    const members = membersRes.rows
+      .filter(r => !isPendingMemberRow(r))
+      .map(r => {
+        const normalizedCrops = cropsByMemberId.get(r.id);
+        const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          farmLocation: r.farm_location,
+          primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (r.primary_crops || []),
+          contactNumber: r.contact_number,
+          status: r.status,
+          joinedDate: r.joined_date,
+          memberIdNumber: r.member_id_number,
+          rsbsaNumber: r.rsbsa_number,
+          isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+          avatarUrl: r.avatar_url,
+          gender: r.gender,
+          birthDate: r.birth_date,
+          ...(normalizedAffiliations && normalizedAffiliations.length > 0 ? { affiliations: normalizedAffiliations } : {}),
+          membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
+          inactiveReason: r.inactive_reason || undefined
+        };
+      });
+
+    const users = usersRes.rows.map(r => {
+      const linkedMemberId = r.member_id || r.id;
+      const normalizedCrops = cropsByMemberId.get(linkedMemberId);
       return {
         id: r.id,
-        name: r.name,
+        ...(r.member_id ? { memberId: r.member_id } : {}),
+        username: r.username,
+        name: r.member_name || r.name || r.username,
+        role: r.role,
+        isApproved: r.is_approved,
+        joinedDate: r.joined_date,
         farmLocation: r.farm_location,
         primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (r.primary_crops || []),
         contactNumber: r.contact_number,
-        status: r.status,
-        joinedDate: r.joined_date,
+        status: r.member_status || r.status || 'Active',
+        avatarUrl: r.avatar_url,
         memberIdNumber: r.member_id_number,
         rsbsaNumber: r.rsbsa_number,
         isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-        avatarUrl: r.avatar_url,
-        gender: r.gender,
-        birthDate: r.birth_date,
-        ...(normalizedAffiliations && normalizedAffiliations.length > 0 ? { affiliations: normalizedAffiliations } : {}),
         membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
-        inactiveReason: r.inactive_reason || undefined
+        inactiveReason: r.inactive_reason || undefined,
+        resetRequested: Boolean(r.reset_requested),
+        mfaEnabled: Boolean(r.mfa_enabled)
       };
     });
-
-    const users = usersRes.rows.map(r => ({
-      id: r.id,
-      ...(r.member_id ? { memberId: r.member_id } : {}),
-      username: r.username,
-      name: r.name,
-      role: r.role,
-      isApproved: r.is_approved,
-      joinedDate: r.joined_date,
-      farmLocation: r.farm_location,
-      primaryCrops: r.primary_crops || [],
-      contactNumber: r.contact_number,
-      status: r.status,
-      avatarUrl: r.avatar_url,
-      memberIdNumber: r.member_id_number,
-      rsbsaNumber: r.rsbsa_number,
-      isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-      membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
-      inactiveReason: r.inactive_reason || undefined,
-      resetRequested: Boolean(r.reset_requested),
-      mfaEnabled: Boolean(r.mfa_enabled)
-    }));
 
     const meetings = meetingsRes.rows.map(r => {
       const normalizedAttendance = attendanceByMeetingId.get(r.id);
@@ -4107,17 +4152,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         await client.query(
           `DELETE FROM users
            WHERE lower(replace(role, ' ', '_')) = 'member'
-             AND (
-               id = ANY($1)
-               OR EXISTS (
-                 SELECT 1 FROM members m
-                 WHERE m.id = ANY($1)
-                   AND (
-                     (m.member_id_number IS NOT NULL AND m.member_id_number <> '' AND users.member_id_number = m.member_id_number)
-                     OR lower(trim(users.name)) = lower(trim(m.name))
-                   )
-               )
-             )`,
+             AND (id = ANY($1) OR member_id = ANY($1))`,
           [d.members]
         );
         await client.query('DELETE FROM members WHERE id = ANY($1)', [d.members]);
@@ -4143,24 +4178,17 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           await client.query(
             `DELETE FROM users
              WHERE lower(replace(role, ' ', '_')) = 'member'
-               AND NOT EXISTS (
-                 SELECT 1 FROM members cm
-                 WHERE cm.id = users.id
-                    OR lower(trim(cm.name)) = lower(trim(users.name))
-               )
-               AND (
-                 id = ANY($1)
-                 OR EXISTS (
-                   SELECT 1 FROM pending_members pm
-                   WHERE pm.id = ANY($1)
-                     AND lower(trim(users.name)) = lower(trim(pm.name))
-                 )
-               )`,
+               AND (id = ANY($1) OR member_id = ANY($1))`,
+            [rejectedPmIds]
+          );
+          await client.query(
+            `DELETE FROM members
+             WHERE id = ANY($1)
+               AND COALESCE(registration_status, 'Confirmed') <> 'Confirmed'`,
             [rejectedPmIds]
           );
         }
-        await client.query('DELETE FROM pending_members WHERE id = ANY($1)', [pms]);
-        console.log('[DB DELETE] Batch deleted pending_members:', pms);
+        console.log('[DB DELETE] Batch deleted rejected pending members:', rejectedPmIds);
       }
       if (Array.isArray(d.meetings) && d.meetings.length > 0) {
         d.meetings.forEach((id: string) => deletedMeetingIds.add(id));
@@ -4231,38 +4259,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       if (tbl) {
         if (tbl === 'members') {
           deletedMemberIds.add(state.deleteItem.id);
-          deletedUserIds.add(state.deleteItem.id);
-          await client.query(
-            `DELETE FROM users
-             WHERE lower(replace(role, ' ', '_')) = 'member'
-               AND (
-                 id = $1
-                 OR EXISTS (
-                   SELECT 1 FROM members m
-                   WHERE m.id = $1
-                     AND (
-                       (m.member_id_number IS NOT NULL AND m.member_id_number <> '' AND users.member_id_number = m.member_id_number)
-                       OR lower(trim(users.name)) = lower(trim(m.name))
-                     )
-                 )
-               )`,
-            [state.deleteItem.id]
-          );
-        }
-        if (tbl === 'pending_members') {
           deletedPendingMemberIds.add(state.deleteItem.id);
           deletedUserIds.add(state.deleteItem.id);
           await client.query(
             `DELETE FROM users
              WHERE lower(replace(role, ' ', '_')) = 'member'
-               AND (
-                 id = $1
-                 OR EXISTS (
-                   SELECT 1 FROM pending_members pm
-                   WHERE pm.id = $1
-                     AND lower(trim(users.name)) = lower(trim(pm.name))
-                 )
-               )`,
+               AND (id = $1 OR member_id = $1)`,
             [state.deleteItem.id]
           );
         }
@@ -4331,36 +4333,43 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           continue;
         }
 
-        // An existing account keeps its current role unless the incoming row was
-        // authorised by `roleUpdate`; otherwise a plain account sync could hand
-        // out officer seats. `$17` is the per-row authorisation flag.
+        const resolvedMemberId =
+          (typeof u.memberId === 'string' && u.memberId.trim()) ? u.memberId.trim() : resolvedId;
+
+        // Ensure every user (including officers) has a linked profile row in `members`.
         await client.query(`
-          INSERT INTO users(id, username, password, name, role, is_approved, joined_date, farm_location, primary_crops, contact_number, status, avatar_url, member_id_number, rsbsa_number, is_rsbsa_registered, mfa_enabled)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          INSERT INTO members(
+            id, name, farm_location, primary_crops, contact_number, status, joined_date,
+            member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
+          )
+          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Confirmed')
+          ON CONFLICT (id) DO NOTHING;
+        `, [
+          resolvedMemberId, cleanName, cleanText(u.farmLocation, 200),
+          cleanTextList(u.primaryCrops), cleanText(u.contactNumber, 50),
+          u.status === 'Inactive' ? 'Inactive' : 'Active',
+          cleanDateString(u.joinedDate, 50), cleanText(u.memberIdNumber, 100),
+          cleanText(u.rsbsaNumber, 100), Boolean(u.isRsbsaRegistered),
+          safeImageUrl(u.avatarUrl)
+        ]);
+
+        // Slim users upsert: authentication, role, and MFA fields only.
+        // An existing account keeps its current role unless authorized by `roleUpdate`.
+        // `$8` is the per-row role authorization flag; `$6` (index 5) is `is_approved`.
+        await client.query(`
+          INSERT INTO users(id, member_id, username, password, role, is_approved, mfa_enabled)
+          VALUES($1, $2, $3, $4, $5, $6, $7)
           ON CONFLICT (id) DO UPDATE SET
-  username = CASE
-    WHEN EXISTS (SELECT 1 FROM users u2 WHERE lower(u2.username) = lower(EXCLUDED.username) AND u2.id <> users.id)
-      THEN users.username
-    ELSE EXCLUDED.username
-  END,
-    name = EXCLUDED.name,
-    role = CASE WHEN $17::boolean THEN EXCLUDED.role ELSE users.role END,
-      joined_date = EXCLUDED.joined_date,
-      farm_location = EXCLUDED.farm_location,
-      primary_crops = EXCLUDED.primary_crops,
-      contact_number = EXCLUDED.contact_number,
-      status = EXCLUDED.status,
-      avatar_url = EXCLUDED.avatar_url,
-      member_id_number = EXCLUDED.member_id_number,
-      rsbsa_number = EXCLUDED.rsbsa_number,
-      is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
-      mfa_enabled = COALESCE(users.mfa_enabled, EXCLUDED.mfa_enabled);
-  `, [
-          resolvedId, cleanUsername, '', cleanName, targetRole, isApproved,
-          cleanDateString(u.joinedDate, 50), cleanText(u.farmLocation, 200),
-          cleanTextList(u.primaryCrops), cleanText(u.contactNumber, 50), u.status === 'Inactive' ? 'Inactive' : 'Active',
-          safeImageUrl(u.avatarUrl), cleanText(u.memberIdNumber, 100), cleanText(u.rsbsaNumber, 100),
-          Boolean(u.isRsbsaRegistered),
+            member_id = COALESCE(users.member_id, EXCLUDED.member_id),
+            username = CASE
+              WHEN EXISTS (SELECT 1 FROM users u2 WHERE lower(u2.username) = lower(EXCLUDED.username) AND u2.id <> users.id)
+                THEN users.username
+              ELSE EXCLUDED.username
+            END,
+            role = CASE WHEN $8::boolean THEN EXCLUDED.role ELSE users.role END,
+            mfa_enabled = COALESCE(users.mfa_enabled, EXCLUDED.mfa_enabled);
+        `, [
+          resolvedId, resolvedMemberId, cleanUsername, '', targetRole, isApproved,
           // MFA is enabled by enrollment only (auth endpoints), never by a sync row.
           false,
           !isNewAccount && u.roleAuthorized === true
@@ -4394,8 +4403,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             ? 'Active'
             : (m.status === 'Inactive' ? 'Inactive' : 'Active');
         await client.query(`
-          INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, registration_status)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'Confirmed')
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     farm_location = EXCLUDED.farm_location,
@@ -4408,7 +4417,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
     avatar_url = EXCLUDED.avatar_url,
     gender = EXCLUDED.gender,
-    birth_date = EXCLUDED.birth_date;
+    birth_date = EXCLUDED.birth_date,
+    registration_status = 'Confirmed';
   `, [
           m.id, memberName, cleanText(m.farmLocation, 200),
           cleanTextList(m.primaryCrops), cleanText(m.contactNumber, 50), effectiveMemberStatus,
@@ -4418,30 +4428,23 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         ]);
       }
       await client.query(`
-        DELETE FROM pending_members pm
-        WHERE EXISTS (
-          SELECT 1 FROM members m
-          WHERE m.id = pm.id
-             OR lower(trim(m.name)) = lower(trim(pm.name))
-        );
-      `);
-      await client.query(`
         UPDATE users u
-        SET
-          status = m.status,
-          member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number),
-          is_approved = CASE WHEN m.status = 'Active' THEN TRUE ELSE u.is_approved END
+        SET is_approved = TRUE
         FROM members m
         WHERE lower(replace(u.role, ' ', '_')) = 'member'
-          AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)));
+          AND (u.member_id = m.id OR u.id = m.id)
+          AND COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+          AND m.status = 'Active';
       `);
       console.log('[DB DEBUG] Members saved');
     }
 
-    // 2b. Pending Members (Unconfirmed registrations awaiting Secretary approval or Treasurer fee confirmation)
+    // 2b. Pending Members (stored in unified `members` table with non-Confirmed `registration_status`)
     const rawPendingMembers = state.pendingMembers || state.pending_members;
     if (rawPendingMembers && Array.isArray(rawPendingMembers)) {
-      const confirmedMembersRes = await client.query('SELECT id, lower(trim(name)) AS norm_name FROM members');
+      const confirmedMembersRes = await client.query(
+        "SELECT id, lower(trim(name)) AS norm_name FROM members WHERE COALESCE(registration_status, 'Confirmed') = 'Confirmed'"
+      );
       const confirmedIds = new Set<string>(
         confirmedMembersRes.rows.map((r: any) => String(r.id || '').trim()).filter(Boolean)
       );
@@ -4467,15 +4470,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const pmName = cleanText(pm.name, 200);
         if (!pmName) continue;
         await client.query(`
-          INSERT INTO pending_members(
-            id, name, username, farm_location, primary_crops, contact_number, joined_date,
+          INSERT INTO members(
+            id, name, farm_location, primary_crops, contact_number, status, joined_date,
             rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, affiliations,
             registration_status, approved_by_secretary, approved_by_secretary_date
           )
-          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16)
+          VALUES($1, $2, $3, $4, $5, 'Inactive', $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15)
           ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name,
-            username = COALESCE(EXCLUDED.username, pending_members.username),
             farm_location = EXCLUDED.farm_location,
             primary_crops = EXCLUDED.primary_crops,
             contact_number = EXCLUDED.contact_number,
@@ -4488,11 +4490,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             affiliations = EXCLUDED.affiliations,
             registration_status = EXCLUDED.registration_status,
             approved_by_secretary = EXCLUDED.approved_by_secretary,
-            approved_by_secretary_date = EXCLUDED.approved_by_secretary_date;
+            approved_by_secretary_date = EXCLUDED.approved_by_secretary_date
+          WHERE COALESCE(members.registration_status, 'Confirmed') <> 'Confirmed';
         `, [
           pm.id,
           pmName,
-          cleanText(pm.username, 100),
           cleanText(pm.farmLocation, 200),
           cleanTextList(pm.primaryCrops),
           cleanText(pm.contactNumber, 50),
@@ -4509,15 +4511,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         ]);
         await syncMemberAffiliations(client, pm.id, pm.affiliations);
       }
-      // Always purge any pending_members rows that already exist in confirmed `members`.
-      await client.query(`
-        DELETE FROM pending_members pm
-        WHERE EXISTS (
-          SELECT 1 FROM members m
-          WHERE m.id = pm.id
-             OR lower(trim(m.name)) = lower(trim(pm.name))
-        );
-      `);
+      await syncBulkMemberCrops(client, activePending, deletedPendingMemberIds);
     }
     // A President push carries approval-only rows (id + presidentApproval*). Those
     // must update the sign-off columns and nothing else, so the Treasurer's
@@ -5536,8 +5530,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         UPDATE users u
         SET member_id = m.id
         FROM members m
-        WHERE (m.id = u.id OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number))
-          AND (u.member_id IS DISTINCT FROM m.id);
+        WHERE u.member_id IS NULL AND m.id = u.id;
       `);
     }
     if (Array.isArray(state.products) || Array.isArray(state.members)) {

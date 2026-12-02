@@ -809,6 +809,8 @@ describe('3NF normalized tables, child sync, and hydration', () => {
     for (const expected of [
       'pg_advisory_xact_lock',
       'CREATE TABLE IF NOT EXISTS schema_meta',
+      'DROP TABLE IF EXISTS pending_members',
+      'DROP COLUMN IF EXISTS name',
       'CREATE TABLE IF NOT EXISTS fund_channels',
       'CREATE TABLE IF NOT EXISTS egg_grades',
       'CREATE TABLE IF NOT EXISTS member_crops',
@@ -900,7 +902,21 @@ describe('3NF normalized tables, child sync, and hydration', () => {
   it('hydrates egg grades, product prices, fund openings, crops, attendance, and IGP projects from normalized child tables', async () => {
     const pool = {
       query: async (sql: string) => {
-        if (sql.includes('FROM members')) return { rows: [{ id: 'm-1', name: 'Ana', primary_crops: [] }] };
+        if (sql.includes('FROM members')) {
+          return {
+            rows: [
+              { id: 'm-1', name: 'Ana', primary_crops: [], registration_status: 'Confirmed' },
+              { id: 'm-pending', name: 'Pedro', primary_crops: [], registration_status: 'Pending Secretary Approval' }
+            ]
+          };
+        }
+        if (sql.includes('FROM users')) {
+          return {
+            rows: [
+              { id: 'm-pending', member_id: 'm-pending', username: 'pedro', role: 'Member', is_approved: false, member_name: 'Pedro' }
+            ]
+          };
+        }
         if (sql.includes('FROM member_crops')) return { rows: [{ member_id: 'm-1', crop_name: 'Corn' }] };
         if (sql.includes('FROM meetings')) return { rows: [{ id: 'mt-1', title: 'GA', date: '2026-12-01', attendance_record: {} }] };
         if (sql.includes('FROM meeting_attendance')) return { rows: [{ meeting_id: 'mt-1', member_id: 'm-1', attendance_status: 'Present' }] };
@@ -929,7 +945,11 @@ describe('3NF normalized tables, child sync, and hydration', () => {
 
     const data = await fetchAllDataFromPostgres(pool as any);
 
+    expect(data.members).toHaveLength(1);
     expect(data.members[0].primaryCrops).toEqual(['Corn']);
+    expect(data.pendingMembers).toHaveLength(1);
+    expect(data.pendingMembers[0].name).toBe('Pedro');
+    expect(data.pendingMembers[0].username).toBe('pedro');
     expect(data.meetings[0].attendanceRecord).toEqual({ 'm-1': 'Present' });
     expect(data.products[0].eggSizePrices).toEqual({ 'Cracked / Slightly Broken': 5 });
     expect(data.funds[0].initialFcct).toBe(10000);

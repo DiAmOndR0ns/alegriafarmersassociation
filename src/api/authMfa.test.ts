@@ -22,11 +22,11 @@ const pool = {
   connect: vi.fn(async () => clientFor()),
   query: vi.fn(async (sql: string, params: any[] = []) => {
     const text = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-    if (text.startsWith('select * from users where id = $1')) {
+    if (text.includes('from users') && (text.includes('where u.id = $1') || text.startsWith('select * from users where id = $1'))) {
       const row = users.get(params[0]);
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
-    if (text.startsWith('select * from users where lower(username)')) {
+    if (text.includes('from users') && (text.includes('where lower(u.username)') || text.startsWith('select * from users where lower(username)'))) {
       const row = [...users.values()].find(
         u => u.username.toLowerCase() === String(params[0]).toLowerCase()
       );

@@ -165,6 +165,13 @@ async function hasPresidentAccount(): Promise<boolean | null> {
   }
 }
 
+const USER_PROFILE_SELECT = `SELECT u.*,
+  COALESCE(m.name, u.username) AS name,
+  m.joined_date, m.farm_location, m.primary_crops, m.contact_number,
+  m.status, m.avatar_url, m.member_id_number, m.rsbsa_number, m.is_rsbsa_registered
+FROM users u
+LEFT JOIN members m ON m.id = u.member_id`;
+
 async function readAuthenticatedUser(req: any): Promise<SafeUser | null> {
   // Check session cookie first
   const token = getCookie(req, SESSION_COOKIE);
@@ -174,7 +181,7 @@ async function readAuthenticatedUser(req: any): Promise<SafeUser | null> {
   if (!isDatabaseConfigured()) return null;
   const pool = getPool();
   await ensureDatabaseSchema(pool);
-  const result = await pool.query('SELECT * FROM users WHERE id = $1', [claims.sub]);
+  const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [claims.sub]);
   return result.rows[0] ? safeUser(result.rows[0]) : null;
 }
 
@@ -182,7 +189,7 @@ function safeUser(row: any): SafeUser {
   return {
     id: row.id,
     username: row.username,
-    name: row.name,
+    name: row.name || row.username,
     role: row.role,
     isApproved: Boolean(row.is_approved),
     joinedDate: row.joined_date || undefined,
@@ -454,7 +461,7 @@ export async function loginHandler(req: any, res: any) {
     return errorResponse(res, 401, 'Invalid username or password.');
   }
   try {
-    const result = await pool.query('SELECT * FROM users WHERE lower(username) = lower($1) LIMIT 1', [body.username.trim()]);
+    const result = await pool.query(`${USER_PROFILE_SELECT} WHERE lower(u.username) = lower($1) LIMIT 1`, [body.username.trim()]);
     const user = result.rows[0];
     if (!user) return errorResponse(res, 401, 'Invalid username or password.');
     if (!user.is_approved) return errorResponse(res, 401, 'Invalid username or password.');
@@ -556,7 +563,7 @@ export async function mfaEnrollHandler(req: any, res: any) {
     }
     const pool = getPool();
     await initialize(pool);
-    const result = await pool.query('SELECT * FROM users WHERE id = $1', [claims.sub]);
+    const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [claims.sub]);
     const user = result.rows[0];
     if (!user || !user.is_approved) {
       return errorResponse(res, 401, 'Invalid or expired MFA challenge.');
@@ -674,7 +681,7 @@ export async function mfaConfirmHandler(req: any, res: any) {
     let user: any;
     try {
       await client.query('BEGIN');
-      const result = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [claims.sub]);
+      const result = await client.query(`${USER_PROFILE_SELECT} WHERE u.id = $1 FOR UPDATE OF u`, [claims.sub]);
       user = result.rows[0];
       if (!user) {
         await client.query('ROLLBACK');
@@ -783,12 +790,21 @@ export async function bootstrapHandler(req: any, res: any) {
       await client.query('ROLLBACK');
       return errorResponse(res, 409, 'The first President account has already been initialized.');
     }
+    const presidentId = randomBytes(16).toString('hex');
+    const presidentName = body.name.trim();
+    const joinedDate = new Date().toISOString().slice(0, 10);
+    await client.query(
+      `INSERT INTO members (id, name, joined_date, status, registration_status)
+       VALUES ($1, $2, $3, 'Active', 'Confirmed')
+       ON CONFLICT (id) DO NOTHING`,
+      [presidentId, presidentName, joinedDate]
+    );
     const inserted = await client.query(`INSERT INTO users
-      (id, username, password, name, role, is_approved, password_history, password_changed_at, must_change_password,
-       failed_login_attempts, locked_until, reset_requested, pending_totp_secret, mfa_enabled, joined_date)
-      VALUES ($1, $2, $3, $4, 'President', TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, $5, FALSE, NOW()::text)
-      RETURNING *`, [randomBytes(16).toString('hex'), username, hash, body.name.trim(), secret]);
-    row = inserted.rows[0];
+      (id, member_id, username, password, role, is_approved, password_history, password_changed_at, must_change_password,
+       failed_login_attempts, locked_until, reset_requested, pending_totp_secret, mfa_enabled)
+      VALUES ($1, $1, $2, $3, 'President', TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, $4, FALSE)
+      RETURNING *`, [presidentId, username, hash, secret]);
+    row = { ...inserted.rows[0], name: presidentName, joined_date: joinedDate, status: 'Active' };
     await client.query('COMMIT');
   } catch (error: any) {
     await client.query('ROLLBACK').catch(() => { });
@@ -854,7 +870,7 @@ export async function passwordChangeHandler(req: any, res: any) {
   const body = await readBody(req);
   if (!body || typeof body.newPassword !== 'string') return errorResponse(res, 400, 'New password is required.');
   try {
-    const result = await pool.query('SELECT * FROM users WHERE id = $1', [user.id]);
+    const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [user.id]);
     const row = result.rows[0];
     if (!row) return errorResponse(res, 401, 'Authentication required.');
     if (!(row.must_change_password && body.currentPassword === undefined)) {
@@ -876,7 +892,7 @@ export async function passwordChangeHandler(req: any, res: any) {
         [randomBytes(12).toString('hex'), row.id, row.password]
       ).catch(() => undefined);
     }
-    return sendResponse(res, 200, { success: true, user: safeUser(updated.rows[0]) });
+    return sendResponse(res, 200, { success: true, user: safeUser({ ...row, ...updated.rows[0] }) });
   } catch (error) {
     console.error('[Auth password change failure]', error);
     return errorResponse(res, 500, 'Unable to change password.');
@@ -925,7 +941,7 @@ export async function passwordResetHandler(req: any, res: any) {
         await client.query('ROLLBACK');
         return errorResponse(res, 401, 'Current password is incorrect.');
       }
-      const targetResult = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [body.targetUserId]);
+      const targetResult = await client.query(`${USER_PROFILE_SELECT} WHERE u.id = $1 FOR UPDATE OF u`, [body.targetUserId]);
       target = targetResult.rows[0];
       if (!target) {
         await client.query('ROLLBACK');
@@ -961,7 +977,7 @@ export async function passwordResetHandler(req: any, res: any) {
           [randomBytes(12).toString('hex'), target.id, target.password]
         ).catch(() => undefined);
       }
-      target = updated.rows[0];
+      target = { ...target, ...updated.rows[0] };
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK').catch(() => { });
@@ -1024,7 +1040,7 @@ export async function accountProvisionHandler(req: any, res: any) {
   let row: any;
   try {
     await client.query('BEGIN');
-    const targetResult = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const targetResult = await client.query(`${USER_PROFILE_SELECT} WHERE u.id = $1 FOR UPDATE OF u`, [id]);
     const target = targetResult.rows[0];
     if (target) {
       if (isPresidentRole(target.role) || !canProvisionAccountRole(actor.role, target.role)) {
@@ -1053,13 +1069,20 @@ export async function accountProvisionHandler(req: any, res: any) {
       const nextHistory = typeof target.password === 'string' && target.password.startsWith('$2')
         ? [...history, { hash: target.password, changedAt: new Date().toISOString() }].slice(-PASSWORD_HISTORY_LIMIT)
         : history.slice(-PASSWORD_HISTORY_LIMIT);
-      const updated = await client.query(`UPDATE users SET username = $1, password = $2, name = $3,
+      const linkedMemberId = target.member_id || id;
+      await client.query(
+        `INSERT INTO members (id, name, joined_date, status, registration_status)
+         VALUES ($1, $2, NOW()::text, 'Active', 'Confirmed')
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+        [linkedMemberId, name]
+      );
+      const updated = await client.query(`UPDATE users SET username = $1, password = $2, member_id = COALESCE(member_id, $3),
         password_history = $4::jsonb, password_changed_at = NOW(), must_change_password = FALSE,
         failed_login_attempts = 0, locked_until = NULL, reset_requested = FALSE,
         is_approved = CASE WHEN password IS NULL OR password = '' OR password NOT LIKE '$2%' THEN TRUE ELSE is_approved END
         WHERE id = $5 RETURNING *`,
-        [username, passwordHash, name, JSON.stringify(nextHistory), id]);
-      row = updated.rows[0];
+        [username, passwordHash, linkedMemberId, JSON.stringify(nextHistory), id]);
+      row = { ...target, ...updated.rows[0], name };
     } else {
       const usernameInUse = await client.query(
         'SELECT id FROM users WHERE lower(username) = lower($1) LIMIT 1',
@@ -1075,13 +1098,20 @@ export async function accountProvisionHandler(req: any, res: any) {
         return errorResponse(res, 400, policyError);
       }
       const passwordHash = await bcrypt.hash(body.password, BCRYPT_COST);
+      const joinedDate = new Date().toISOString().slice(0, 10);
+      await client.query(
+        `INSERT INTO members (id, name, joined_date, status, registration_status)
+         VALUES ($1, $2, $3, 'Active', 'Confirmed')
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+        [id, name, joinedDate]
+      );
       const inserted = await client.query(`INSERT INTO users
-        (id, username, password, name, role, is_approved, joined_date, password_history,
+        (id, member_id, username, password, role, is_approved, password_history,
          password_changed_at, must_change_password, failed_login_attempts, locked_until, reset_requested)
-        VALUES ($1, $2, $3, $4, $5, TRUE, NOW()::text, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE)
+        VALUES ($1, $1, $2, $3, $4, TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE)
         RETURNING *`,
-        [id, username, passwordHash, name, role]);
-      row = inserted.rows[0];
+        [id, username, passwordHash, role]);
+      row = { ...inserted.rows[0], name, joined_date: joinedDate, status: 'Active' };
     }
     await client.query('COMMIT');
   } catch (error: any) {
@@ -1118,11 +1148,13 @@ export async function passwordResetRequestHandler(req: any, res: any) {
   try {
     await ensureDatabaseSchema(getPool());
     await getPool().query(
-      `UPDATE users
+      `UPDATE users u
        SET reset_requested = TRUE
-       WHERE lower(username) = lower($1)
-         AND is_approved IS NOT FALSE
-         AND lower(coalesce(farm_location, '')) = lower($2)`,
+       FROM members m
+       WHERE m.id = u.member_id
+         AND lower(u.username) = lower($1)
+         AND u.is_approved IS NOT FALSE
+         AND lower(coalesce(m.farm_location, '')) = lower($2)`,
       [username, sitio]
     );
   } catch (error) {
@@ -1191,20 +1223,28 @@ export async function selfRegisterHandler(req: any, res: any) {
     const hash = await bcrypt.hash(body.password, BCRYPT_COST);
 
     await client.query(
-      `INSERT INTO users
-        (id, username, password, name, role, is_approved, joined_date, farm_location, primary_crops,
-         contact_number, status, member_id_number, rsbsa_number, is_rsbsa_registered, password_history,
-         password_changed_at, must_change_password, failed_login_attempts, locked_until, reset_requested, mfa_enabled)
-       VALUES ($1, $2, $3, $4, 'Member', FALSE, $5, $6, $7, $8, 'Inactive', $9, $10, $11, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, FALSE)`,
-      [id, username, hash, name, todayStr, farmLocation, primaryCrops, contactNumber || 'None', memberIdNumber, rsbsaNumber, isRsbsaRegistered]
+      `INSERT INTO members
+        (id, name, farm_location, primary_crops, contact_number, status, joined_date,
+         rsbsa_number, is_rsbsa_registered, gender, birth_date, registration_status)
+       VALUES ($1, $2, $3, $4, $5, 'Inactive', $6, $7, $8, $9, $10, 'Pending Secretary Approval')`,
+      [id, name, farmLocation, primaryCrops, contactNumber || 'None', todayStr, rsbsaNumber, isRsbsaRegistered, gender, birthDate]
     );
 
+    if (primaryCrops.length > 0) {
+      await client.query(
+        `INSERT INTO member_crops(member_id, crop_name)
+         SELECT $1, c FROM unnest($2::text[]) AS t(c)
+         ON CONFLICT DO NOTHING`,
+        [id, primaryCrops]
+      ).catch(() => undefined);
+    }
+
     await client.query(
-      `INSERT INTO pending_members
-        (id, name, username, farm_location, primary_crops, contact_number, joined_date,
-         rsbsa_number, is_rsbsa_registered, gender, birth_date, registration_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Pending Secretary Approval')`,
-      [id, name, username, farmLocation, primaryCrops, contactNumber || 'None', todayStr, rsbsaNumber, isRsbsaRegistered, gender, birthDate]
+      `INSERT INTO users
+        (id, member_id, username, password, role, is_approved, password_history,
+         password_changed_at, must_change_password, failed_login_attempts, locked_until, reset_requested, mfa_enabled)
+       VALUES ($1, $1, $2, $3, 'Member', FALSE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, FALSE)`,
+      [id, username, hash]
     );
 
     await client.query('COMMIT');
@@ -1246,15 +1286,15 @@ export async function memberApproveHandler(req: any, res: any) {
 
   try {
     await pool.query(
-      `UPDATE users SET is_approved = TRUE WHERE id = $1 AND lower(replace(role, ' ', '_')) = 'member'`,
+      `UPDATE users SET is_approved = TRUE WHERE (id = $1 OR member_id = $1) AND lower(replace(role, ' ', '_')) = 'member'`,
       [targetId]
     );
     await pool.query(
-      `UPDATE pending_members
+      `UPDATE members
        SET registration_status = 'Awaiting Treasurer Fee',
            approved_by_secretary = $2,
            approved_by_secretary_date = $3
-       WHERE id = $1`,
+       WHERE id = $1 AND COALESCE(registration_status, 'Confirmed') <> 'Confirmed'`,
       [targetId, actor.name, new Date().toISOString().slice(0, 10)]
     );
     return sendResponse(res, 200, {
