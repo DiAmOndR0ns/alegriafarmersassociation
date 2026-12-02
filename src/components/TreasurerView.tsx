@@ -30,7 +30,7 @@ import { compressImageFile } from '../utils/imageUpload';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { INITIAL_FUNDS, INITIAL_LIVESTOCK_IGP } from '../initialData';
 import FinancialStatement from './FinancialStatement';
-import { exportCurrentPageAsPdf } from '../utils/htmlEscape';
+import { printElementAsDocument } from '../utils/htmlEscape';
 import { downloadElementAsPdf } from '../utils/pdfExport';
 import { getTreasurerAnalytics } from '../utils/treasurerAnalytics';
 import {
@@ -3606,7 +3606,11 @@ export default function TreasurerView({
               </button>
               <button
                 type="button"
-                onClick={() => exportCurrentPageAsPdf(`AFA-Financial-Statement-${new Date().getFullYear()}`)}
+                onClick={() => {
+                  const year = new Date().getFullYear();
+                  const el = document.querySelector<HTMLElement>('.financial-statement-root');
+                  printElementAsDocument(el, `AFA-Financial-Statement-${year}`);
+                }}
                 className="rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-sm font-bold text-white cursor-pointer"
               >
                 Print

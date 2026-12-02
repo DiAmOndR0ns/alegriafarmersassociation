@@ -1235,6 +1235,13 @@ body.has-mobile-dock {
     display: none !important;
   }
 
+  /* When a printable modal (.print-modal-shell) is open and the user triggers Ctrl+P directly,
+     collapse every non-modal sibling out of layout so background dashboard views never create
+     blank sheets or force Chrome to shrink-to-fit wide hidden tables. */
+  body:has(.print-modal-shell) #root *:not(.print-modal-shell):not(.print-modal-shell *):not(:has(.print-modal-shell)) {
+    display: none !important;
+  }
+
   /* Unwrap fixed/scrollable modal containers around printable sheets so multi-page documents never clip. */
   .print-modal-shell {
     position: static !important;
@@ -1255,6 +1262,12 @@ body.has-mobile-dock {
     -webkit-backdrop-filter: none !important;
     display: block !important;
     animation: none !important;
+  }
+
+  .print-modal-shell .financial-statement-root,
+  .print-modal-shell .treasurer-report-root {
+    position: static !important;
+    inset: auto !important;
   }
 
   .roll-call-modal,
@@ -1327,5 +1340,11 @@ body.has-mobile-dock {
   .print-area-root {
     color: black !important;
     padding: 0 !important;
+  }
+
+  .print-modal-shell .financial-statement-root,
+  .print-modal-shell .treasurer-report-root {
+    position: static !important;
+    inset: auto !important;
   }
 }

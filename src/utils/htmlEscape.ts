@@ -77,6 +77,103 @@ function injectPdfPreviewHint(html: string, pdfTitle: string): string {
 }
 
 /**
+ * Prints a specific DOM element (such as a Financial Statement inside a modal)
+ * in a clean, isolated hidden iframe so background dashboard markup, sidebars,
+ * and hidden fixed containers never add blank pages or shrink-to-fit the text.
+ * Falls back to `exportCurrentPageAsPdf` if iframe creation is unavailable.
+ */
+export function printElementAsDocument(
+  element: HTMLElement | null,
+  documentTitle: string
+): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  if (!element) {
+    exportCurrentPageAsPdf(documentTitle);
+    return false;
+  }
+
+  const cleanTitle = sanitizePdfTitle(documentTitle);
+  const clone = element.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('.no-print').forEach((node) => node.remove());
+
+  const baseHref = window.location?.origin ? `<base href="${escapeHtml(window.location.origin)}/" />` : '';
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  ${baseHref}
+  <title>${escapeHtml(cleanTitle)}</title>
+  <style>
+    @page { size: letter portrait; margin: 0.6in; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      background: #ffffff;
+      color: #171717;
+      font-family: Arial, Helvetica, sans-serif;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+  </style>
+</head>
+<body>${clone.outerHTML}</body>
+</html>`;
+
+  try {
+    const previousTitle = document.title;
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameWin = iframe.contentWindow;
+    const frameDoc = iframe.contentDocument || frameWin?.document;
+    if (!frameWin || !frameDoc) {
+      iframe.remove();
+      exportCurrentPageAsPdf(documentTitle);
+      return false;
+    }
+
+    frameDoc.open();
+    frameDoc.write(html);
+    frameDoc.close();
+    frameDoc.title = cleanTitle;
+    document.title = cleanTitle;
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.title = previousTitle;
+      try {
+        frameWin.removeEventListener('afterprint', cleanup);
+      } catch {
+        // Ignore cleanup errors.
+      }
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    };
+
+    frameWin.addEventListener('afterprint', cleanup);
+    triggerPrintWindow(frameWin, true);
+    setTimeout(cleanup, 60_000);
+    return true;
+  } catch {
+    exportCurrentPageAsPdf(documentTitle);
+    return false;
+  }
+}
+
+/**
  * Triggers the browser's Print / Save as PDF dialog for the current page with a
  * clean suggested PDF filename, restoring `document.title` afterward.
  */

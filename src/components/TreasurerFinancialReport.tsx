@@ -15,11 +15,12 @@
  * All officer names resolve LIVE from the accounts delegated in the system —
  * no hardcoded officer names. All figures come from the system ledger.
  */
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { AssociationActivity, FinancialTransaction, LivestockIgpState, InventoryItem, OfficerRole, OrganizationFund, User } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { getFundChannelBreakdown, getInitialFund, getTotalChannelBreakdown } from '../utils/fundBalance';
 import { downloadElementAsPdf } from '../utils/pdfExport';
+import { printElementAsDocument } from '../utils/htmlEscape';
 
 interface TreasurerFinancialReportProps {
   /** Fiscal year of the statement — defaults to the CURRENT year when omitted. */
@@ -120,7 +121,6 @@ export default function TreasurerFinancialReport({
   // Property & Equipment inventory (Auditor custody, reported by Treasurer)
   const inventoryCount = inventory.reduce((s, i) => s + (i.quantity || 0), 0);
 
-  const restoreTitleRef = useRef<(() => void) | null>(null);
   const rootRef = useRef<HTMLElement | null>(null);
 
   const exportPdf = () => {
@@ -131,54 +131,139 @@ export default function TreasurerFinancialReport({
   };
 
   const printReport = () => {
-    const prev = document.title;
-    document.title = `AFA-Financial-Statement-${year}`;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const restore = () => {
-      document.title = prev;
-      window.removeEventListener('afterprint', restore);
-      if (timer !== undefined) clearTimeout(timer);
-    };
-    restoreTitleRef.current = restore;
-    window.addEventListener('afterprint', restore);
-    window.print();
-    timer = setTimeout(restore, 1000);
+    printElementAsDocument(rootRef.current, `AFA-Financial-Statement-${year}`);
   };
-
-  useEffect(() => () => { restoreTitleRef.current?.(); }, []);
 
   return (
     <main ref={rootRef} className="document treasurer-report-root">
       <style>{`
-        @page { size: letter; margin: 0.65in; }
-        * { box-sizing: border-box; }
-        body { margin: 0; background: #ececec; color: #171717; font-family: Arial, Helvetica, sans-serif; }
-        .document { width: 8.5in; margin: 24px auto; }
-        .page { min-height: 9.7in; padding: 0.25in 0.3in; background: white; margin-bottom: 24px; page-break-after: always; }
-        .page:last-child { page-break-after: auto; }
-        .org-header { text-align: center; line-height: 1.35; font-size: 12px; font-weight: 700; }
-        .org-name { margin-top: 22px; font-size: 13px; }
-        .registration { margin-top: 5px; font-size: 12px; }
-        .report-title { margin: 26px 0 20px; text-align: center; font-weight: 700; font-size: 14px; }
-        .section { margin: 18px 0 24px; break-inside: avoid; }
-        .section h2 { font-size: 13px; font-weight: 700; margin: 0 0 12px; }
-        .line { display: grid; grid-template-columns: 1fr 2.25in; gap: 12px; align-items: baseline; font-size: 12px; line-height: 1.75; }
-        .line .amount { white-space: nowrap; }
-        .line.bold { font-weight: 700; }
-        .line.indent { padding-left: 20px; }
-        .subheading { margin: 13px 0 4px; font-size: 12px; font-weight: 700; }
-        .rule { border-top: 1px solid #555; margin: 8px 0; }
-        .inventory { margin-top: 18px; }
-        .inventory-row { display: grid; grid-template-columns: 1.1in 0.3in 1fr; gap: 10px; font-size: 12px; line-height: 2; }
-        .signatures { display: flex; justify-content: space-between; gap: 40px; margin-top: 68px; font-size: 11px; }
-        .signature { width: 42%; border-top: 1px solid #555; padding-top: 7px; }
-        .note { font-size: 9px; color: #555; margin-top: 22px; }
+        @page { size: letter portrait; margin: 0.6in; }
+        .treasurer-report-root,
+        .treasurer-report-root * { box-sizing: border-box; }
+        .treasurer-report-root {
+          width: 100%;
+          max-width: 8.5in;
+          margin: 0 auto;
+          color: #171717;
+          background: #ffffff;
+          font-family: Arial, Helvetica, sans-serif;
+          line-height: 1.45;
+        }
+        .treasurer-report-root .page {
+          padding: 0.35in 0.45in;
+          background: #ffffff;
+          margin-bottom: 20px;
+          border: 1px solid #e5e7eb;
+        }
+        .treasurer-report-root .page:last-child { margin-bottom: 0; }
+        .treasurer-report-root .org-header {
+          text-align: center;
+          line-height: 1.35;
+          font-size: 12px;
+          font-weight: 700;
+          break-after: avoid;
+          page-break-after: avoid;
+        }
+        .treasurer-report-root .org-name { margin-top: 14px; font-size: 13.5px; }
+        .treasurer-report-root .registration { margin-top: 3px; font-size: 12px; font-weight: 600; }
+        .treasurer-report-root .report-title {
+          margin: 18px 0 16px;
+          text-align: center;
+          font-weight: 700;
+          font-size: 14px;
+          letter-spacing: 0.02em;
+        }
+        .treasurer-report-root .section { margin: 14px 0 18px; }
+        .treasurer-report-root .section h2 {
+          font-size: 12.5px;
+          font-weight: 700;
+          margin: 0 0 8px;
+          padding-bottom: 3px;
+          border-bottom: 1px solid #d4d4d4;
+          break-after: avoid;
+          page-break-after: avoid;
+        }
+        .treasurer-report-root .line {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 16px;
+          align-items: baseline;
+          font-size: 12px;
+          line-height: 1.65;
+          color: #171717;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .treasurer-report-root .line .amount {
+          white-space: nowrap;
+          text-align: right;
+          font-variant-numeric: tabular-nums;
+          min-width: 1.4in;
+        }
+        .treasurer-report-root .line.bold { font-weight: 700; }
+        .treasurer-report-root .line.indent { padding-left: 18px; }
+        .treasurer-report-root .subheading {
+          margin: 11px 0 4px;
+          font-size: 12px;
+          font-weight: 700;
+          break-after: avoid;
+          page-break-after: avoid;
+        }
+        .treasurer-report-root .fund-block,
+        .treasurer-report-root .activity-block {
+          margin-top: 8px;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .treasurer-report-root .rule { border-top: 1px solid #444; margin: 6px 0; }
+        .treasurer-report-root .inventory { margin-top: 10px; }
+        .treasurer-report-root .inventory-row {
+          display: grid;
+          grid-template-columns: 1.6in 0.9in 1fr;
+          gap: 10px;
+          font-size: 12px;
+          line-height: 1.75;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .treasurer-report-root .signatures {
+          display: flex;
+          justify-content: space-between;
+          gap: 28px;
+          margin-top: 48px;
+          font-size: 11px;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .treasurer-report-root .signature {
+          flex: 1;
+          border-top: 1px solid #444;
+          padding-top: 6px;
+        }
+        .treasurer-report-root .note { font-size: 10px; color: #555; margin: 4px 0 10px; }
         @media print {
-          body { background: white; }
-          .treasurer-report-root, .treasurer-report-root * { visibility: visible !important; }
-          .document { width: auto; margin: 0; }
-          .page { min-height: 9.7in; margin: 0; padding: 0; }
-          .no-print { display: none !important; }
+          @page { size: letter portrait; margin: 0.6in; }
+          .treasurer-report-root {
+            position: static !important;
+            width: 100% !important;
+            max-width: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+            color: #171717 !important;
+          }
+          .treasurer-report-root .no-print { display: none !important; }
+          .treasurer-report-root .page {
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            min-height: 0 !important;
+            box-shadow: none !important;
+          }
+          .treasurer-report-root .page + .page {
+            break-before: page;
+            page-break-before: always;
+          }
         }
       `}</style>
 
@@ -239,7 +324,7 @@ export default function TreasurerFinancialReport({
               {funds.map(f => {
                 const b = getFundChannelBreakdown(f, transactions);
                 return (
-                  <div key={`${f.id}-breakdown`} style={{ marginTop: 8 }}>
+                  <div key={`${f.id}-breakdown`} className="fund-block">
                     <Line label={`${f.code} — ${f.name}`} value={peso(f.currentBalance)} bold />
                     <Line label="Savings Deposit (FCCT)" value={peso(b.fcct)} indent />
                     <Line label="Cash on Hand" value={peso(b.cash)} indent />
@@ -279,7 +364,7 @@ export default function TreasurerFinancialReport({
           {activityTotals.size === 0 ? (
             <Line label="No ledger transactions recorded for this year." value="—" indent />
           ) : Array.from(activityTotals.entries()).map(([activityId, item]) => (
-            <div key={activityId}>
+            <div key={activityId} className="activity-block">
               <div className="subheading">{item.title}</div>
               <Line label="Income" value={peso(item.income)} indent />
               <Line label="Expenses" value={peso(item.expense)} indent />

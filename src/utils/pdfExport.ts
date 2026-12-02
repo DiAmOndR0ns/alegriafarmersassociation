@@ -267,19 +267,35 @@ export function buildPdfBytes(doc: PdfDocSpec): Uint8Array {
     }
 
     if (block.kind === 'header') {
-      const lines = block.lines.filter(Boolean);
-      const titleLines = block.title ? wrapText(block.title, contentW, 13, true) : [];
-      const totalH = lines.length * 13 + titleLines.length * 17 + 16;
-      ensureSpace(totalH);
-
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
+      const rawLines = block.lines.filter(Boolean);
+      const wrappedHeaderRows = rawLines.map((line) => {
         const isOrgName = /alegria farmers association/i.test(line);
         const fs = isOrgName ? 13 : 9.5;
         const font: 'F1' | 'F2' = isOrgName ? 'F2' : 'F1';
-        const w = estimateTextWidth(line, fs, font === 'F2');
-        drawText(line, marginX + Math.max(0, (contentW - w) / 2), cursorY - fs, fs, font, isOrgName ? FOREST : MUTED);
-        cursorY -= isOrgName ? 16 : 12.5;
+        const wrapped = wrapText(line, contentW, fs, font === 'F2');
+        return { isOrgName, fs, font, wrapped };
+      });
+      const titleLines = block.title ? wrapText(block.title, contentW, 13, true) : [];
+      const headerHeight = wrappedHeaderRows.reduce(
+        (sum, row) => sum + row.wrapped.length * (row.isOrgName ? 16 : 12.5),
+        0
+      );
+      const totalH = headerHeight + titleLines.length * 17 + 16;
+      ensureSpace(totalH);
+
+      for (const row of wrappedHeaderRows) {
+        for (const wLine of row.wrapped) {
+          const w = estimateTextWidth(wLine, row.fs, row.font === 'F2');
+          drawText(
+            wLine,
+            marginX + Math.max(0, (contentW - w) / 2),
+            cursorY - row.fs,
+            row.fs,
+            row.font,
+            row.isOrgName ? FOREST : MUTED
+          );
+          cursorY -= row.isOrgName ? 16 : 12.5;
+        }
       }
 
       if (titleLines.length > 0) {
@@ -467,26 +483,40 @@ export function buildPdfBytes(doc: PdfDocSpec): Uint8Array {
     if (block.kind === 'signatures') {
       const entries = block.entries.filter(e => e.name || e.role || e.title);
       if (entries.length === 0) continue;
-      const needed = 64;
-      ensureSpace(needed);
-      cursorY -= 12;
       const colW = contentW / entries.length;
-      entries.forEach((entry, idx) => {
+      const innerW = Math.max(60, colW - 18);
+      const prepped = entries.map((entry) => ({
+        roleLines: entry.role ? wrapText(entry.role, innerW, 8.5, false) : [],
+        nameLines: entry.name ? wrapText(entry.name, innerW, 9.0, true) : [],
+        titleLines: entry.title ? wrapText(entry.title, innerW, 8.0, false) : [],
+      }));
+      const maxRoleLines = Math.max(0, ...prepped.map(p => p.roleLines.length));
+      const maxBelowLines = Math.max(1, ...prepped.map(p => p.nameLines.length + p.titleLines.length));
+      const roleBlockH = maxRoleLines > 0 ? maxRoleLines * 11 + 24 : 28;
+      const belowBlockH = maxBelowLines * 11.5 + 10;
+      ensureSpace(roleBlockH + belowBlockH + 14);
+      cursorY -= 12;
+
+      prepped.forEach((p, idx) => {
         const cx = marginX + idx * colW;
-        const innerW = colW - 18;
-        if (entry.role) {
-          drawText(entry.role, cx, cursorY - 8.5, 8.5, 'F1', MUTED);
+        let ry = cursorY;
+        for (const rl of p.roleLines) {
+          drawText(rl, cx, ry - 8.5, 8.5, 'F1', MUTED);
+          ry -= 11;
         }
-        const lineY = cursorY - 34;
+        const lineY = cursorY - roleBlockH;
         drawLine(cx, lineY, cx + innerW, lineY, INK, 0.7);
-        if (entry.name) {
-          drawText(entry.name, cx, lineY - 11, 9.0, 'F2', INK);
+        let by = lineY - 3;
+        for (const nl of p.nameLines) {
+          drawText(nl, cx, by - 9.0, 9.0, 'F2', INK);
+          by -= 11.5;
         }
-        if (entry.title) {
-          drawText(entry.title, cx, lineY - 22, 8.0, 'F1', MUTED);
+        for (const tl of p.titleLines) {
+          drawText(tl, cx, by - 8.0, 8.0, 'F1', MUTED);
+          by -= 10.5;
         }
       });
-      cursorY -= 62;
+      cursorY -= roleBlockH + belowBlockH + 6;
     }
   }
 
@@ -571,17 +601,24 @@ export function buildPdfBytes(doc: PdfDocSpec): Uint8Array {
   return concatBytes(chunks);
 }
 
-function getCleanNodeText(node: Node): string {
-  return sanitizePdfText((node.textContent || '').replace(/\s+/g, ' '));
-}
+const BLOCK_LINE_TAGS = new Set([
+  'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'tr', 'section', 'article', 'header', 'footer', 'blockquote',
+  'dt', 'dd', 'figcaption', 'pre'
+]);
+
+const STACKED_CHILDREN_CLASS = /\b(afa-who|signature|sig-col|pr-sign-col)\b/;
 
 function shouldSkipElement(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
   if (['script', 'style', 'noscript', 'svg', 'button', 'input', 'select', 'textarea'].includes(tag)) {
     return true;
   }
+  if (el.getAttribute('data-pdf-skip') === 'true') {
+    return true;
+  }
   const cls = typeof el.className === 'string' ? el.className : '';
-  if (/\b(no-print|pr-toolbar|afa-toolbar|afa-pdf-hint|print:hidden)\b/.test(cls)) {
+  if (/\b(no-print|pr-toolbar|afa-toolbar|afa-pdf-hint|afa-colon|print:hidden)\b/.test(cls)) {
     return true;
   }
   if (el.getAttribute('aria-hidden') === 'true') {
@@ -590,7 +627,71 @@ function shouldSkipElement(el: Element): boolean {
   return false;
 }
 
-function extractBlocksFromContainer(root: Element, blocks: PdfBlock[]): void {
+/**
+ * Extracts distinct visual lines from an element, respecting `<br>`, `<p>`, `<div>`,
+ * stacked signature blocks (`.afa-who`), and skipping `.no-print` / `.afa-colon` nodes.
+ */
+export function extractLinesFromElement(root: Node): string[] {
+  const lines: string[] = [];
+  let buffer = '';
+
+  const flush = () => {
+    const clean = sanitizePdfText(buffer);
+    if (clean) lines.push(clean);
+    buffer = '';
+  };
+
+  const visit = (node: Node, forceChildBreaks = false) => {
+    if (node.nodeType === 3) {
+      const raw = node.textContent || '';
+      if (raw.includes('\n') || raw.includes('\r')) {
+        const parts = raw.replace(/\r\n?/g, '\n').split('\n');
+        parts.forEach((part, idx) => {
+          if (idx > 0) flush();
+          buffer += part;
+        });
+      } else {
+        buffer += raw;
+      }
+      return;
+    }
+    if (node.nodeType !== 1) return;
+
+    const el = node as Element;
+    if (shouldSkipElement(el)) return;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'br') {
+      flush();
+      return;
+    }
+
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const isBlock = forceChildBreaks || BLOCK_LINE_TAGS.has(tag);
+    const stackDirectChildren = STACKED_CHILDREN_CLASS.test(cls);
+
+    if (isBlock) flush();
+    Array.from(el.childNodes).forEach((child) => {
+      visit(child, stackDirectChildren && child.nodeType === 1);
+    });
+    if (isBlock) flush();
+  };
+
+  const rootCls = root.nodeType === 1 && typeof (root as Element).className === 'string'
+    ? (root as Element).className
+    : '';
+  const stackRootChildren = STACKED_CHILDREN_CLASS.test(rootCls);
+  Array.from(root.childNodes).forEach((child) => {
+    visit(child, stackRootChildren && child.nodeType === 1);
+  });
+  flush();
+  return lines;
+}
+
+function getCleanNodeText(node: Node): string {
+  return sanitizePdfText(extractLinesFromElement(node).join(' '));
+}
+
+export function extractBlocksFromContainer(root: Element, blocks: PdfBlock[]): void {
   const walk = (el: Element) => {
     if (shouldSkipElement(el)) return;
     const tag = el.tagName.toLowerCase();
@@ -610,10 +711,7 @@ function extractBlocksFromContainer(root: Element, blocks: PdfBlock[]): void {
 
     // Headers / letterheads
     if (tag === 'header' || /\b(header|pr-head|pr-letterhead|org-header|afa-head)\b/.test(cls)) {
-      const lines = (el.textContent || '')
-        .split(/\n+/)
-        .map(s => sanitizePdfText(s))
-        .filter(Boolean);
+      const lines = extractLinesFromElement(el);
       if (lines.length > 0) {
         blocks.push({ kind: 'header', lines });
       }
@@ -624,10 +722,7 @@ function extractBlocksFromContainer(root: Element, blocks: PdfBlock[]): void {
     if (/\b(signatures|pr-sign|sigs|sig-grid|afa-foot)\b/.test(cls)) {
       const entries: Array<{ role?: string; name: string; title?: string }> = [];
       for (const child of Array.from(el.children)) {
-        const parts = (child.textContent || '')
-          .split(/\n+/)
-          .map(s => sanitizePdfText(s))
-          .filter(Boolean);
+        const parts = extractLinesFromElement(child);
         if (parts.length === 0) continue;
         if (parts.length === 1) {
           entries.push({ name: parts[0] });
@@ -643,28 +738,64 @@ function extractBlocksFromContainer(root: Element, blocks: PdfBlock[]): void {
       return;
     }
 
-    // Tables
+    // Tables (respecting colSpan in both <thead> and <tbody> so multi-subcolumn
+    // layouts like `<th colSpan={3}>Names</th>` align cleanly in the exported PDF)
     if (tag === 'table') {
       const headers: string[] = [];
+      const colGroups: Array<{ start: number; span: number }> = [];
       const rows: string[][] = [];
+
+      const parseHeaderRow = (tr: Element) => {
+        let colCursor = 0;
+        for (const cell of Array.from(tr.querySelectorAll('th, td'))) {
+          const span = Math.max(1, Number(cell.getAttribute('colspan') || 1));
+          headers.push(getCleanNodeText(cell));
+          colGroups.push({ start: colCursor, span });
+          colCursor += span;
+        }
+      };
+
+      const expandBodyRow = (tr: Element): string[] => {
+        const raw: string[] = [];
+        for (const cell of Array.from(tr.querySelectorAll('th, td'))) {
+          const span = Math.max(1, Number(cell.getAttribute('colspan') || 1));
+          raw.push(getCleanNodeText(cell));
+          for (let s = 1; s < span; s++) raw.push('');
+        }
+        return raw;
+      };
+
       const theadRows = Array.from(el.querySelectorAll('thead tr'));
       if (theadRows.length > 0) {
-        for (const th of Array.from(theadRows[theadRows.length - 1].querySelectorAll('th, td'))) {
-          headers.push(getCleanNodeText(th));
-        }
+        parseHeaderRow(theadRows[theadRows.length - 1]);
       }
+
       const bodyRows = Array.from(el.querySelectorAll('tbody tr, tfoot tr'));
       const fallbackRows = bodyRows.length > 0 ? bodyRows : Array.from(el.querySelectorAll('tr'));
+      const hasMergedHeaderGroups = colGroups.some(g => g.span > 1);
+
       fallbackRows.forEach((tr, idx) => {
         if (theadRows.includes(tr)) return;
-        const cells = Array.from(tr.querySelectorAll('th, td')).map(getCleanNodeText);
-        if (cells.length === 0) return;
-        if (headers.length === 0 && idx === 0 && tr.querySelectorAll('th').length === cells.length) {
-          headers.push(...cells);
+        const rawCells = expandBodyRow(tr);
+        if (rawCells.length === 0) return;
+        if (headers.length === 0 && idx === 0 && tr.querySelectorAll('th').length === tr.querySelectorAll('th, td').length) {
+          parseHeaderRow(tr);
+          return;
+        }
+        if (hasMergedHeaderGroups) {
+          const merged = colGroups.map(({ start, span }) =>
+            rawCells
+              .slice(start, start + span)
+              .map(c => c.trim())
+              .filter(Boolean)
+              .join(' ')
+          );
+          rows.push(merged);
         } else {
-          rows.push(cells);
+          rows.push(rawCells);
         }
       });
+
       if (headers.length > 0 || rows.length > 0) {
         blocks.push({ kind: 'table', headers, rows });
       }

@@ -25,7 +25,7 @@ import { Member, User, OfficerRole, MembershipPayment } from "../types";
 import { resolveOfficerName, OFFICER_ROLES, OFFICER_ROLE_LABELS } from "../utils/officers";
 import { getSurname } from "../utils/names";
 import { getDerivedMemberStatus } from "../utils/membership";
-import { exportCurrentPageAsPdf } from "../utils/htmlEscape";
+import { printElementAsDocument } from "../utils/htmlEscape";
 import { downloadElementAsPdf } from "../utils/pdfExport";
 
 /* ------------------------------------------------------------------ */
@@ -194,7 +194,7 @@ export function buildDefaultPages(
       : chunks.map((c, i) => ({
         kind: "members" as const,
         title: `${titleBase}${chunks.length > 1 ? ` (cont. ${i + 1})` : ""}`,
-        columnHeaders: i === 0,
+        columnHeaders: true,
         rows: c,
       }))),
   ];
@@ -359,9 +359,7 @@ function MembersTable({ rows, columnHeaders }: { rows: MemberRow[]; columnHeader
       {columnHeaders && (
         <thead>
           <tr>
-            <th>Names</th>
-            <th />
-            <th />
+            <th colSpan={3}>Names</th>
             <th>Date of Birth</th>
             <th>Contact Number</th>
             <th>Status</th>
@@ -473,10 +471,11 @@ export default function AFAMemberLists({
 
   const membershipYear = requestedYear ?? new Date().getFullYear();
   const resolvedPages = pages ?? buildDefaultPages(users, members, membershipPayments, membershipYear, statusFilter);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   return (
-    <div className="afa-root">
+    <div ref={rootRef} className="afa-root">
       <style>{buildCss(PAPER[paper])}</style>
 
       <div className="afa-toolbar no-print">
@@ -509,7 +508,7 @@ export default function AFAMemberLists({
         >
           Export PDF
         </button>
-        <button type="button" onClick={() => exportCurrentPageAsPdf(`AFA-DOLE-Member-Rosters-${membershipYear}`)}>
+        <button type="button" onClick={() => printElementAsDocument(rootRef.current, `AFA-DOLE-Member-Rosters-${membershipYear}`)}>
           Print
         </button>
         {onClose && (

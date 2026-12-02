@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPdfBytes, sanitizePdfText } from './pdfExport';
+import { buildPdfBytes, extractBlocksFromContainer, extractLinesFromElement, PdfBlock, sanitizePdfText } from './pdfExport';
 
 function bytesToLatin1(bytes: Uint8Array): string {
   let out = '';
@@ -89,5 +89,129 @@ describe('pdfExport direct PDF generator', () => {
     const pageCount = Number(countMatch![1]);
     expect(pageCount).toBeGreaterThan(1);
     expect(text).toContain(`Page ${pageCount} of ${pageCount}`);
+  });
+
+  it('extracts separate header lines, stacked signatures, and colSpan-merged table columns cleanly', () => {
+    const textNode = (value: string) => ({ nodeType: 3, textContent: value });
+    const makeEl = (
+      tagName: string,
+      opts: { className?: string; attrs?: Record<string, string>; children?: any[] } = {}
+    ): any => {
+      const childNodes = opts.children || [];
+      const children = childNodes.filter((n) => n.nodeType === 1);
+      const attrs = opts.attrs || {};
+      const el: any = {
+        nodeType: 1,
+        tagName: tagName.toUpperCase(),
+        className: opts.className || '',
+        childNodes,
+        children,
+        getAttribute: (name: string) => attrs[name] ?? null,
+        querySelectorAll: (selector: string) => {
+          const out: any[] = [];
+          const selectors = selector.split(',').map((s) => s.trim().toLowerCase());
+          const walk = (node: any, ancestors: string[]) => {
+            for (const c of node.children || []) {
+              const t = c.tagName.toLowerCase();
+              const matched = selectors.some((sel) => {
+                const parts = sel.split(/\s+/);
+                if (parts.length === 1) return t === parts[0];
+                return t === parts[1] && ancestors.includes(parts[0]);
+              });
+              if (matched) out.push(c);
+              walk(c, [...ancestors, t]);
+            }
+          };
+          walk(el, [tagName.toLowerCase()]);
+          return out;
+        }
+      };
+      return el;
+    };
+
+    const header = makeEl('header', {
+      className: 'afa-head',
+      children: [
+        makeEl('p', { children: [textNode('Republic of the Philippines')] }),
+        makeEl('p', { children: [textNode('Province of Cebu')] }),
+        makeEl('p', { children: [textNode('Alegria Farmers Association (AFA)')] }),
+      ]
+    });
+    expect(extractLinesFromElement(header)).toEqual([
+      'Republic of the Philippines',
+      'Province of Cebu',
+      'Alegria Farmers Association (AFA)'
+    ]);
+
+    const table = makeEl('table', {
+      className: 'afa-table',
+      children: [
+        makeEl('thead', {
+          children: [
+            makeEl('tr', {
+              children: [
+                makeEl('th', { children: [textNode('Position')] }),
+                makeEl('th', { attrs: { colspan: '3' }, children: [textNode('Names')] }),
+                makeEl('th', { children: [textNode('Contact Number')] }),
+              ]
+            })
+          ]
+        }),
+        makeEl('tbody', {
+          children: [
+            makeEl('tr', {
+              children: [
+                makeEl('td', { children: [textNode('President')] }),
+                makeEl('td', {
+                  children: [
+                    makeEl('span', { className: 'afa-colon', children: [textNode(':')] }),
+                    textNode('Admin')
+                  ]
+                }),
+                makeEl('td', { children: [] }),
+                makeEl('td', { children: [textNode('Diamante')] }),
+                makeEl('td', { children: [textNode('09171234567')] }),
+              ]
+            })
+          ]
+        })
+      ]
+    });
+
+    const footer = makeEl('footer', {
+      className: 'afa-foot',
+      children: [
+        makeEl('div', {
+          children: [
+            makeEl('div', { children: [textNode('Certified True and Correct:')] }),
+            makeEl('div', {
+              className: 'afa-who',
+              children: [
+                makeEl('span', { children: [textNode('Aella')] }),
+                makeEl('span', { children: [textNode('Secretary')] }),
+              ]
+            })
+          ]
+        })
+      ]
+    });
+
+    const root = makeEl('div', { children: [header, table, footer] });
+    const blocks: PdfBlock[] = [];
+    extractBlocksFromContainer(root, blocks);
+
+    expect(blocks[0]).toEqual({
+      kind: 'header',
+      lines: ['Republic of the Philippines', 'Province of Cebu', 'Alegria Farmers Association (AFA)']
+    });
+    expect(blocks[1]).toEqual({
+      kind: 'table',
+      headers: ['Position', 'Names', 'Contact Number'],
+      rows: [['President', 'Admin Diamante', '09171234567']]
+    });
+    expect(blocks[2]).toEqual({
+      kind: 'signatures',
+      entries: [{ role: 'Certified True and Correct:', name: 'Aella', title: 'Secretary' }]
+    });
   });
 });
