@@ -75,6 +75,11 @@ const isRental = (p: string) => /rental|lingkoranan|sako/i.test(p);
 const isSwineProject = (p: string) => /swine|hog|baboy/i.test(p);
 const isCattleProject = (p: string) => /cattle|baka/i.test(p);
 const isPoultryProject = (p: string) => /poultry|rtl|manok|chicken|egg|layer/i.test(p);
+const isLivestockProject = (p: string) =>
+  isSwineProject(p) ||
+  isCattleProject(p) ||
+  isPoultryProject(p) ||
+  /goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish/i.test(p);
 
 const getProjectDisplayTitle = (p: string) => {
   if (isSwineProject(p)) return 'Swine';
@@ -167,6 +172,7 @@ export default function LivestockMonitor({
   const isSwine = Boolean(selected) && isSwineProject(selected);
   const isCattle = Boolean(selected) && isCattleProject(selected);
   const isPoultry = Boolean(selected) && isPoultryProject(selected);
+  const isLivestock = Boolean(selected) && isLivestockProject(selected);
 
   // Selected-project records (used for the ledger, finance cards and reports).
   const expenses = useMemo(
@@ -806,11 +812,11 @@ export default function LivestockMonitor({
                 }`}
               >
                 <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="min-w-0 text-xs font-black uppercase tracking-wider leading-snug break-words text-[#1B4332]">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <span className="text-xs font-black uppercase tracking-wide leading-snug text-[#1B4332]">
                       {displayTitle}
                     </span>
-                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 bg-emerald-100 text-[#1B4332]">
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap bg-emerald-100 text-[#1B4332]">
                       {badgeText}
                     </span>
                   </div>
@@ -908,82 +914,142 @@ export default function LivestockMonitor({
           )}
         </div>
 
-        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isPoultry ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
-          {/* Headcount Card */}
-          <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex flex-col justify-between">
-            <div>
-              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
-                {isSwine ? 'Total Swine Heads' : isCattle ? 'Total Cattle Heads' : isPoultry ? 'Total RTL Birds' : 'Inventory / Units'}
-              </span>
-              <div className="text-2xl font-black text-[#1B4332] font-mono mt-1">
-                {isSwine ? `${totalSwine} heads` : isCattle ? `${totalCattle} heads` : isPoultry ? `${currentRtl} birds` : selectedInventory || selectedInventoryTotal > 0 ? `${selectedInventoryTotal} units` : 'Active'}
-              </div>
-              {!isRental(selected) && totalProjectMortalities > 0 && (
-                <p className="mt-1.5 text-[11px] font-bold text-rose-800">
-                  Mortality deducted: -{totalProjectMortalities} {isPoultry ? 'bird(s)' : 'head(s)'}
-                </p>
-              )}
-            </div>
-            {!isRental(selected) && onAddMortality && (
-              <button
-                type="button"
-                onClick={openAddMortality}
-                className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition-colors cursor-pointer"
-              >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>Log {isPoultry ? 'Dead Chickens' : 'Mortality / Loss'}</span>
-              </button>
-            )}
-          </div>
-
-          {isPoultry && (
-            <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70">
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-800 block">Eggs Available for Sale</span>
-              <div className="text-2xl font-black text-[#1B4332] font-mono mt-1">{currentEggInventory} eggs</div>
-              <div className="mt-2 flex flex-wrap gap-1">
-                {EGG_SIZES.map((size) => (
-                  <span
-                    key={size}
-                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
-                      currentEggStock.bySize[size] > 0
-                        ? 'bg-white text-[#1B4332] border-amber-300'
-                        : 'bg-amber-100/50 text-amber-800/70 border-amber-200'
-                    }`}
-                    title={`${size}: ${currentEggStock.bySize[size]} available`}
+        {isPoultry ? (
+          <div className="space-y-3">
+            {/* Operational Row: Flock Headcount & Egg Stock */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Headcount Card */}
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
+                    Total RTL Birds
+                  </span>
+                  <div className="text-2xl font-black text-[#1B4332] font-mono tabular-nums mt-1">
+                    {currentRtl} birds
+                  </div>
+                  {totalProjectMortalities > 0 && (
+                    <p className="mt-1 text-xs font-bold text-rose-800">
+                      Mortality deducted: -{totalProjectMortalities} bird(s)
+                    </p>
+                  )}
+                </div>
+                {onAddMortality && (
+                  <button
+                    type="button"
+                    onClick={openAddMortality}
+                    className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {EGG_SIZE_SHORT_LABELS[size]}: {currentEggStock.bySize[size]}
-                  </span>
-                ))}
-                {currentEggStock.unsegregated > 0 && (
-                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border bg-white text-amber-900 border-amber-300">
-                    Unclassified: {currentEggStock.unsegregated}
-                  </span>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Log Dead Chickens</span>
+                  </button>
                 )}
               </div>
-              <p className="mt-1.5 text-[10px] font-semibold text-amber-900">Segregated by size • Approved harvests minus eggs sold</p>
+
+              {/* Eggs Available Card */}
+              <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70 min-w-0">
+                <span className="text-[11px] font-black uppercase tracking-wider text-amber-800 block">Eggs Available for Sale</span>
+                <div className="text-2xl font-black text-[#1B4332] font-mono tabular-nums mt-1">{currentEggInventory} eggs</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {EGG_SIZES.map((size) => (
+                    <span
+                      key={size}
+                      className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded border whitespace-nowrap ${
+                        size === 'Cracked / Slightly Broken'
+                          ? currentEggStock.bySize[size] > 0
+                            ? 'bg-amber-100 text-amber-950 border-amber-400'
+                            : 'bg-amber-100/50 text-amber-800/70 border-amber-200'
+                          : currentEggStock.bySize[size] > 0
+                            ? 'bg-white text-[#1B4332] border-amber-300'
+                            : 'bg-amber-100/50 text-amber-800/70 border-amber-200'
+                      }`}
+                      title={`${size}: ${currentEggStock.bySize[size]} available`}
+                    >
+                      {EGG_SIZE_SHORT_LABELS[size]}: {currentEggStock.bySize[size]}
+                    </span>
+                  ))}
+                  {currentEggStock.unsegregated > 0 && (
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-white text-amber-900 border-amber-300 whitespace-nowrap">
+                      Unclassified: {currentEggStock.unsegregated}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] font-semibold text-amber-900">Segregated by size • Approved harvests minus eggs sold</p>
+              </div>
             </div>
-          )}
 
-          {/* Revenue Card */}
-          <div className="p-4 rounded-2xl border border-emerald-200 bg-white">
-            <span className="text-sm font-bold uppercase tracking-wide text-slate-700 block">Gross Revenue</span>
-            <div className="text-2xl font-black text-emerald-700 font-mono mt-1">{peso(totalRevenue)}</div>
-          </div>
+            {/* Financial Summary Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Revenue Card */}
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-white min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Gross Revenue</span>
+                <div className="text-xl lg:text-2xl font-black text-emerald-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalRevenue)}</div>
+              </div>
 
-          {/* Expenses Card */}
-          <div className="p-4 rounded-2xl border border-rose-200 bg-white">
-            <span className="text-sm font-bold uppercase tracking-wide text-slate-700 block">Total Expenses</span>
-            <div className="text-2xl font-black text-rose-700 font-mono mt-1">{peso(totalExpenses)}</div>
-          </div>
+              {/* Expenses Card */}
+              <div className="p-4 rounded-2xl border border-rose-200 bg-white min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Total Expenses</span>
+                <div className="text-xl lg:text-2xl font-black text-rose-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalExpenses)}</div>
+              </div>
 
-          {/* Net Margin Card */}
-          <div className="p-4 rounded-2xl border border-[#D5CFC1] bg-white">
-            <span className="text-sm font-bold uppercase tracking-wide text-slate-700 block">Net Proceeds</span>
-            <div className={`text-2xl font-black font-mono mt-1 ${net >= 0 ? 'text-[#1B4332]' : 'text-rose-700'}`}>
-              {peso(net)}
+              {/* Net Margin Card */}
+              <div className="p-4 rounded-2xl border border-[#D5CFC1] bg-white min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Net Proceeds</span>
+                <div className={`text-xl lg:text-2xl font-black font-mono tabular-nums whitespace-nowrap mt-1 ${net >= 0 ? 'text-[#1B4332]' : 'text-rose-700'}`}>
+                  {peso(net)}
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {/* Headcount Card */}
+            <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex flex-col justify-between min-w-0">
+              <div>
+                <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
+                  {isSwine ? 'Total Swine Heads' : isCattle ? 'Total Cattle Heads' : 'Inventory / Units'}
+                </span>
+                <div className="text-xl 2xl:text-2xl font-black text-[#1B4332] font-mono tabular-nums mt-1">
+                  {isSwine ? `${totalSwine} heads` : isCattle ? `${totalCattle} heads` : selectedInventory || selectedInventoryTotal > 0 ? `${selectedInventoryTotal} units` : 'Active'}
+                </div>
+                {isLivestock && totalProjectMortalities > 0 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-rose-800">
+                    Mortality deducted: -{totalProjectMortalities} head(s)
+                  </p>
+                )}
+              </div>
+              {isLivestock && onAddMortality && (
+                <button
+                  type="button"
+                  onClick={openAddMortality}
+                  className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Log Mortality / Loss</span>
+                </button>
+              )}
+            </div>
+
+            {/* Revenue Card */}
+            <div className="p-4 rounded-2xl border border-emerald-200 bg-white min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Gross Revenue</span>
+              <div className="text-xl 2xl:text-2xl font-black text-emerald-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalRevenue)}</div>
+            </div>
+
+            {/* Expenses Card */}
+            <div className="p-4 rounded-2xl border border-rose-200 bg-white min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Total Expenses</span>
+              <div className="text-xl 2xl:text-2xl font-black text-rose-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalExpenses)}</div>
+            </div>
+
+            {/* Net Margin Card */}
+            <div className="p-4 rounded-2xl border border-[#D5CFC1] bg-white min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Net Proceeds</span>
+              <div className={`text-xl 2xl:text-2xl font-black font-mono tabular-nums whitespace-nowrap mt-1 ${net >= 0 ? 'text-[#1B4332]' : 'text-rose-700'}`}>
+                {peso(net)}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* ========================================================================= */}
@@ -1261,7 +1327,7 @@ export default function LivestockMonitor({
       {/* ========================================================================= */}
       {/* 4b. LIVESTOCK / POULTRY MORTALITY LOG (AUTO-DEDUCTED FROM LIVE HEADCOUNT) */}
       {/* ========================================================================= */}
-      {!isRental(selected) && (projectMortalities.length > 0 || onAddMortality) && (
+      {isLivestock && (projectMortalities.length > 0 || onAddMortality) && (
         <section className="rounded-3xl border border-rose-200/80 bg-white p-5 space-y-3 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-rose-100 pb-3">
             <div>
@@ -1850,7 +1916,7 @@ export default function LivestockMonitor({
       {/* ========================================================================= */}
       {/* 8a. MODAL: RECORD LIVESTOCK / CHICKEN MORTALITY                           */}
       {/* ========================================================================= */}
-      {showMortalityModal && !isRental(selected) && (
+      {showMortalityModal && isLivestock && (
         <Modal
           title={`Log ${isPoultry ? 'Chicken' : 'Livestock'} Mortality — ${getProjectDisplayTitle(selected)}`}
           onClose={() => setShowMortalityModal(false)}
