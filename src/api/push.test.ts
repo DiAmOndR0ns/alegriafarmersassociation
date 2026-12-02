@@ -145,8 +145,19 @@ describe('separateEggHarvestsFromFinancialState', () => {
     expect(safe.members).toEqual([{ id: 'm-1' }]);
   });
 
-  it('keeps harvest workflow updates from a delegated Vice President', () => {
-    const safe = separateEggHarvestsFromFinancialState(
+  it('allows only the Auditor to update egg harvest verification status', () => {
+    const auditorSafe = separateEggHarvestsFromFinancialState(
+      {
+        livestockIgp: {
+          eggHarvests: [{ id: 'harvest-1', status: 'Audited' }]
+        }
+      },
+      'Auditor',
+      'Jose'
+    );
+    expect(auditorSafe.eggHarvests).toEqual([{ id: 'harvest-1', status: 'Audited' }]);
+
+    const vpSafe = separateEggHarvestsFromFinancialState(
       {
         livestockIgp: {
           eggHarvests: [{ id: 'harvest-1', status: 'Signed' }]
@@ -156,7 +167,6 @@ describe('separateEggHarvestsFromFinancialState', () => {
       'Maria',
       true
     );
-
-    expect(safe.eggHarvests).toEqual([{ id: 'harvest-1', status: 'Signed' }]);
+    expect(vpSafe.eggHarvests).toBeUndefined();
   });
 });

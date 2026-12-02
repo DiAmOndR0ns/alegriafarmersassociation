@@ -295,7 +295,7 @@ export function separateEggHarvestsFromFinancialState(
   state: PushSyncState,
   role: string,
   name?: string,
-  hasDelegatedApproval = false
+  _hasDelegatedApproval = false
 ): PushSyncState {
   const safeState: PushSyncState = { ...state };
   const livestockIgp = safeState.livestockIgp;
@@ -311,8 +311,8 @@ export function separateEggHarvestsFromFinancialState(
       : [];
   const normalizedRole = role.trim().toLowerCase().replace(/\s+/g, '_');
   const isMember = normalizedRole === 'member';
-  const mayUpdateEggWorkflow = normalizedRole === 'auditor' || normalizedRole === 'president' ||
-    (normalizedRole === 'vice_president' && hasDelegatedApproval);
+  // Auditor verification is final for daily egg harvests (no separate President sign-off).
+  const mayUpdateEggWorkflow = normalizedRole === 'auditor';
   const mayManageMortalityLogs = normalizedRole === 'auditor' || normalizedRole === 'president' ||
     normalizedRole === 'vice_president';
 

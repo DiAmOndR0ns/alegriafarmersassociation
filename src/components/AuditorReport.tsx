@@ -303,7 +303,7 @@ export function buildAuditorReportData(params: {
 
   const eggHarvests = livestockIgp?.eggHarvests || [];
   const pendingAuditHarvests = eggHarvests.filter((h) => h.status === "Pending Audit").length;
-  const auditedHarvests = eggHarvests.filter((h) => h.status === "Audited").length;
+  const auditedHarvests = eggHarvests.filter((h) => h.status === "Audited" || h.status === "Signed").length;
   const signedHarvests = eggHarvests.filter((h) => h.status === "Signed").length;
   const returnedHarvests = eggHarvests.filter((h) => h.status === "Returned");
   const verifiedEggTotal = eggHarvests
@@ -591,13 +591,12 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
   <p class="muted" style="margin:2px 0 6px;"><strong>A. Egg Harvest Verification Summary</strong></p>
   <table>
     <thead>
-      <tr><th class="num">Total Submissions</th><th class="num">Verified (Audited)</th><th class="num">President Signed</th><th class="num">Pending Audit</th><th class="num">Returned</th><th class="num">Total Verified Eggs</th></tr>
+      <tr><th class="num">Total Submissions</th><th class="num">Verified (Audited)</th><th class="num">Pending Audit</th><th class="num">Returned</th><th class="num">Total Verified Eggs</th></tr>
     </thead>
     <tbody>
       <tr>
         <td class="num">${harvestAudit.totalBatches}</td>
         <td class="num">${harvestAudit.auditedCount}</td>
-        <td class="num">${harvestAudit.signedCount}</td>
         <td class="num">${harvestAudit.pendingAuditCount}</td>
         <td class="num">${harvestAudit.returnedCount}</td>
         <td class="num"><strong>${harvestAudit.verifiedEggTotal.toLocaleString()}</strong></td>
@@ -967,8 +966,7 @@ export default function AuditorReport({
                 <thead>
                   <tr>
                     <th className="text-right">Submissions</th>
-                    <th className="text-right">Audited</th>
-                    <th className="text-right">President Signed</th>
+                    <th className="text-right">Verified (Audited)</th>
                     <th className="text-right">Pending</th>
                     <th className="text-right">Returned</th>
                     <th className="text-right">Verified Eggs</th>
@@ -978,7 +976,6 @@ export default function AuditorReport({
                   <tr>
                     <td className="text-right">{harvestAudit.totalBatches}</td>
                     <td className="text-right">{harvestAudit.auditedCount}</td>
-                    <td className="text-right">{harvestAudit.signedCount}</td>
                     <td className="text-right">{harvestAudit.pendingAuditCount}</td>
                     <td className="text-right">{harvestAudit.returnedCount}</td>
                     <td className="text-right font-bold">{harvestAudit.verifiedEggTotal.toLocaleString()}</td>

@@ -31,12 +31,11 @@ interface LivestockMonitorProps {
   onDeleteSale?: (saleId: string) => void;
   // Egg harvest workflow: members submit, Auditor verifies, President signs off
   onSubmitEggHarvest?: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
-  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'sign' | 'return', remarks?: string) => void;
+  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
   onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
   onDeleteMortality?: (mortalityId: string) => void;
   isAuditor?: boolean;
   isPresident?: boolean;
-  canSignEggHarvests?: boolean;
   onAddProduce?: (produce: string) => void;
   onDeleteProduce?: (produce: string) => void;
   isTreasurerOrOfficer: boolean;
@@ -130,9 +129,7 @@ export default function LivestockMonitor({
   onDeleteMortality,
   isAuditor = false,
   isPresident = false,
-  canSignEggHarvests = false,
 }: LivestockMonitorProps) {
-  const maySignEggHarvests = isPresident || canSignEggHarvests;
   // ---------- Projects (no hardcoded defaults — every IGP is addable and deletable) ----------
   const rawProduces = Array.isArray(state.produces) ? state.produces : [];
   const produces = useMemo(
@@ -1843,7 +1840,7 @@ export default function LivestockMonitor({
         <Modal title="Submit Daily Egg Harvest (Segregated by Size)" onClose={() => setShowEggModal(false)}>
           <form onSubmit={submitEggHarvest} className="space-y-3.5 text-left">
             <div className="p-2 bg-amber-50 rounded-lg border border-amber-200 text-xs font-bold text-[#8A4B08]">
-              Segregate harvested eggs by size (Small, Medium, Large, Extra Large, Jumbo) plus any Cracked / Slightly Broken eggs that can still be sold at a discounted price. The Auditor verifies first and the President signs off.
+              Segregate harvested eggs by size (Small, Medium, Large, Extra Large, Jumbo) plus any Cracked / Slightly Broken eggs that can still be sold at a discounted price. Once the Auditor verifies the count, the eggs immediately enter sellable stock.
               <span className="block mt-1 text-[10px] font-semibold text-[#4A5F57]">
                 Enter the count per egg grade below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.
               </span>
@@ -2080,7 +2077,7 @@ export default function LivestockMonitor({
 
       {/* ========================================================================= */}
       {/* 9. EGG HARVEST APPROVAL WORKFLOW                                          */}
-      {/*     Member submits -> Auditor verifies the amount -> President signs last */}
+      {/*     Member submits -> Auditor verifies -> Immediately enters egg stock    */}
       {/* ========================================================================= */}
       {(onUpdateEggHarvestStatus || onSubmitEggHarvest) && isPoultry && (
         <section className="bg-[#FDFBF4] text-slate-900 rounded-2xl border border-amber-200 p-4 sm:p-5 shadow-sm space-y-4 min-w-0">
@@ -2094,25 +2091,21 @@ export default function LivestockMonitor({
                 <span className="min-w-0 break-words [overflow-wrap:anywhere] leading-tight">Chicken Egg Harvest Submissions</span>
               </h2>
               <p className="text-xs text-[#4A5F57] mt-1">
-                Workflow: Member submits the day's egg count → Auditor verifies the amount → President signs last.
+                Workflow: Member submits the day's egg count → Auditor verifies the count → Verified eggs immediately enter sellable stock.
               </p>
             </div>
           </div>
 
-          {(isAuditor || maySignEggHarvests) && (
+          {isAuditor && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs font-bold text-[#8A4B08]">
-              {isAuditor
-                ? 'As Auditor, check that each submitted amount is accurate, then verify it. Only verified records can be signed by the President.'
-                : isPresident
-                  ? 'As President, you are the last signatory: only records already verified by the Auditor can be signed.'
-                  : 'As an approved delegate, you may sign records verified by the Auditor during your authorized period.'}
+              As Auditor, check that each submitted egg count is accurate, then verify it to release the batch into available market stock.
               <div className="mt-2">
                 <input
                   type="text"
                   value={approvalRemarks}
                   onChange={(e) => setApprovalRemarks(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg font-semibold text-[#1B4332]"
-                  placeholder={isAuditor ? 'Verification remarks (optional)…' : 'Signing remarks (optional)…'}
+                  placeholder="Verification remarks (optional)…"
                 />
               </div>
             </div>
@@ -2128,15 +2121,16 @@ export default function LivestockMonitor({
                   <th className="py-2.5 pr-3 font-black">Size Segregation</th>
                   <th className="py-2.5 pr-3 font-black">Notes</th>
                   <th className="py-2.5 pr-3 font-black">Status</th>
-                  {(isAuditor || maySignEggHarvests) && <th className="py-2.5 text-center font-black">Actions</th>}
+                  {isAuditor && <th className="py-2.5 text-center font-black">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {(state.eggHarvests || []).length === 0 ? (
-                  <tr><td colSpan={isAuditor || maySignEggHarvests ? 7 : 6} className="py-6 text-center text-slate-500">No egg harvest submitted yet.</td></tr>
+                  <tr><td colSpan={isAuditor ? 7 : 6} className="py-6 text-center text-slate-500">No egg harvest submitted yet.</td></tr>
                 ) : null}
                 {(state.eggHarvests || []).map((h) => {
                   const formattedSizes = formatEggSizeBreakdown(h.sizeBreakdown);
+                  const isVerified = h.status === 'Audited' || h.status === 'Signed';
                   return (
                   <tr key={h.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-2.5 pr-3 font-mono text-slate-600 whitespace-nowrap">{h.date} {h.time}</td>
@@ -2155,28 +2149,24 @@ export default function LivestockMonitor({
                     <td className="py-2.5 pr-3 whitespace-nowrap">
                       <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${
                         h.status === 'Pending Audit' ? 'bg-amber-100 text-amber-800' :
-                        h.status === 'Audited' ? 'bg-emerald-100 text-emerald-800' :
-                        h.status === 'Signed' ? 'bg-[#1B4332] text-white' :
+                        isVerified ? 'bg-[#1B4332] text-white' :
                         'bg-rose-100 text-rose-800'
                       }`}>
-                        {h.status}{h.status === 'Audited' && h.auditRemarks ? ` — ${h.auditRemarks}` : h.status === 'Signed' && h.signatureRemarks ? ` — ${h.signatureRemarks}` : h.status === 'Returned' && h.auditRemarks ? ` — ${h.auditRemarks}` : ''}
+                        {isVerified ? 'Verified (Audited)' : h.status}{isVerified && (h.auditRemarks || h.signatureRemarks) ? ` — ${h.auditRemarks || h.signatureRemarks}` : h.status === 'Returned' && h.auditRemarks ? ` — ${h.auditRemarks}` : ''}
                       </span>
-                      {h.auditedBy && h.status !== 'Signed' && (
+                      {h.auditedBy && (
                         <span className="block mt-1 text-[10px] text-slate-500">Verified by {h.auditedBy}{h.auditedDate ? ` on ${h.auditedDate}` : ''}</span>
                       )}
-                      {h.signedBy && (
-                        <span className="block mt-1 text-[10px] text-slate-500">Signed by {h.signedBy}{h.signedDate ? ` on ${h.signedDate}` : ''}</span>
-                      )}
                     </td>
-                    {(isAuditor || maySignEggHarvests) && (
+                    {isAuditor && (
                       <td className="py-2.5 text-center whitespace-nowrap">
-                        {isAuditor && h.status === 'Pending Audit' && (
+                        {h.status === 'Pending Audit' ? (
                           <div className="flex items-center justify-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => onUpdateEggHarvestStatus?.(h.id, 'audit', approvalRemarks.trim() || undefined)}
                               className="px-2 py-1 text-[10px] font-bold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
-                              title="The amount was checked and is accurate"
+                              title="Verify count and release eggs into available stock"
                             >
                               Verify
                             </button>
@@ -2189,19 +2179,10 @@ export default function LivestockMonitor({
                               Return
                             </button>
                           </div>
-                        )}
-                        {maySignEggHarvests && h.status === 'Audited' && (
-                          <button
-                            type="button"
-                            onClick={() => onUpdateEggHarvestStatus?.(h.id, 'sign', approvalRemarks.trim() || undefined)}
-                            className="px-2 py-1 text-[10px] font-bold rounded-lg bg-[#1B4332] text-white hover:bg-[#143326] cursor-pointer"
-                            title={isPresident ? 'Sign off the verified record (President signs last)' : 'Sign off the verified record under delegated authority'}
-                          >
-                            Sign Off
-                          </button>
-                        )}
-                        {!(isAuditor && h.status === 'Pending Audit') && !(maySignEggHarvests && h.status === 'Audited') && (
-                          <span className="text-[10px] font-bold text-slate-400">{h.status === 'Signed' ? 'Complete' : h.status === 'Returned' ? 'Awaiting resubmission' : 'Awaiting next step'}</span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-slate-400">
+                            {isVerified ? 'Verified' : 'Awaiting resubmission'}
+                          </span>
                         )}
                       </td>
                     )}

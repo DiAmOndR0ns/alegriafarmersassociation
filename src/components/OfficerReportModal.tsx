@@ -872,8 +872,7 @@ export default function OfficerReportModal({
       csvRows.push('');
       csvRows.push('4A. EGG HARVEST VERIFICATION AUDIT');
       csvRows.push(`Total Submissions,${a.harvestAudit.totalBatches}`);
-      csvRows.push(`Audited,${a.harvestAudit.auditedCount}`);
-      csvRows.push(`President Signed,${a.harvestAudit.signedCount}`);
+      csvRows.push(`Verified (Audited),${a.harvestAudit.auditedCount}`);
       csvRows.push(`Pending Audit,${a.harvestAudit.pendingAuditCount}`);
       csvRows.push(`Returned,${a.harvestAudit.returnedCount}`);
       csvRows.push(`Total Verified Eggs,${a.harvestAudit.verifiedEggTotal}`);

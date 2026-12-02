@@ -3779,7 +3779,8 @@ export default function App() {
     }
   };
 
-  const handleUpdateEggHarvestStatus = (harvestId: string, action: 'audit' | 'sign' | 'return', remarks?: string) => {
+  const handleUpdateEggHarvestStatus = (harvestId: string, action: 'audit' | 'return', remarks?: string) => {
+    if (currentRole !== 'Auditor') return;
     const updatedHarvests = (livestockIgp.eggHarvests || []).map((h) => {
       if (h.id !== harvestId) return h;
       if (action === 'audit') {
@@ -3789,15 +3790,6 @@ export default function App() {
           auditedBy: currentUser?.name || 'Auditor',
           auditedDate: new Date().toISOString().split('T')[0],
           auditRemarks: remarks
-        };
-      }
-      if (action === 'sign') {
-        return {
-          ...h,
-          status: 'Signed' as const,
-          signedBy: currentUser?.name || 'President',
-          signedDate: new Date().toISOString().split('T')[0],
-          signatureRemarks: remarks
         };
       }
       return {
@@ -3812,7 +3804,7 @@ export default function App() {
 
     const target = updatedHarvests.find((h) => h.id === harvestId);
     const detail = target ? ` (harvest of ${target.date}, ${target.eggCount} eggs by ${target.collectedBy})` : '';
-    const actionLabel = action === 'audit' ? 'Verified Egg Harvest' : action === 'sign' ? 'Signed Off Egg Harvest' : 'Returned Egg Harvest';
+    const actionLabel = action === 'audit' ? 'Verified Egg Harvest' : 'Returned Egg Harvest';
 
     if (isOnline) {
       logAction(actionLabel, `${currentUser?.name || 'Officer'} ${action === 'audit' ? 'verified' : action === 'sign' ? 'signed off' : 'returned'} an egg harvest record.${detail}`);
@@ -6217,7 +6209,6 @@ export default function App() {
                   onDeleteMortality={handleDeleteLivestockMortality}
                   isAuditor={currentRole === 'Auditor'}
                   isPresident={currentRole === 'President'}
-                  canSignEggHarvests={hasDelegatedRecordApproval}
                   onAddProduce={handleAddProduce}
                   onDeleteProduce={handleDeleteProduce}
                   isTreasurerOrOfficer={['Auditor', 'Treasurer', 'Assistant_Treasurer', 'President', 'Vice_President'].includes(currentRole || '')}

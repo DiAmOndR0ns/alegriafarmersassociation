@@ -38,13 +38,13 @@ describe('getAvailableEggCount', () => {
     expect(getAvailableEggCount([harvest('h1', 300)], [sale('s1', 100)], 'Poultry Raising (RTL)')).toBe(200);
   });
 
-  it('does not count pending, returned, or un-signed harvests as available stock', () => {
+  it('counts Audited (and legacy Signed) harvests as available stock while excluding Pending Audit and Returned', () => {
     expect(getAvailableEggCount([
       harvest('h1', 100, 'Pending Audit'),
       harvest('h2', 75, 'Returned'),
       harvest('h3', 40, 'Audited'),
       harvest('h4', 60, 'Signed')
-    ], [], 'Poultry Raising (RTL)')).toBe(60);
+    ], [], 'Poultry Raising (RTL)')).toBe(100);
   });
 
   it('does not deduct poultry birds sold from egg inventory', () => {

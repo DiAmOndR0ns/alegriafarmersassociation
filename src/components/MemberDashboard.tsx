@@ -40,7 +40,7 @@ interface MemberDashboardProps {
   livestockIgpState: LivestockIgpState;
   members: Member[];
   onSubmitEggHarvest: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
-  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'sign' | 'return', remarks?: string) => void;
+  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
   onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
   products?: Product[];
   activities?: AssociationActivity[];

@@ -257,8 +257,8 @@ function ExecutiveOverview({ d }: { d: ReportData }) {
             <td>{s.activeIgpProjectsCount} Active Project(s)</td>
           </tr>
           <tr>
-            <td className="col-key">Verified &amp; Signed Egg Harvests</td>
-            <td>{s.signedEggHarvestBatches} Signed Batch(es) ({s.verifiedEggsTotal.toLocaleString()} verified eggs)</td>
+            <td className="col-key">Verified Egg Harvests</td>
+            <td>{s.signedEggHarvestBatches} Verified Batch(es) ({s.verifiedEggsTotal.toLocaleString()} verified eggs)</td>
           </tr>
           <tr>
             <td className="col-key">Farmers&apos; Market Catalog</td>
@@ -510,7 +510,7 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
       <thead><tr><th class="col-key">Operational Indicator</th><th>Outcome / Status</th></tr></thead>
       <tbody>
         <tr><td class="col-key">Active IGP Livelihood Lines</td><td>${s.activeIgpProjectsCount} Active Project(s)</td></tr>
-        <tr><td class="col-key">Verified &amp; Signed Egg Harvests</td><td>${s.signedEggHarvestBatches} Signed Batch(es) (${s.verifiedEggsTotal.toLocaleString()} verified eggs)</td></tr>
+        <tr><td class="col-key">Verified Egg Harvests</td><td>${s.signedEggHarvestBatches} Verified Batch(es) (${s.verifiedEggsTotal.toLocaleString()} verified eggs)</td></tr>
         <tr><td class="col-key">Farmers' Market Catalog</td><td>${s.publishedMarketProducts} Published Product Listing(s)</td></tr>
         <tr><td class="col-key">Custodial Asset Readiness</td><td>${s.goodConditionInventoryItems} of ${s.totalInventoryItems} Item(s) in Good Condition (${escapeHtml(s.assetReadinessRate)}%)</td></tr>
       </tbody>
@@ -768,8 +768,8 @@ export function buildReportData(input: BuildPresidentReportInput): ReportData {
   // IGP, Market & Custodial Assets metrics
   const activeIgpProjectsCount = livestockIgp?.produces?.length ?? (livestockIgp?.livestockInventory?.length ?? 0);
   const eggHarvests = livestockIgp?.eggHarvests ?? livestockIgp?.choreLogs ?? [];
-  const signedHarvests = eggHarvests.filter((h) => h.status === "Signed");
-  const verifiedEggsTotal = signedHarvests.reduce((sum, h) => sum + (Number(h.eggCount) || 0), 0);
+  const verifiedHarvests = eggHarvests.filter((h) => h.status === "Audited" || h.status === "Signed");
+  const verifiedEggsTotal = verifiedHarvests.reduce((sum, h) => sum + (Number(h.eggCount) || 0), 0);
   const publishedMarketProducts = products.filter((p) => p.isPublished !== false).length;
   const goodConditionInventoryItems = inventory.filter((i) => i.condition === "Good").length;
   const assetReadinessRate = inventory.length > 0
@@ -833,7 +833,7 @@ export function buildReportData(input: BuildPresidentReportInput): ReportData {
       auditedTransactionsCount: auditedTxs.length,
       presidentSignedTransactionsCount,
       activeIgpProjectsCount,
-      signedEggHarvestBatches: signedHarvests.length,
+      signedEggHarvestBatches: verifiedHarvests.length,
       verifiedEggsTotal,
       publishedMarketProducts,
       totalInventoryItems: inventory.length,

@@ -196,7 +196,7 @@ export const isPoultryProduceName = (produce?: string) =>
   Boolean(produce && /poultry|rtl|manok|chicken|egg|layer/i.test(produce));
 
 const isVerifiedHarvest = (harvest: EggHarvestLog) =>
-  harvest.status === 'Signed';
+  harvest.status === 'Audited' || harvest.status === 'Signed';
 
 export const isEggSaleStage = (stage?: string) =>
   stage === 'Eggs' || stage === 'General' || stage === undefined || Boolean(stage && /^Eggs\s*\(.+\)$/i.test(stage));
