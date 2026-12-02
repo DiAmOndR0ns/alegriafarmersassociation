@@ -269,7 +269,7 @@ export default function MemberDashboard({
   }, [products]);
 
   const publishedProductsCount = products.filter(p => p.isPublished).length;
-  const unreadAnnouncementsCount = announcements.filter(ann => !readAnnouncements.includes(ann.id)).length;
+  const unreadAnnouncementsCount = announcements.filter(ann => !ann.isArchived && !readAnnouncements.includes(ann.id)).length;
 
   return (
     <div id="member-dashboard-root" className="space-y-4 sm:space-y-5 text-[#163327]">

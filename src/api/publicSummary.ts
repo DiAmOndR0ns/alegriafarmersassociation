@@ -74,6 +74,7 @@ export default async function handler(req: any, res: any) {
       pool.query(`
         SELECT id, title, category, content, date_posted, priority, posted_by
         FROM announcements
+        WHERE is_archived IS NOT TRUE
         ORDER BY date_posted DESC NULLS LAST, id DESC
       `),
       pool.query(`

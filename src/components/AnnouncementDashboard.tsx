@@ -98,8 +98,11 @@ export default function AnnouncementDashboard({
     }
   };
 
+  // Active (non-archived) announcements only for member / general board view
+  const activeAnnouncements = announcements.filter(ann => !ann.isArchived);
+
   // Filter logic
-  const filteredAnnouncements = announcements.filter(ann => {
+  const filteredAnnouncements = activeAnnouncements.filter(ann => {
     const matchesSearch = ann.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
                           ann.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
                           ann.postedBy.toLowerCase().includes(searchQuery.toLowerCase());
@@ -111,11 +114,11 @@ export default function AnnouncementDashboard({
   });
 
   // Calculate statistics for the dashboard highlights
-  const totalCount = announcements.length;
-  const unreadCount = announcements.filter(ann => !readIds.includes(ann.id)).length;
-  const highPriorityCount = announcements.filter(ann => ann.priority === 'High').length;
-  const assistanceCount = announcements.filter(ann => ann.category === 'Assistance').length;
-  const priceAdvisoryCount = announcements.filter(ann => ann.category === 'Price Advisory').length;
+  const totalCount = activeAnnouncements.length;
+  const unreadCount = activeAnnouncements.filter(ann => !readIds.includes(ann.id)).length;
+  const highPriorityCount = activeAnnouncements.filter(ann => ann.priority === 'High').length;
+  const assistanceCount = activeAnnouncements.filter(ann => ann.category === 'Assistance').length;
+  const priceAdvisoryCount = activeAnnouncements.filter(ann => ann.category === 'Price Advisory').length;
 
   // Colors based on theme mode
   const theme = {

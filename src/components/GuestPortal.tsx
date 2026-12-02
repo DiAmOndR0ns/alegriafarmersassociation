@@ -660,9 +660,10 @@ export default function GuestPortal({
   ];
 
   const filteredAnnouncements = useMemo(() => {
-    if (announcementFilter === 'All') return displayAnnouncements;
-    if (announcementFilter === 'High') return displayAnnouncements.filter(a => a.priority === 'High');
-    return displayAnnouncements.filter(a => a.category === announcementFilter);
+    const active = displayAnnouncements.filter(a => !a.isArchived);
+    if (announcementFilter === 'All') return active;
+    if (announcementFilter === 'High') return active.filter(a => a.priority === 'High');
+    return active.filter(a => a.category === announcementFilter);
   }, [displayAnnouncements, announcementFilter]);
 
   const activityFilters = [

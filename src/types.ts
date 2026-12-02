@@ -343,6 +343,9 @@ export interface Announcement {
   datePosted: string;
   priority: 'Low' | 'Medium' | 'High';
   postedBy: string; // PIO
+  isArchived?: boolean;
+  archivedDate?: string;
+  archivedBy?: string;
 }
 
 export interface SyncQueueItem {

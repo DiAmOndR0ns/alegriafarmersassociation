@@ -283,6 +283,9 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approved_by TEXT;`,
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approved_date VARCHAR(50);`,
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approval_remarks TEXT;`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50);`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS archived_by TEXT;`,
     `CREATE TABLE IF NOT EXISTS afa_igp (id VARCHAR(100) PRIMARY KEY, produces TEXT[], closed_years INT[]);`,
     `CREATE TABLE IF NOT EXISTS afa_igp_livestocks (
       produce TEXT NOT NULL,
@@ -1247,9 +1250,18 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     content TEXT,
     date_posted VARCHAR(50),
     priority VARCHAR(50),
-    posted_by TEXT
+    posted_by TEXT,
+    is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+    archived_date VARCHAR(50),
+    archived_by TEXT
   );
   `);
+    await client.query(`
+      ALTER TABLE announcements
+        ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS archived_by TEXT;
+    `);
 
     // 7. System Logs (Audit chain)
     await client.query(`
@@ -2247,7 +2259,10 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       content: r.content,
       datePosted: r.date_posted,
       priority: r.priority,
-      postedBy: r.posted_by
+      postedBy: r.posted_by,
+      ...(r.is_archived ? { isArchived: true } : {}),
+      ...(r.archived_date ? { archivedDate: r.archived_date } : {}),
+      ...(r.archived_by ? { archivedBy: r.archived_by } : {})
     }));
 
     const logs = logsRes.rows.map(r => ({
@@ -3617,18 +3632,22 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const announcementTitle = cleanText(a.title, 300);
         if (!announcementTitle) continue;
         await client.query(`
-          INSERT INTO announcements(id, title, category, content, date_posted, priority, posted_by)
-  VALUES($1, $2, $3, $4, $5, $6, $7)
+          INSERT INTO announcements(id, title, category, content, date_posted, priority, posted_by, is_archived, archived_date, archived_by)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
           ON CONFLICT (id) DO UPDATE SET
   title = EXCLUDED.title,
     category = EXCLUDED.category,
     content = EXCLUDED.content,
     date_posted = EXCLUDED.date_posted,
     priority = EXCLUDED.priority,
-    posted_by = EXCLUDED.posted_by;
+    posted_by = EXCLUDED.posted_by,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by;
   `, [
           a.id, announcementTitle, cleanText(a.category, 100), cleanText(a.content, 20000),
-          cleanDateString(a.datePosted, 50), cleanText(a.priority, 50), cleanText(a.postedBy, 200)
+          cleanDateString(a.datePosted, 50), cleanText(a.priority, 50), cleanText(a.postedBy, 200),
+          Boolean(a.isArchived), cleanDateString(a.archivedDate, 50), cleanText(a.archivedBy, 200)
         ]);
       }
       console.log('[DB DEBUG] Announcements saved');
@@ -3892,7 +3911,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       {
         table: 'announcements', deletedIds: deletedAnnouncementIds, fields: [
           ['title', 'title', (r) => r.title], ['category', 'category', (r) => r.category], ['content', 'content', (r) => r.content],
-          ['date_posted', 'datePosted', (r) => r.datePosted], ['priority', 'priority', (r) => r.priority], ['posted_by', 'postedBy', (r) => r.postedBy]
+          ['date_posted', 'datePosted', (r) => r.datePosted], ['priority', 'priority', (r) => r.priority], ['posted_by', 'postedBy', (r) => r.postedBy],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.archivedDate || null],
+          ['archived_by', 'archivedBy', (r) => r.archivedBy || null]
         ]
       },
       {

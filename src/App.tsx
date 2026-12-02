@@ -3891,6 +3891,48 @@ export default function App() {
     }
   };
 
+  const handleToggleArchiveAnnouncement = (id: string, archive: boolean) => {
+    if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
+      showToastMessage('Only the PIO or President may archive or restore announcements.', 'error');
+      return;
+    }
+    const targetAnn = announcements.find(a => a.id === id);
+    if (!targetAnn) return;
+
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = `${currentUser.role.replace('_', ' ')} (${currentUser.name})`;
+    const updatedAnn: Announcement = archive
+      ? { ...targetAnn, isArchived: true, archivedDate: today, archivedBy: actorLabel }
+      : { ...targetAnn, isArchived: false, archivedDate: undefined, archivedBy: undefined };
+
+    const updated = announcements.map(a => (a.id === id ? updatedAnn : a));
+    setAnnouncements(updated);
+    appDataRef.current.announcements = updated;
+    updateStorage('bafa_announcements', updated);
+
+    if (isOnline) {
+      logAction(
+        archive ? 'Archived Announcement' : 'Restored Announcement',
+        `${archive ? 'Archived' : 'Restored to active board'}: "${targetAnn.title}"`
+      );
+      showToastMessage(
+        archive
+          ? `Archived "${targetAnn.title}". It is hidden from public and member boards.`
+          : `Restored "${targetAnn.title}" to the active announcements board.`,
+        'info'
+      );
+      pushAllDataToCloud({ announcements: updated }, { silent: true, source: archive ? 'Announcement Archived' : 'Announcement Restored' });
+    } else {
+      addToSyncQueue('update', 'announcement', updatedAnn);
+      showToastMessage(
+        archive
+          ? `Archived "${targetAnn.title}" offline. Will sync on reconnection.`
+          : `Restored "${targetAnn.title}" offline. Will sync on reconnection.`,
+        'info'
+      );
+    }
+  };
+
   const handleDeleteAnnouncement = (id: string) => {
     const targetAnn = announcements.find(a => a.id === id);
     const titleStr = targetAnn ? targetAnn.title : 'Notice';
@@ -6052,6 +6094,7 @@ export default function App() {
                     activities={activities}
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
+                    onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
                     onDeleteAnnouncement={handleDeleteAnnouncement}
                     onAddAchievement={handleAddAchievement}
                     onDeleteAchievement={handleDeleteAchievement}
@@ -6122,6 +6165,7 @@ export default function App() {
                     activities={activities}
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
+                    onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
                     onDeleteAnnouncement={handleDeleteAnnouncement}
                     onAddAchievement={handleAddAchievement}
                     onDeleteAchievement={handleDeleteAchievement}

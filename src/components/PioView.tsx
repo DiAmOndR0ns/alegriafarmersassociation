@@ -3,7 +3,7 @@ import { Announcement, AssociationActivity, AssociationAchievement } from '../ty
 import { 
   Megaphone, Plus, Trash2, Calendar, Shield, Tag, AlertTriangle, 
   CloudSun, DollarSign, Printer, CheckCircle, Clock, MapPin, 
-  Edit3, FileText, Check, X, Trophy
+  Edit3, FileText, Check, X, Trophy, Archive, ArchiveRestore
 } from 'lucide-react';
 
 interface PioViewProps {
@@ -11,6 +11,7 @@ interface PioViewProps {
   activities: AssociationActivity[];
   achievements: AssociationAchievement[];
   onAddAnnouncement: (ann: Omit<Announcement, 'id' | 'datePosted'>) => void;
+  onToggleArchiveAnnouncement?: (id: string, archive: boolean) => void;
   onDeleteAnnouncement: (id: string) => void;
   onAddAchievement: (achievement: Omit<AssociationAchievement, 'id'>) => void;
   onDeleteAchievement: (id: string) => void;
@@ -29,6 +30,7 @@ export default function PioView({
   activities = [],
   achievements = [],
   onAddAnnouncement,
+  onToggleArchiveAnnouncement,
   onDeleteAnnouncement,
   onAddAchievement,
   onDeleteAchievement,
@@ -41,6 +43,16 @@ export default function PioView({
   postingOnly = false
 }: PioViewProps) {
   const [activeTab, setActiveTab] = useState<'bulletins' | 'activities' | 'achievements'>('bulletins');
+  const [bulletinFilter, setBulletinFilter] = useState<'active' | 'archived' | 'all'>('active');
+
+  const activeAnnouncements = announcements.filter(ann => !ann.isArchived);
+  const archivedAnnouncements = announcements.filter(ann => Boolean(ann.isArchived));
+  const visibleAnnouncements =
+    bulletinFilter === 'active'
+      ? activeAnnouncements
+      : bulletinFilter === 'archived'
+        ? archivedAnnouncements
+        : announcements;
 
   // Announcement State
   const [showAddModal, setShowAddModal] = useState(false);
@@ -379,54 +391,145 @@ export default function PioView({
 
       {/* TAB 1: ANNOUNCEMENTS */}
       {activeTab === 'bulletins' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {announcements.length > 0 ? (
-            announcements.map((ann) => (
-              <div 
-                key={ann.id} 
-                className={`bg-white border rounded-2xl p-5 hover:border-[#1B4332] transition-all shadow-md flex flex-col justify-between ${
-                  ann.priority === 'High' ? 'border-red-500/15' : 'border-[#D5CFC1]'
+        <div className="space-y-4">
+          {/* Active / Archived / All Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBulletinFilter('active')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  bulletinFilter === 'active'
+                    ? 'bg-[#1B4332] text-white shadow-xs'
+                    : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-[#EAF4EC]'
                 }`}
               >
-                <div>
-                  <div className="flex justify-between items-start gap-2 border-b border-[#E9E4D9] pb-2.5 mb-3.5">
-                    <div className="flex items-center gap-2">
-                      {getCategoryIcon(ann.category)}
-                      <span className="text-xs text-[#6A7F72] font-medium">
-                        {ann.category}
-                      </span>
+                Active ({activeAnnouncements.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulletinFilter('archived')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  bulletinFilter === 'archived'
+                    ? 'bg-amber-700 text-white shadow-xs'
+                    : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-amber-50'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>Archived ({archivedAnnouncements.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulletinFilter('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  bulletinFilter === 'all'
+                    ? 'bg-[#2D6A4F] text-white shadow-xs'
+                    : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-[#EAF4EC]'
+                }`}
+              >
+                All ({announcements.length})
+              </button>
+            </div>
+            <span className="text-[11px] text-[#4A5F57]">
+              Archived bulletins are hidden from the public Guest Portal and Member Board.
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {visibleAnnouncements.length > 0 ? (
+              visibleAnnouncements.map((ann) => (
+                <div 
+                  key={ann.id} 
+                  className={`border rounded-2xl p-5 hover:border-[#1B4332] transition-all shadow-md flex flex-col justify-between ${
+                    ann.isArchived
+                      ? 'bg-[#FAF8F5] border-amber-300/80 opacity-90'
+                      : ann.priority === 'High'
+                        ? 'bg-white border-red-500/15'
+                        : 'bg-white border-[#D5CFC1]'
+                  }`}
+                >
+                  <div>
+                    <div className="flex justify-between items-start gap-2 border-b border-[#E9E4D9] pb-2.5 mb-3.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {getCategoryIcon(ann.category)}
+                        <span className="text-xs text-[#6A7F72] font-medium truncate">
+                          {ann.category}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ann.isArchived && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                            Archived
+                          </span>
+                        )}
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${getPriorityClass(ann.priority)}`}>
+                          {ann.priority} Priority
+                        </span>
+                      </div>
                     </div>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${getPriorityClass(ann.priority)}`}>
-                      {ann.priority} Priority
-                    </span>
+
+                    <h3 className="text-base font-bold text-[#1B4332] leading-snug">{ann.title}</h3>
+                    <p className="text-xs text-[#6A7F72] mt-1">
+                      Posted: {ann.datePosted}
+                      {ann.isArchived && ann.archivedDate ? ` • Archived: ${ann.archivedDate}` : ''}
+                    </p>
+
+                    <p className="text-sm text-[#4B6259] mt-3 whitespace-pre-line leading-relaxed">
+                      {ann.content}
+                    </p>
                   </div>
 
-                  <h3 className="text-base font-bold text-[#1B4332] leading-snug">{ann.title}</h3>
-                  <p className="text-xs text-[#6A7F72] mt-1">Posted: {ann.datePosted}</p>
-
-                  <p className="text-sm text-[#4B6259] mt-3 whitespace-pre-line leading-relaxed">
-                    {ann.content}
-                  </p>
+                  <div className="mt-5 pt-3.5 border-t border-[#E9E4D9] flex justify-between items-center gap-2 text-xs">
+                    <span className="text-[#6A7F72] truncate">By: {ann.postedBy}</span>
+                    {!postingOnly && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onToggleArchiveAnnouncement && (
+                          <button
+                            id={`archive-ann-${ann.id}`}
+                            type="button"
+                            onClick={() => onToggleArchiveAnnouncement(ann.id, !ann.isArchived)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                              ann.isArchived
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                                : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                            }`}
+                            title={ann.isArchived ? 'Restore Announcement to Active Board' : 'Archive Announcement'}
+                          >
+                            {ann.isArchived ? (
+                              <>
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                                <span>Restore</span>
+                              </>
+                            ) : (
+                              <>
+                                <Archive className="w-3.5 h-3.5" />
+                                <span>Archive</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        <button
+                          id={`delete-ann-${ann.id}`}
+                          type="button"
+                          onClick={() => onDeleteAnnouncement(ann.id)}
+                          className="text-slate-500 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-all shrink-0 cursor-pointer"
+                          title="Delete Announcement Permanently"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-
-                <div className="mt-5 pt-3.5 border-t border-[#E9E4D9] flex justify-between items-center text-xs">
-                  <span className="text-[#6A7F72]">By: {ann.postedBy}</span>
-                  {!postingOnly && <button
-                    id={`delete-ann-${ann.id}`}
-                    onClick={() => onDeleteAnnouncement(ann.id)}
-                    className="text-slate-500 hover:text-red-400 p-1 rounded-lg hover:bg-red-500/10 transition-all shrink-0 cursor-pointer"
-                    title="Delete Announcement"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>}
-                </div>
+              ))
+            ) : (
+              <div className="col-span-full bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72]">
+                {bulletinFilter === 'archived'
+                  ? 'No archived announcements yet.'
+                  : 'No active announcements posted on the board yet.'}
               </div>
-            ))
-          ) : (
-            <div className="col-span-full bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72]">
-              No announcements posted on the board yet.
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
