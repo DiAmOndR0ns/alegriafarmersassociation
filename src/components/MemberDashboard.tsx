@@ -1150,11 +1150,11 @@ export default function MemberDashboard({
           </div>
 
           <p className="text-sm text-slate-800 leading-loose text-justify indent-10 font-serif">
-            This is to certify that <strong className="text-black font-sans font-black uppercase text-base underline decoration-1 underline-offset-4">{currentUser.name}</strong>, of legal age, residing at <strong className="text-black font-sans font-bold">{currentUser.farmLocation}</strong>, Tuburan, Cebu, is a registered active member in good standing of the Alegria Farmers Association (AFA) for membership year {currentMembershipYear}{duesSettled ? '' : ' (dues for the coming year are still outstanding)'}.
+            This is to certify that <strong className="text-black font-sans font-black uppercase text-base underline decoration-1 underline-offset-4">{currentUser.name}</strong>, of legal age, residing at <strong className="text-black font-sans font-bold">{currentUser.farmLocation?.trim() || 'Barangay Alegria'}</strong>, Tuburan, Cebu, is a registered active member in good standing of the Alegria Farmers Association (AFA) for membership year {currentMembershipYear}{duesSettled ? '' : ' (dues for the coming year are still outstanding)'}.
           </p>
 
           <p className="text-sm text-slate-800 leading-loose text-justify indent-10 font-serif">
-            Records indicate that the certified member actively engages in agricultural production in <strong className="text-black font-sans font-bold">{currentUser.farmLocation}</strong>, with primary focus on producing crops and livestock commodities including: <strong className="text-slate-800 font-sans font-semibold italic">{currentUser.primaryCrops?.join(', ') || 'No crops or livestock listed'}</strong>.
+            Records indicate that the certified member actively engages in agricultural production in <strong className="text-black font-sans font-bold">{currentUser.farmLocation?.trim() || 'Barangay Alegria'}</strong>, with primary focus on producing crops and livestock commodities including: <strong className="text-slate-800 font-sans font-semibold italic">{currentUser.primaryCrops?.join(', ') || 'No crops or livestock listed'}</strong>.
           </p>
 
           <p className="text-sm text-slate-800 leading-loose text-justify indent-10 font-serif">
@@ -1237,7 +1237,7 @@ export default function MemberDashboard({
                 <h5 className="text-[11px] font-black uppercase text-black leading-none">{currentUser.name}</h5>
                 <p className="text-[8px] text-slate-600 flex items-center gap-0.5">
                   <MapPin className="w-2 h-2 text-emerald-700" />
-                  {currentUser.farmLocation}
+                  {currentUser.farmLocation?.trim() || 'Barangay Alegria'}
                 </p>
                 <p className="text-[7px] text-slate-500">
                   Crops: {currentUser.primaryCrops?.join(', ') || 'Vegetables'}

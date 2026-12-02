@@ -1353,4 +1353,21 @@ body.has-mobile-dock {
     position: static !important;
     inset: auto !important;
   }
+
+  /* Higher-specificity override placed AFTER .print-area-root so Chrome honors
+     break-before: page and break-inside: avoid (ignored inside position: absolute). */
+  .print-area-root.member-credentials-print {
+    position: static !important;
+    top: auto !important;
+    left: auto !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 196mm !important;
+    min-height: 0 !important;
+    padding: 8mm !important;
+    margin: 0 auto !important;
+    background: white !important;
+    color: #111 !important;
+  }
 }
