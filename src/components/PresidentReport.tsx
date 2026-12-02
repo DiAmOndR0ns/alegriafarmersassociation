@@ -276,10 +276,6 @@ function ExecutiveOverview({ d }: { d: ReportData }) {
           <strong>President&apos;s Remarks:</strong> {d.customRemarks}
         </div>
       )}
-
-      <p className="pr-seg-note">
-        <strong>Segregation of Duties Notice:</strong> This report is an Executive Summary only and intentionally excludes itemized cash ledgers and fund balances. Detailed financial statements are issued exclusively by the Treasurer; full alphabetical member rosters and meeting minutes by the Secretary; custodial inventory audits by the Auditor; and complete bulletin/activity logs by the PIO.
-      </p>
     </Page>
   );
 }
@@ -521,10 +517,6 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
     </table>
 
     ${d.customRemarks ? `<div class="pr-remarks"><strong>President's Remarks:</strong> ${escapeHtml(d.customRemarks).replace(/\n/g, "<br />")}</div>` : ""}
-
-    <p class="pr-seg-note">
-      <strong>Segregation of Duties Notice:</strong> This report is an Executive Summary only and intentionally excludes itemized cash ledgers and fund balances. Detailed financial statements are issued exclusively by the Treasurer; full alphabetical member rosters and meeting minutes by the Secretary; custodial inventory audits by the Auditor; and complete bulletin/activity logs by the PIO.
-    </p>
   `;
 
   const highlightsBody = d.highlights.length > 0

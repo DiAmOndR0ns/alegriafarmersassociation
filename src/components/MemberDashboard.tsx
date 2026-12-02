@@ -1121,10 +1121,13 @@ export default function MemberDashboard({
       {/* ========================================================================================= */}
       {/* EXCLUSIVELY FOR PRINT SHEET (HIDDEN IN APP VIEW, VISIBLE IN HARDCOPY PRINTING) */}
       {/* ========================================================================================= */}
-      <div className="print-area-root member-credentials-print hidden bg-white text-slate-900 w-[210mm] min-h-[297mm] p-[15mm] text-left leading-relaxed font-serif relative">
+      <div className="print-area-root member-credentials-print hidden bg-white text-slate-900 w-full max-w-[196mm] mx-auto p-[10mm] text-left leading-relaxed font-serif relative">
 
-        {/* CERTIFICATE PRINT OUT SECTION */}
-        <div className="border-4 border-double border-emerald-800 p-[10mm] text-center space-y-6 flex flex-col justify-between min-h-[135mm]">
+        {/* PAGE 1: CERTIFICATE PRINT OUT SECTION */}
+        <div
+          className="border-4 border-double border-emerald-800 p-[10mm] text-center space-y-5 flex flex-col justify-between"
+          style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+        >
 
           <div className="flex justify-between items-center border-b-2 border-slate-800 pb-4">
             <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-12 h-12 object-cover rounded-md border border-slate-300 shrink-0" />
@@ -1187,16 +1190,27 @@ export default function MemberDashboard({
           </div>
         </div>
 
-        {/* SPACING */}
-        <div className="h-[25mm] border-t border-dashed border-slate-300 mt-8 pt-4 text-center text-slate-400 text-xs font-sans no-print">
-          --- Cut Here for Official ID Card Insert ---
-        </div>
+        {/* PAGE 2: PRINT ID CARD SHEET (always starts cleanly on a new page so cards never split in half) */}
+        <div
+          className="pt-[10mm]"
+          style={{ breakBefore: 'page', pageBreakBefore: 'always', breakInside: 'avoid', pageBreakInside: 'avoid' }}
+        >
+          <div className="text-center font-sans mb-5 pb-3 border-b border-dashed border-slate-300">
+            <p className="text-xs font-bold uppercase tracking-widest text-emerald-900">
+              Official Member Identification Card (Front &amp; Back)
+            </p>
+            <p className="text-[10px] text-slate-500 mt-0.5">
+              Cut along the outer border and fold or laminate together.
+            </p>
+          </div>
 
-        {/* PRINT ID CARD SHEET */}
-        <div className="grid grid-cols-2 gap-[10mm] max-w-[170mm] mx-auto mt-6">
+          <div className="grid grid-cols-2 gap-[10mm] max-w-[176mm] mx-auto">
 
           {/* FRONT */}
-          <div className="border-2 border-emerald-800 bg-white p-4 h-[54mm] flex flex-col justify-between font-sans relative overflow-hidden text-slate-900 rounded-lg shadow-sm">
+          <div
+            className="border-2 border-emerald-800 bg-white p-4 h-[56mm] flex flex-col justify-between font-sans relative overflow-hidden text-slate-900 rounded-lg shadow-sm"
+            style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+          >
             <div className="flex items-start justify-between border-b border-emerald-800 pb-1.5">
               <div className="flex items-center gap-1">
                 <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-5 h-5 object-cover rounded-sm border border-emerald-800/20 shrink-0" />
@@ -1246,7 +1260,10 @@ export default function MemberDashboard({
           </div>
 
           {/* BACK */}
-          <div className="border-2 border-slate-400 bg-white p-4 h-[54mm] flex flex-col justify-between font-sans text-slate-700 text-[7px] leading-relaxed rounded-lg shadow-sm">
+          <div
+            className="border-2 border-slate-400 bg-white p-4 h-[56mm] flex flex-col justify-between font-sans text-slate-700 text-[7px] leading-relaxed rounded-lg shadow-sm"
+            style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+          >
             <div className="space-y-1">
               <h5 className="font-bold text-black border-b border-slate-300 pb-1 text-[8px]">TERMS OF MEMBERSHIP</h5>
               <p>1. Certified active registered farmer in Barangay Alegria, Tuburan, Cebu.</p>
@@ -1268,6 +1285,7 @@ export default function MemberDashboard({
             </div>
           </div>
 
+          </div>
         </div>
 
       </div>
