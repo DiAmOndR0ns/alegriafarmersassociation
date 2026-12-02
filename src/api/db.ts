@@ -874,15 +874,27 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-02-3nf-rls-v2';
+export const CURRENT_SCHEMA_VERSION = '2026-12-02-3nf-rls-v3';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
+function joinSqlBatch(statements: readonly string[]): string {
+  return statements
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.endsWith(';') ? s : `${s};`))
+    .join('\n');
+}
+
 async function readCurrentSchemaVersion(
-  queryFn: (sql: string, values?: unknown[]) => Promise<any>
+  queryFn: (sql: string, values?: unknown[]) => Promise<any>,
+  options: { insideTransaction?: boolean } = {}
 ): Promise<string | null> {
   try {
-    const existsRes = await queryFn("SELECT to_regclass('public.schema_meta') AS tbl");
-    if (!existsRes?.rows?.[0]?.tbl) return null;
+    if (options.insideTransaction) {
+      // Avoid 42P01 inside an open transaction (which would abort the transaction).
+      const existsRes = await queryFn("SELECT to_regclass('public.schema_meta') AS tbl");
+      if (!existsRes?.rows?.[0]?.tbl) return null;
+    }
     const versionRes = await queryFn(
       "SELECT value FROM schema_meta WHERE key = 'schema_version' LIMIT 1"
     );
@@ -897,7 +909,7 @@ export async function runSchemaMigrations(
   client: pg.PoolClient,
   options: { failFast?: boolean } = {}
 ) {
-  const statements = [
+  const legacyStatements = [
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS membership_paid_through INTEGER;`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS inactive_reason TEXT;`,
@@ -1790,21 +1802,34 @@ export async function runSchemaMigrations(
          WHERE pm.id = u.id
             OR (pm.username IS NOT NULL AND pm.username <> '' AND lower(trim(pm.username)) = lower(trim(u.username)))
             OR lower(trim(pm.name)) = lower(trim(u.name))
-       );`,
+       );`
+  ];
 
-    ...NORMALIZED_SCHEMA_STATEMENTS
+  // Execute legacy migrations and 3NF migrations as 2 batched PostgreSQL Simple Query
+  // round-trips (~400ms total) instead of ~150 sequential network round-trips (~60s).
+  const batches: Array<{ label: string; list: readonly string[] }> = [
+    { label: 'legacy migrations', list: legacyStatements },
+    { label: '3NF normalized schema migrations', list: NORMALIZED_SCHEMA_STATEMENTS }
   ];
 
   const failures: Array<{ statement: string; error: string }> = [];
-  for (const stmt of statements) {
+  for (const batch of batches) {
     try {
-      await client.query(stmt);
-    } catch (error: any) {
-      const message = error?.message || String(error);
-      failures.push({ statement: stmt, error: message });
-      console.error('[Schema Migration Failure]:', message, '\nStatement:', stmt);
+      await client.query(joinSqlBatch(batch.list));
+    } catch (batchErr: any) {
       if (options.failFast) {
-        throw error;
+        console.error(`[Schema Migration Failure] (${batch.label}):`, batchErr?.message || batchErr);
+        throw batchErr;
+      }
+      // Outside a transaction, replay individually to pinpoint the exact failing statement.
+      for (const stmt of batch.list) {
+        try {
+          await client.query(stmt);
+        } catch (error: any) {
+          const message = error?.message || String(error);
+          failures.push({ statement: stmt, error: message });
+          console.error('[Schema Migration Failure]:', message, '\nStatement:', stmt);
+        }
       }
     }
   }
@@ -1816,9 +1841,18 @@ export async function runSchemaMigrations(
 }
 
 async function initDatabaseSchemaOnClient(
-  client: pg.PoolClient,
+  realClient: pg.PoolClient,
   options: { includeNormalized?: boolean } = { includeNormalized: true }
 ) {
+  // Collect all base DDL statements and execute in ONE PostgreSQL Simple Query
+  // round-trip instead of 30+ sequential network hops.
+  const ddlBatch: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      ddlBatch.push(sql);
+      return { rows: [], rowCount: 0 };
+    }
+  };
     // 0. Schema version metadata (enables fast-path cold-start skip across Vercel serverless containers)
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_meta(
@@ -2325,12 +2359,15 @@ async function initDatabaseSchemaOnClient(
         await client.query(stmt);
       }
     }
+
+    await realClient.query(joinSqlBatch(ddlBatch));
 }
 
 export async function initDatabaseSchema(pool: pg.Pool) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [SCHEMA_INIT_LOCK_KEY]);
     await initDatabaseSchemaOnClient(client, { includeNormalized: true });
     await client.query('COMMIT');
@@ -2529,20 +2566,23 @@ export async function ensureDatabaseSchema(pool: pg.Pool) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
         // Transaction-scoped advisory lock works safely even behind Supabase's
         // transaction pooler (port 6543) and serializes cold-start DDL across containers.
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [SCHEMA_INIT_LOCK_KEY]);
 
         // Re-check inside the lock in case another container finished migrating while we waited.
-        const lockedVer = await readCurrentSchemaVersion((sql, values) => client.query(sql, values));
+        const lockedVer = await readCurrentSchemaVersion(
+          (sql, values) => client.query(sql, values),
+          { insideTransaction: true }
+        );
         if (lockedVer === CURRENT_SCHEMA_VERSION) {
           await client.query('COMMIT');
           schemaInitialized = true;
           return;
         }
 
-        // Run base schema creation + full migrations ONCE (includeNormalized: false avoids
-        // executing NORMALIZED_SCHEMA_STATEMENTS twice inside the same transaction).
+        // Run base schema creation (1 RTT) + full migrations (2 RTTs) in < 1 second total.
         await initDatabaseSchemaOnClient(client, { includeNormalized: false });
         await runSchemaMigrations(client, { failFast: true });
         await client.query(
@@ -3723,15 +3763,21 @@ async function syncIgpHarvestGrades(
   cleanBreakdown: Partial<Record<EggSize, number>>
 ) {
   await client.query('DELETE FROM afa_igp_harvest_grades WHERE harvest_id = $1', [harvestId]);
+  const gradeCodes: string[] = [];
+  const quantities: number[] = [];
   for (const [size, rawQty] of Object.entries(cleanBreakdown)) {
     const gradeCode = eggSizeToGradeCode(size);
     const qty = Math.max(0, Math.floor(Number(rawQty) || 0));
     if (!gradeCode || qty <= 0) continue;
+    gradeCodes.push(gradeCode);
+    quantities.push(qty);
+  }
+  if (gradeCodes.length > 0) {
     await client.query(`
       INSERT INTO afa_igp_harvest_grades(harvest_id, grade_code, quantity)
-      VALUES($1, $2, $3)
+      SELECT $1, g, q FROM unnest($2::varchar[], $3::int[]) AS t(g, q)
       ON CONFLICT (harvest_id, grade_code) DO UPDATE SET quantity = EXCLUDED.quantity;
-    `, [harvestId, gradeCode, qty]);
+    `, [harvestId, gradeCodes, quantities]);
   }
 }
 
@@ -3742,15 +3788,21 @@ async function syncProductGradePrices(
 ) {
   await client.query('DELETE FROM product_grade_prices WHERE product_id = $1', [productId]);
   if (!cleanSizePrices) return;
+  const gradeCodes: string[] = [];
+  const prices: number[] = [];
   for (const [size, rawPrice] of Object.entries(cleanSizePrices)) {
     const gradeCode = eggSizeToGradeCode(size);
     const price = Number(rawPrice);
     if (!gradeCode || !Number.isFinite(price) || price <= 0) continue;
+    gradeCodes.push(gradeCode);
+    prices.push(price);
+  }
+  if (gradeCodes.length > 0) {
     await client.query(`
       INSERT INTO product_grade_prices(product_id, grade_code, price)
-      VALUES($1, $2, $3)
+      SELECT $1, g, p FROM unnest($2::varchar[], $3::numeric[]) AS t(g, p)
       ON CONFLICT (product_id, grade_code) DO UPDATE SET price = EXCLUDED.price;
-    `, [productId, gradeCode, price]);
+    `, [productId, gradeCodes, prices]);
   }
 }
 
@@ -3759,57 +3811,66 @@ async function syncFundOpenings(client: pg.PoolClient, fund: any) {
   const initCash = cleanOptionalSignedNumber(fund.initialCash);
   const initColl = cleanOptionalSignedNumber(fund.initialCollectibles);
   const hasSplit = initFcct !== null || initCash !== null || initColl !== null;
-  const rows: Array<[FundChannel, number]> = hasSplit
-    ? [
-        ['fcct', initFcct ?? 0],
-        ['cash', initCash ?? 0],
-        ['collectibles', initColl ?? 0]
-      ]
-    : [
-        ['fcct', 0],
-        ['cash', cleanNumber(getInitialFund(fund))],
-        ['collectibles', 0]
-      ];
-  for (const [channelCode, amount] of rows) {
-    await client.query(`
-      INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
-      VALUES($1, $2, $3)
-      ON CONFLICT (fund_id, channel_code) DO UPDATE SET opening_amount = EXCLUDED.opening_amount;
-    `, [fund.id, channelCode, amount]);
-  }
+  const channels: FundChannel[] = ['fcct', 'cash', 'collectibles'];
+  const amounts: number[] = hasSplit
+    ? [initFcct ?? 0, initCash ?? 0, initColl ?? 0]
+    : [0, cleanNumber(getInitialFund(fund)), 0];
+  await client.query(`
+    INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+    SELECT $1, c, a FROM unnest($2::varchar[], $3::numeric[]) AS t(c, a)
+    ON CONFLICT (fund_id, channel_code) DO UPDATE SET opening_amount = EXCLUDED.opening_amount;
+  `, [fund.id, channels, amounts]);
 }
 
-async function syncMemberCrops(client: pg.PoolClient, memberId: string, primaryCrops: unknown) {
-  const crops = Array.from(new Set(cleanTextList(primaryCrops)));
-  await client.query('DELETE FROM member_crops WHERE member_id = $1', [memberId]);
-  for (const crop of crops) {
+async function syncBulkMemberCrops(client: pg.PoolClient, members: any[], deletedMemberIds: Set<string>) {
+  const memberIds: string[] = [];
+  const cropMemberIds: string[] = [];
+  const cropNames: string[] = [];
+  for (const m of members) {
+    if (!m?.id || deletedMemberIds.has(m.id) || m.primaryCrops === undefined) continue;
+    memberIds.push(m.id);
+    for (const crop of Array.from(new Set(cleanTextList(m.primaryCrops)))) {
+      cropMemberIds.push(m.id);
+      cropNames.push(crop);
+    }
+  }
+  if (memberIds.length === 0) return;
+  await client.query('DELETE FROM member_crops WHERE member_id = ANY($1::varchar[])', [memberIds]);
+  if (cropMemberIds.length > 0) {
     await client.query(`
       INSERT INTO member_crops(member_id, crop_name)
-      VALUES($1, $2)
+      SELECT m, c FROM unnest($1::varchar[], $2::text[]) AS t(m, c)
       ON CONFLICT DO NOTHING;
-    `, [memberId, crop]);
+    `, [cropMemberIds, cropNames]);
   }
 }
 
 async function syncMemberAffiliations(client: pg.PoolClient, memberId: string, affiliations: unknown) {
   if (!Array.isArray(affiliations)) return;
   await client.query('DELETE FROM member_affiliations WHERE member_id = $1', [memberId]);
+  const ids: string[] = [];
+  const names: string[] = [];
+  const idNumbers: Array<string | null> = [];
+  const affTypes: Array<string | null> = [];
   for (let idx = 0; idx < affiliations.length; idx++) {
     const raw = affiliations[idx];
     const name = typeof raw === 'string' ? cleanText(raw, 200) : cleanText((raw as any)?.name, 200);
     if (!name) continue;
-    const affId = (typeof raw === 'object' && raw !== null ? cleanText((raw as any).id, 100) : null) || `${memberId}-aff-${idx + 1}`;
-    const idNumber = typeof raw === 'object' && raw !== null ? cleanText((raw as any).idNumber, 100) : null;
-    const affType = typeof raw === 'object' && raw !== null ? cleanText((raw as any).type, 80) : null;
+    ids.push((typeof raw === 'object' && raw !== null ? cleanText((raw as any).id, 100) : null) || `${memberId}-aff-${idx + 1}`);
+    names.push(name);
+    idNumbers.push(typeof raw === 'object' && raw !== null ? cleanText((raw as any).idNumber, 100) : null);
+    affTypes.push(typeof raw === 'object' && raw !== null ? cleanText((raw as any).type, 80) : null);
+  }
+  if (ids.length > 0) {
     await client.query(`
       INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
-      VALUES($1, $2, $3, $4, $5)
+      SELECT id, $1, n, idn, at FROM unnest($2::varchar[], $3::text[], $4::varchar[], $5::varchar[]) AS t(id, n, idn, at)
       ON CONFLICT (id) DO UPDATE SET
         member_id = EXCLUDED.member_id,
         name = EXCLUDED.name,
         id_number = EXCLUDED.id_number,
         affiliation_type = EXCLUDED.affiliation_type;
-    `, [affId, memberId, name, idNumber, affType]);
+    `, [memberId, ids, names, idNumbers, affTypes]);
   }
 }
 
@@ -3817,15 +3878,20 @@ async function syncMeetingAttendance(client: pg.PoolClient, meetingId: string, a
   if (!attendanceRecord || typeof attendanceRecord !== 'object' || Array.isArray(attendanceRecord)) return;
   const entries = Object.entries(attendanceRecord as Record<string, unknown>);
   await client.query('DELETE FROM meeting_attendance WHERE meeting_id = $1', [meetingId]);
+  const memberIds: string[] = [];
+  const statuses: string[] = [];
   for (const [rawMemberId, rawStatus] of entries) {
     const memberId = cleanText(rawMemberId, 100);
     if (!memberId) continue;
-    const status = rawStatus === 'Absent' || rawStatus === 'Excused' ? rawStatus : 'Present';
+    memberIds.push(memberId);
+    statuses.push(rawStatus === 'Absent' || rawStatus === 'Excused' ? rawStatus : 'Present');
+  }
+  if (memberIds.length > 0) {
     await client.query(`
       INSERT INTO meeting_attendance(meeting_id, member_id, attendance_status)
-      VALUES($1, $2, $3)
+      SELECT $1, m, s FROM unnest($2::varchar[], $3::varchar[]) AS t(m, s)
       ON CONFLICT (meeting_id, member_id) DO UPDATE SET attendance_status = EXCLUDED.attendance_status;
-    `, [meetingId, memberId, status]);
+    `, [meetingId, memberIds, statuses]);
   }
 }
 
@@ -3839,12 +3905,12 @@ async function syncDelegationRequestScopes(client: pg.PoolClient, requestId: str
     )
   );
   await client.query('DELETE FROM delegation_request_scopes WHERE request_id = $1', [requestId]);
-  for (const scope of cleanScopes) {
+  if (cleanScopes.length > 0) {
     await client.query(`
       INSERT INTO delegation_request_scopes(request_id, scope)
-      VALUES($1, $2)
+      SELECT $1, s FROM unnest($2::varchar[]) AS t(s)
       ON CONFLICT DO NOTHING;
-    `, [requestId, scope]);
+    `, [requestId, cleanScopes]);
   }
 }
 
@@ -5413,12 +5479,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       if (Array.isArray(rows)) {
         await saveEntity(client, rows, mapping);
         if (mapping.table === 'members') {
+          await syncBulkMemberCrops(client, rows, deletedMemberIds);
           for (const m of rows) {
             if (!m?.id || deletedMemberIds.has(m.id)) continue;
-            if (m.primaryCrops !== undefined) {
-              await syncMemberCrops(client, m.id, m.primaryCrops);
-            }
-            if (Array.isArray(m.affiliations)) {
+            if (Array.isArray(m.affiliations) && m.affiliations.length > 0) {
               await syncMemberAffiliations(client, m.id, m.affiliations);
             }
           }

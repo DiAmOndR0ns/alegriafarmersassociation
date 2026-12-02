@@ -890,11 +890,11 @@ describe('3NF normalized tables, child sync, and hydration', () => {
 
     expect(queries.some(q => q.sql.includes('INSERT INTO igp_projects') && q.values?.[1] === 'Poultry Raising (RTL)')).toBe(true);
     expect(queries.some(q => q.sql.includes('INSERT INTO igp_closed_years') && q.values?.[0] === 2025)).toBe(true);
-    expect(queries.some(q => q.sql.includes('INSERT INTO afa_igp_harvest_grades') && q.values?.[1] === 'cracked' && q.values?.[2] === 6)).toBe(true);
-    expect(queries.some(q => q.sql.includes('INSERT INTO product_grade_prices') && q.values?.[1] === 'cracked' && q.values?.[2] === 5)).toBe(true);
-    expect(queries.some(q => q.sql.includes('INSERT INTO organization_fund_openings') && q.values?.[1] === 'fcct' && q.values?.[2] === 10000)).toBe(true);
-    expect(queries.some(q => q.sql.includes('INSERT INTO member_crops') && q.values?.[1] === 'Corn')).toBe(true);
-    expect(queries.some(q => q.sql.includes('INSERT INTO meeting_attendance') && q.values?.[1] === 'm-1' && q.values?.[2] === 'Present')).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO afa_igp_harvest_grades') && Array.isArray(q.values?.[1]) && (q.values?.[1] as string[]).includes('cracked') && Array.isArray(q.values?.[2]) && (q.values?.[2] as number[]).includes(6))).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO product_grade_prices') && Array.isArray(q.values?.[1]) && (q.values?.[1] as string[]).includes('cracked') && Array.isArray(q.values?.[2]) && (q.values?.[2] as number[]).includes(5))).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO organization_fund_openings') && Array.isArray(q.values?.[1]) && (q.values?.[1] as string[]).includes('fcct') && Array.isArray(q.values?.[2]) && (q.values?.[2] as number[]).includes(10000))).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO member_crops') && Array.isArray(q.values?.[1]) && (q.values?.[1] as string[]).includes('Corn'))).toBe(true);
+    expect(queries.some(q => q.sql.includes('INSERT INTO meeting_attendance') && Array.isArray(q.values?.[1]) && (q.values?.[1] as string[]).includes('m-1') && Array.isArray(q.values?.[2]) && (q.values?.[2] as string[]).includes('Present'))).toBe(true);
   });
 
   it('hydrates egg grades, product prices, fund openings, crops, attendance, and IGP projects from normalized child tables', async () => {
