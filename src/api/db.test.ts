@@ -822,8 +822,10 @@ describe('3NF normalized tables, child sync, and hydration', () => {
       'CREATE TABLE IF NOT EXISTS igp_closed_years',
       'CREATE TABLE IF NOT EXISTS afa_igp_harvest_grades',
       'CREATE TABLE IF NOT EXISTS product_grade_prices',
-      'CREATE OR REPLACE VIEW v_organization_fund_balances',
-      'CREATE OR REPLACE VIEW v_igp_livestock_headcounts'
+      'CREATE OR REPLACE VIEW v_organization_fund_balances WITH (security_invoker = true)',
+      'CREATE OR REPLACE VIEW v_igp_livestock_headcounts WITH (security_invoker = true)',
+      'ENABLE ROW LEVEL SECURITY',
+      'REVOKE ALL ON public.%I FROM %I'
     ]) {
       expect(queries.some(sql => sql.includes(expected))).toBe(true);
     }

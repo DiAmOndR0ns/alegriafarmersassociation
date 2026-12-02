@@ -749,8 +749,8 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`,
   `CREATE INDEX IF NOT EXISTS products_seller_member_id_idx ON products(seller_member_id);`,
 
-  // 5. Derived SQL Views (live fund custody balances & livestock headcounts)
-  `CREATE OR REPLACE VIEW v_organization_fund_balances AS
+  // 5. Derived SQL Views (live fund custody balances & livestock headcounts; security_invoker = true for RLS compliance)
+  `CREATE OR REPLACE VIEW v_organization_fund_balances WITH (security_invoker = true) AS
    WITH openings AS (
      SELECT
        fund_id,
@@ -789,7 +789,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    LEFT JOIN openings o ON o.fund_id = f.id
    LEFT JOIN tx_deltas t ON t.fund_id = f.id;`,
 
-  `CREATE OR REPLACE VIEW v_igp_livestock_headcounts AS
+  `CREATE OR REPLACE VIEW v_igp_livestock_headcounts WITH (security_invoker = true) AS
    WITH purchases AS (
      SELECT
        project_id,
@@ -832,7 +832,46 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
      ON COALESCE(p.project_id, p.produce) = COALESCE(s.project_id, s.produce) AND p.stage = s.stage
    FULL OUTER JOIN deaths d
      ON COALESCE(p.project_id, s.project_id, p.produce, s.produce) = COALESCE(d.project_id, d.produce)
-    AND COALESCE(p.stage, s.stage) = d.stage;`
+    AND COALESCE(p.stage, s.stage) = d.stage;`,
+
+  // 6. Supabase PostgREST security hardening: enable RLS on normalized tables and
+  // revoke Data API access from `anon` / `authenticated` (all app access goes through Vercel backend)
+  `DO $$
+   DECLARE
+     r TEXT;
+     t TEXT;
+   BEGIN
+     FOREACH t IN ARRAY ARRAY[
+       'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+       'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
+       'organization_fund_openings', 'financial_audit_receipts',
+       'financial_audit_checklist_items', 'membership_year_roster',
+       'igp_projects', 'igp_closed_years', 'afa_igp_harvest_grades',
+       'product_grade_prices', 'afa_igp_mortalities'
+     ] LOOP
+       IF to_regclass('public.' || t) IS NOT NULL THEN
+         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+       END IF;
+     END LOOP;
+
+     FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+         FOREACH t IN ARRAY ARRAY[
+           'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+           'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
+           'organization_fund_openings', 'financial_audit_receipts',
+           'financial_audit_checklist_items', 'membership_year_roster',
+           'igp_projects', 'igp_closed_years', 'afa_igp_harvest_grades',
+           'product_grade_prices', 'afa_igp_mortalities',
+           'v_organization_fund_balances', 'v_igp_livestock_headcounts'
+         ] LOOP
+           IF to_regclass('public.' || t) IS NOT NULL THEN
+             EXECUTE format('REVOKE ALL ON public.%I FROM %I', t, r);
+           END IF;
+         END LOOP;
+       END IF;
+     END LOOP;
+   END $$;`
 ];
 
 export async function runSchemaMigrations(client: pg.PoolClient) {
