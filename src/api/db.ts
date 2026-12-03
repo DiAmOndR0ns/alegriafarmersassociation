@@ -4111,10 +4111,9 @@ async function syncMembershipYearRoster(
 
 async function saveIgpMortalities(
   client: pg.PoolClient,
-  mortalities: LivestockMortalityLog[],
-  options: { appendOnly?: boolean } = {}
+  mortalities: LivestockMortalityLog[]
 ) {
-  const ids: string[] = [];
+  // Mortality records are finalized upon creation (append-only; never deleted or overwritten).
   for (const entry of mortalities) {
     if (typeof entry?.id !== 'string' || !entry.id.trim()) {
       throw new Error('Cannot sync IGP mortality log without a valid id');
@@ -4122,20 +4121,12 @@ async function saveIgpMortalities(
     const produce = cleanText(entry.produce, 200) || 'Poultry Raising (RTL)';
     const qty = Math.max(0, Math.floor(cleanNumber(entry.quantity)));
     if (qty <= 0) continue;
-    ids.push(entry.id);
     await client.query(`
       INSERT INTO afa_igp_mortalities(
         id, produce, stage, date, quantity, cause, notes, recorded_by
       )
       VALUES($1, $2, $3, $4, $5, $6, $7, $8)
-      ON CONFLICT (id) DO UPDATE SET
-        produce = EXCLUDED.produce,
-        stage = EXCLUDED.stage,
-        date = EXCLUDED.date,
-        quantity = EXCLUDED.quantity,
-        cause = EXCLUDED.cause,
-        notes = EXCLUDED.notes,
-        recorded_by = EXCLUDED.recorded_by;
+      ON CONFLICT (id) DO NOTHING;
     `, [
       entry.id,
       produce,
@@ -4146,10 +4137,6 @@ async function saveIgpMortalities(
       cleanText(entry.notes, 2000),
       cleanText(entry.recordedBy, 200) || 'Officer'
     ]);
-  }
-
-  if (!options.appendOnly) {
-    await client.query('DELETE FROM afa_igp_mortalities WHERE NOT (id = ANY($1::varchar[]))', [ids]);
   }
 }
 
@@ -5030,14 +5017,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     }
 
     if (Array.isArray(state.mortalityLogs) && !state.livestockIgp) {
-      let mortalityLogs = state.mortalityLogs;
-      const appendOnly = Boolean(state.appendMortalityLogs);
-      if (appendOnly) {
-        const existing = await client.query('SELECT id FROM afa_igp_mortalities');
-        const existingIds = new Set(existing.rows.map((row: any) => row?.id));
-        mortalityLogs = mortalityLogs.filter((entry: any) => !existingIds.has(entry?.id));
-      }
-      await saveIgpMortalities(client, mortalityLogs, { appendOnly });
+      const existing = await client.query('SELECT id FROM afa_igp_mortalities');
+      const existingIds = new Set(existing.rows.map((row: any) => row?.id));
+      const newMortalityLogs = state.mortalityLogs.filter((entry: any) => !existingIds.has(entry?.id));
+      await saveIgpMortalities(client, newMortalityLogs);
       await client.query(`UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
       // Immediately recompute normalized live headcounts so mortalities logged by
       // Caretakers, Auditor, or President automatically deduct in afa_igp_livestocks.

@@ -3862,41 +3862,6 @@ export default function App() {
     }
   };
 
-  const handleDeleteLivestockMortality = (mortalityId: string) => {
-    const canDelete = isTreasurerAuthorized(currentUser?.role) || currentUser?.role === 'Auditor' || currentUser?.role === 'President';
-    if (!canDelete) {
-      showToastMessage('Only the Treasurer, Auditor, or President may remove a mortality record.', 'error');
-      return;
-    }
-    const target = (livestockIgp.mortalityLogs || []).find((m) => m.id === mortalityId);
-    const updatedMortalities = (livestockIgp.mortalityLogs || []).filter((m) => m.id !== mortalityId);
-    const updatedState: LivestockIgpState = {
-      ...livestockIgp,
-      mortalityLogs: updatedMortalities,
-      livestockInventory: deriveIgpLivestockInventory(
-        livestockIgp.expenses || [],
-        livestockIgp.sales || [],
-        livestockIgp.produces?.[0],
-        updatedMortalities
-      )
-    };
-    setLivestockIgp(updatedState);
-    appDataRef.current.livestockIgp = updatedState;
-    updateStorage('bafa_afa_igp', updatedState);
-
-    if (isOnline) {
-      logAction('Removed Mortality Record', `Removed mortality log (${target?.quantity || 0} head(s) in ${target?.produce || 'IGP'}) and restored headcount.`);
-      showToastMessage('Mortality record removed and live headcount restored.', 'info');
-      if (isTreasurerAuthorized(currentUser?.role)) {
-        pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Mortality Record Removed' });
-      } else {
-        pushAllDataToCloud({ mortalityLogs: updatedMortalities }, { silent: true, scope: 'mortalityLogs', source: 'Mortality Record Removed' });
-      }
-    } else {
-      addToSyncQueue('delete', 'livestock_mortality', { id: mortalityId });
-    }
-  };
-
   const handleAddProduce = (produceName: string) => {
     if (!canManageIgpProjects) return;
     const cleanName = produceName.trim();
@@ -6311,7 +6276,6 @@ export default function App() {
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
                   onAddMortality={handleAddLivestockMortality}
-                  onDeleteMortality={handleDeleteLivestockMortality}
                   onAddHandler={handleAddProjectHandler}
                   onToggleHandlerStatus={handleToggleProjectHandlerStatus}
                   onDeleteHandler={handleDeleteProjectHandler}

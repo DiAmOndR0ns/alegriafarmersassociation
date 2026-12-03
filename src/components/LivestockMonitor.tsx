@@ -34,7 +34,6 @@ interface LivestockMonitorProps {
   onSubmitEggHarvest?: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
   onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
   onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
-  onDeleteMortality?: (mortalityId: string) => void;
   onAddHandler?: (entry: Omit<IgpProjectHandler, 'id' | 'assignedBy'>) => void;
   onToggleHandlerStatus?: (handlerId: string) => void;
   onDeleteHandler?: (handlerId: string) => void;
@@ -130,7 +129,6 @@ export default function LivestockMonitor({
   onSubmitEggHarvest,
   onUpdateEggHarvestStatus,
   onAddMortality,
-  onDeleteMortality,
   onAddHandler,
   onToggleHandlerStatus,
   onDeleteHandler,
@@ -1625,7 +1623,7 @@ export default function LivestockMonitor({
                 <span>{isPoultry ? 'Poultry Mortality Log' : 'Livestock Mortality / Loss Log'}</span>
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Deaths noted here automatically deduct from the active headcount ({totalProjectMortalities} {isPoultry ? 'bird(s)' : 'head(s)'} total).
+                Deaths noted here automatically deduct from the active headcount ({totalProjectMortalities} {isPoultry ? 'bird(s)' : 'head(s)'} total). Once recorded, mortality entries are finalized and cannot be deleted.
               </p>
             </div>
             {onAddMortality && (
@@ -1655,7 +1653,6 @@ export default function LivestockMonitor({
                     <th className="py-2 pr-3 font-black">Cause</th>
                     <th className="py-2 pr-3 font-black">Notes</th>
                     <th className="py-2 pr-3 font-black">Recorded By</th>
-                    {onDeleteMortality && (isTreasurer || isAuditor || isPresident) && <th className="py-2 text-right font-black">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1669,22 +1666,6 @@ export default function LivestockMonitor({
                       <td className="py-2.5 pr-3 font-semibold text-slate-800">{m.cause || 'Unspecified'}</td>
                       <td className="py-2.5 pr-3 text-slate-600">{m.notes || '—'}</td>
                       <td className="py-2.5 pr-3 text-slate-600 whitespace-nowrap">{m.recordedBy}</td>
-                      {onDeleteMortality && (isTreasurer || isAuditor || isPresident) && (
-                        <td className="py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (window.confirm(`Remove this mortality entry (-${m.quantity}) and restore the live headcount?`)) {
-                                onDeleteMortality(m.id);
-                              }
-                            }}
-                            className="p-1 text-slate-400 hover:text-rose-700 rounded cursor-pointer"
-                            title="Remove mortality log & restore headcount"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -2212,7 +2193,7 @@ export default function LivestockMonitor({
         >
           <form onSubmit={submitMortality} className="space-y-3.5 text-left">
             <div className="p-2.5 bg-rose-50 rounded-xl border border-rose-200 text-xs font-semibold text-rose-900">
-              Any deaths recorded here will immediately deduct from the live headcount for <strong>{getProjectDisplayTitle(selected)}</strong>.
+              Any deaths recorded here will immediately deduct from the live headcount for <strong>{getProjectDisplayTitle(selected)}</strong>. Please verify the count carefully — once submitted, mortality records are finalized and cannot be deleted.
             </div>
 
             {isSwine && (

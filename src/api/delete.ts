@@ -6,23 +6,27 @@ const KNOWN_DELETE_ERROR_MESSAGES = new Set([
   'The active account cannot be deleted.',
   'President accounts cannot be deleted through this endpoint.',
   'Only the President may delete officer accounts.',
-  'President access is required for deletion.'
+  'President access is required for deletion.',
+  'Recorded mortality entries are finalized and cannot be deleted.'
 ]);
 
 function assertEntityDeletePermission(actorRole: string, table: string | undefined) {
   if (!table) return;
+  if (table === 'afa_igp_mortalities') {
+    throw new Error('Recorded mortality entries are finalized and cannot be deleted.');
+  }
   if (isPresidentRole(actorRole)) return;
   const normalizedRole = actorRole.trim().toLowerCase().replace(/\s+/g, '_');
   if (isSecretaryRole(actorRole) && ['members', 'pending_members', 'users', 'meetings', 'resolutions'].includes(table)) {
     return;
   }
-  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members', 'afa_igp_mortalities', 'igp_project_handlers'].includes(table)) {
+  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members', 'igp_project_handlers'].includes(table)) {
     return;
   }
   if (normalizedRole === 'pio' && ['announcements', 'activities', 'achievements', 'products'].includes(table)) {
     return;
   }
-  if (normalizedRole === 'auditor' && ['inventory', 'afa_igp_mortalities'].includes(table)) {
+  if (normalizedRole === 'auditor' && ['inventory'].includes(table)) {
     return;
   }
   throw new Error('President access is required for deletion.');

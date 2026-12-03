@@ -398,16 +398,11 @@ export function separateEggHarvestsFromFinancialState(
     };
   };
 
-  if (rawMortalityLogs.length > 0 && isMember) {
+  if (rawMortalityLogs.length > 0 && (isMember || mayManageMortalityLogs)) {
     safeState.mortalityLogs = rawMortalityLogs
       .map(sanitizeMortalityEntry)
       .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
     safeState.appendMortalityLogs = true;
-  } else if (Array.isArray(safeState.mortalityLogs) && mayManageMortalityLogs) {
-    safeState.mortalityLogs = safeState.mortalityLogs
-      .map(sanitizeMortalityEntry)
-      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-    delete safeState.appendMortalityLogs;
   } else {
     delete safeState.mortalityLogs;
     delete safeState.appendMortalityLogs;
@@ -784,14 +779,14 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
     };
     const deleteItemEntity = String(safeState.deleteItem?.entity || '').toLowerCase().replace(/[\s-]/g, '_');
 
-    // Never allow deleting delegation requests or system logs via bulk sync.
+    // Never allow deleting delegation requests, system logs, or finalized mortality records via bulk sync.
     if (
-      hasDeletedKey(['delegationRequests', 'delegation_requests', 'systemLogs', 'system_logs', 'logs']) ||
-      ['delegation_request', 'delegation_requests', 'system_log', 'system_logs', 'log', 'logs'].includes(deleteItemEntity)
+      hasDeletedKey(['delegationRequests', 'delegation_requests', 'systemLogs', 'system_logs', 'logs', 'mortalityLogs', 'mortalities', 'afa_igp_mortalities']) ||
+      ['delegation_request', 'delegation_requests', 'system_log', 'system_logs', 'log', 'logs', 'mortality', 'mortalities', 'mortality_log', 'mortality_logs', 'afa_igp_mortality', 'afa_igp_mortalities'].includes(deleteItemEntity)
     ) {
       return sendResponse(res, 403, {
         success: false,
-        message: 'Delegation records and system audit logs cannot be deleted through bulk synchronization.',
+        message: 'Delegation records, system audit logs, and finalized mortality records cannot be deleted through bulk synchronization.',
       });
     }
 
