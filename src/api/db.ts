@@ -4265,8 +4265,10 @@ async function saveIgpProjectHandlers(
       INSERT INTO igp_project_handlers(
         id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes
       )
-      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
-      WHERE EXISTS (SELECT 1 FROM members WHERE id = $3)
+      SELECT
+        $1::varchar, $2::text, $3::varchar, $4::text, $5::varchar,
+        $6::varchar, $7::varchar, $8::text, $9::text
+      WHERE EXISTS (SELECT 1 FROM members WHERE id = $3::varchar)
       ON CONFLICT (id) DO UPDATE SET
         produce = EXCLUDED.produce,
         member_id = EXCLUDED.member_id,
