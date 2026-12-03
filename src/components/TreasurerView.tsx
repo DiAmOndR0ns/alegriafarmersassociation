@@ -152,7 +152,6 @@ export default function TreasurerView({
   const [duesCustomMethod, setDuesCustomMethod] = useState('');
   const [duesReference, setDuesReference] = useState('');
   const [duesNotes, setDuesNotes] = useState('');
-  const [duesVerifyNow, setDuesVerifyNow] = useState(false);
   const [duesAmountInput, setDuesAmountInput] = useState(String(duesAmount));
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
   const [filterAudit, setFilterAudit] = useState<'all' | 'Unaudited' | 'Audited' | 'Flagged'>('all');
@@ -1569,7 +1568,7 @@ export default function TreasurerView({
                 method: resolvedDuesMethod,
                 referenceNo: duesReference,
                 notes: duesNotes
-              }, { verifyImmediately: duesVerifyNow });
+              }, { verifyImmediately: true });
               if (ok) {
                 setDuesCustomMethod('');
                 setShowDuesModal(false);
@@ -1691,16 +1690,6 @@ export default function TreasurerView({
                 className="w-full px-3 py-2 bg-white border border-[#8FA99A] rounded-xl text-[#1B4332]"
               />
             </div>
-
-            <label className="flex items-start gap-2 text-sm text-[#33473D]">
-              <input
-                type="checkbox"
-                checked={duesVerifyNow}
-                onChange={(e) => setDuesVerifyNow(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>Mark as verified now. Leave unchecked to send it to the Auditor for verification.</span>
-            </label>
 
             <div className="flex gap-3 pt-1">
               <button type="button" onClick={() => setShowDuesModal(false)} className="flex-1 min-h-12 py-2.5 text-sm font-bold bg-white border-2 border-[#B8CDBE] rounded-xl text-[#1B4332] cursor-pointer">

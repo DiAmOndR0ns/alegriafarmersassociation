@@ -2115,6 +2115,7 @@ export default function App() {
       : assignNextMemberId(members, year);
     const wasJustIssuedId = !hasAssignedMemberId(member.memberIdNumber) || Boolean(pendingApplicant);
 
+    const verified = options?.verifyImmediately !== false;
     const newPayment: MembershipPayment = {
       id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       memberId: member.id,
@@ -2125,11 +2126,11 @@ export default function App() {
       datePaid: input.datePaid,
       method: input.method,
       referenceNo: input.referenceNo?.trim() || undefined,
-      status: options?.verifyImmediately ? 'Verified' : 'Pending',
+      status: verified ? 'Verified' : 'Pending',
       recordedBy: currentUser?.name || 'Treasurer',
       recordedAt: now,
-      verifiedBy: options?.verifyImmediately ? (currentUser?.name || undefined) : undefined,
-      verifiedDate: options?.verifyImmediately ? now.split('T')[0] : undefined,
+      verifiedBy: verified ? (currentUser?.name || 'Treasurer') : undefined,
+      verifiedDate: verified ? now.split('T')[0] : undefined,
       notes: input.notes?.trim() || undefined
     };
     const updatedPayments = [newPayment, ...membershipPayments];

@@ -429,6 +429,83 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
          AND COALESCE(mp.status, 'Pending') <> 'Voided'
      );`,
 
+  // Mark all existing non-voided 'Pending' membership dues receipts as 'Verified'
+  // (Treasurer confirms received dues directly; the linked income transaction goes to the Auditor).
+  `UPDATE membership_payments
+   SET
+     status = 'Verified',
+     verified_by = COALESCE(NULLIF(trim(verified_by), ''), NULLIF(trim(recorded_by), ''), 'Treasurer'),
+     verified_date = COALESCE(NULLIF(trim(verified_date), ''), NULLIF(trim(date_paid), ''), to_char(NOW(), 'YYYY-MM-DD'))
+   WHERE COALESCE(status, 'Pending') = 'Pending';`,
+
+  // Backfill any paid member missing an official AFA-YYYY-NNN member_id_number from membership_payments.
+  `UPDATE members m
+   SET member_id_number = mp.member_id_number,
+       registration_status = 'Confirmed',
+       status = CASE
+         WHEN m.status = 'Inactive' AND (m.inactive_reason IS NULL OR m.inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee'))
+           THEN 'Active'
+         ELSE COALESCE(m.status, 'Active')
+       END
+   FROM (
+     SELECT DISTINCT ON (member_id) member_id, member_id_number
+     FROM membership_payments
+     WHERE COALESCE(status, 'Verified') <> 'Voided'
+       AND member_id_number IS NOT NULL
+       AND trim(member_id_number) <> ''
+       AND lower(trim(member_id_number)) NOT LIKE 'pending%'
+     ORDER BY member_id, year DESC, date_paid DESC
+   ) mp
+   WHERE m.id = mp.member_id
+     AND (
+       m.member_id_number IS NULL
+       OR trim(m.member_id_number) = ''
+       OR lower(trim(m.member_id_number)) LIKE 'pending%'
+     );`,
+
+  // Assign the next sequential AFA-<year>-NNN code to any paid member whose ID is still blank/pending in both tables.
+  `DO $$
+   DECLARE
+     rec RECORD;
+     next_seq INTEGER;
+     prefix TEXT;
+     new_code TEXT;
+   BEGIN
+     FOR rec IN
+       SELECT DISTINCT ON (m.id) m.id AS member_id, mp.year AS pay_year
+       FROM members m
+       JOIN membership_payments mp
+         ON mp.member_id = m.id AND COALESCE(mp.status, 'Verified') <> 'Voided'
+       WHERE m.member_id_number IS NULL
+          OR trim(m.member_id_number) = ''
+          OR lower(trim(m.member_id_number)) LIKE 'pending%'
+       ORDER BY m.id, mp.year DESC
+     LOOP
+       prefix := 'AFA-' || rec.pay_year::text || '-';
+       SELECT COALESCE(MAX(
+         CASE
+           WHEN upper(member_id_number) LIKE upper(prefix) || '%'
+            AND regexp_replace(substring(member_id_number FROM length(prefix) + 1), '[^0-9]', '', 'g') <> ''
+           THEN regexp_replace(substring(member_id_number FROM length(prefix) + 1), '[^0-9]', '', 'g')::integer
+           ELSE 0
+         END
+       ), 0) + 1
+       INTO next_seq
+       FROM members;
+
+       new_code := prefix || lpad(next_seq::text, 3, '0');
+       UPDATE members
+       SET member_id_number = new_code,
+           registration_status = 'Confirmed'
+       WHERE id = rec.member_id;
+
+       UPDATE membership_payments
+       SET member_id_number = new_code
+       WHERE member_id = rec.member_id
+         AND (member_id_number IS NULL OR trim(member_id_number) = '' OR lower(trim(member_id_number)) LIKE 'pending%');
+     END LOOP;
+   END $$;`,
+
   `INSERT INTO member_crops(member_id, crop_name)
    SELECT m.id, trim(c)
    FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
@@ -1048,7 +1125,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-03-pending-members-fix-v6';
+export const CURRENT_SCHEMA_VERSION = '2026-12-03-dues-verified-v7';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
 function joinSqlBatch(statements: readonly string[]): string {
@@ -5387,9 +5464,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           p.id, cleanText(p.memberId, 100), cleanText(p.memberName, 200) || 'Member',
           cleanText(p.memberIdNumber, 100), year, cleanNumber(p.amount),
           cleanDateString(p.datePaid, 50), cleanText(p.method, 50) || 'Cash', cleanText(p.referenceNo, 100),
-          ['Pending', 'Verified', 'Voided'].includes(String(p.status)) ? p.status : 'Pending',
+          String(p.status) === 'Voided' ? 'Voided' : 'Verified',
           cleanText(p.recordedBy, 200), cleanDateString(p.recordedAt, 50),
-          cleanText(p.verifiedBy, 200), cleanDateString(p.verifiedDate, 50),
+          cleanText(p.verifiedBy, 200) || cleanText(p.recordedBy, 200) || 'Treasurer',
+          cleanDateString(p.verifiedDate, 50) || cleanDateString(p.datePaid, 50),
           cleanText(p.voidedBy, 200), cleanDateString(p.voidedDate, 50),
           cleanText(p.voidReason, 2000), cleanText(p.notes, 2000), cleanText(p.transactionId, 100)
         ]);
