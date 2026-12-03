@@ -661,8 +661,6 @@ export default function TreasurerView({
     const matchesAudit = filterAudit === 'all' || t.auditedStatus === filterAudit;
     return matchesType && matchesAudit;
   });
-  const [visibleTransactionCount, setVisibleTransactionCount] = useState(10);
-  const visibleTx = filteredTx.slice(0, visibleTransactionCount);
 
   const handleUploadReceiptFiles = async (
     files: FileList | null,
@@ -1403,15 +1401,15 @@ export default function TreasurerView({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-auto max-h-[615px] rounded-xl border border-[#D5CFC1]/80">
             <table className="w-full min-w-[720px] text-left text-sm border-collapse">
-              <thead>
-                <tr className="bg-[#F0EAE1] text-[#4A5F57] text-[11px] uppercase tracking-wider">
-                  <th className="px-3 py-2">Member</th>
-                  <th className="px-3 py-2">Standing</th>
-                  <th className="px-3 py-2">Receipt</th>
-                  <th className="px-3 py-2 text-right">Paid / Collectible</th>
-                  <th className="px-3 py-2 text-right">Action</th>
+              <thead className="sticky top-0 z-10">
+                <tr className="bg-[#F0EAE1] text-[#4A5F57] text-[11px] uppercase tracking-wider shadow-[inset_0_-1px_0_#D5CFC1]">
+                  <th className="px-3 py-2 bg-[#F0EAE1]">Member</th>
+                  <th className="px-3 py-2 bg-[#F0EAE1]">Standing</th>
+                  <th className="px-3 py-2 bg-[#F0EAE1]">Receipt</th>
+                  <th className="px-3 py-2 text-right bg-[#F0EAE1]">Paid / Collectible</th>
+                  <th className="px-3 py-2 text-right bg-[#F0EAE1]">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D5CFC1]">
@@ -1485,6 +1483,11 @@ export default function TreasurerView({
               </tbody>
             </table>
           </div>
+          {filteredDuesRows.length > 10 && (
+            <p className="text-[11px] font-semibold text-[#4A5F57] text-right">
+              Showing up to 10 visible members at a time ({filteredDuesRows.length} total) — scroll inside the list to view the rest.
+            </p>
+          )}
 
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pt-3 border-t border-[#D5CFC1]">
             <p className="text-sm text-[#33473D]">
@@ -1786,9 +1789,9 @@ export default function TreasurerView({
           </div>
         </div>
 
-        <div className="space-y-3">
+        <div className={`space-y-3 ${filteredTx.length > 10 ? 'max-h-[1150px] overflow-y-auto pr-1.5' : ''}`}>
           {filteredTx.length > 0 ? (
-            visibleTx.map((tx) => (
+            filteredTx.map((tx) => (
               <div
                 key={tx.id}
                 className={`bg-white border rounded-2xl p-4.5 transition-all shadow-sm flex flex-col md:flex-row justify-between gap-4 ${tx.auditedStatus === 'Flagged'
@@ -2012,13 +2015,12 @@ export default function TreasurerView({
               No transactions match selected filter.
             </div>
           )}
-          {visibleTransactionCount < filteredTx.length && (
-            <div className="flex items-center justify-between rounded-xl border-[#D5CFC1] bg-white p-3">
-              <span className="text-xs font-semibold text-[#33473D]">Showing {visibleTx.length} of {filteredTx.length} records</span>
-              <button type="button" onClick={() => setVisibleTransactionCount(count => count + 10)} className="rounded-lg bg-[#1B4332] px-3 py-2 text-xs font-bold text-white">Load 10 more</button>
-            </div>
-          )}
         </div>
+        {filteredTx.length > 10 && (
+          <p className="text-[11px] font-semibold text-[#4A5F57] text-right mt-2">
+            Showing up to 10 visible ledger records at a time ({filteredTx.length} total) — scroll inside the ledger to view the rest.
+          </p>
+        )}
       </div>
 
       {/* TREASURER ADD TRANSACTION MODAL */}
