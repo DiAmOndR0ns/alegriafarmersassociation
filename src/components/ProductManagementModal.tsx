@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { EGG_SIZES, EggSize, Product, OfficerRole, User as SystemUser } from '../types';
+import React, { useMemo, useRef, useState } from 'react';
+import { EGG_SIZES, EggSize, Member, MembershipPayment, Product, OfficerRole, User as SystemUser } from '../types';
 import { resolveOfficerPrefixed } from '../utils/officers';
+import { getDerivedMemberStatus } from '../utils/membership';
 import {
   EGG_SIZE_SHORT_LABELS,
   formatEggPriceDisplay,
@@ -10,6 +11,11 @@ import {
 import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
 import { ShoppingBag, Plus, Edit, Trash2, Eye, EyeOff, X, Search, Tag, Package, User, Phone, MapPin, Upload, Image as ImageIcon, AlertCircle } from 'lucide-react';
 
+const AFA_IGP_SELLER_VALUE = '__afa_igp__';
+const LEGACY_SELLER_VALUE = '__legacy__';
+const AFA_IGP_SELLER_NAME = 'Alegria Farmers Association (AFA IGP)';
+const AFA_IGP_SELLER_SITIO = 'Barangay Alegria';
+
 interface ProductManagementModalProps {
   products: Product[];
   currentRole: OfficerRole;
@@ -18,6 +24,9 @@ interface ProductManagementModalProps {
   onDeleteProduct: (id: string) => void;
   onClose: () => void;
   users?: SystemUser[];
+  members?: Member[];
+  membershipPayments?: MembershipPayment[];
+  membershipYear?: number;
 }
 
 
@@ -28,7 +37,10 @@ export default function ProductManagementModal({
   onUpdateProduct,
   onDeleteProduct,
   onClose,
-  users = []
+  users = [],
+  members = [],
+  membershipPayments = [],
+  membershipYear
 }: ProductManagementModalProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -52,6 +64,8 @@ export default function ProductManagementModal({
   const [description, setDescription] = useState('');
   const [specs, setSpecs] = useState('');
   const [stockStatus, setStockStatus] = useState<Product['stockStatus']>('In Stock');
+  const [selectedSellerKey, setSelectedSellerKey] = useState<string>('');
+  const [sellerMemberId, setSellerMemberId] = useState<string | undefined>(undefined);
   const [farmerName, setFarmerName] = useState('');
   const [farmerSitio, setFarmerSitio] = useState('');
   const [farmerPhone, setFarmerPhone] = useState('');
@@ -64,6 +78,63 @@ export default function ProductManagementModal({
   const [otherCategory, setOtherCategory] = useState('');
   const hasEggCatalogProduct = products.some(isEggCatalogProduct);
   const canManageProducts = ['President', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(currentRole);
+  const resolvedMembershipYear = membershipYear ?? new Date().getFullYear();
+
+  const officerRoleByMemberId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of users) {
+      if (!u || u.role === 'Member' || u.isApproved === false) continue;
+      const roleLabel = String(u.role).replace(/_/g, ' ');
+      if (u.memberId) map.set(u.memberId, roleLabel);
+      if (u.id) map.set(u.id, roleLabel);
+    }
+    return map;
+  }, [users]);
+
+  const activeSellerMembers = useMemo(() => {
+    return members
+      .filter((m) => {
+        if (!m || !m.id || !m.name) return false;
+        if (m.registrationStatus && m.registrationStatus !== 'Confirmed') return false;
+        const isActiveOfficer = officerRoleByMemberId.has(m.id) && m.status !== 'Inactive';
+        const isActiveMember =
+          getDerivedMemberStatus(m, membershipPayments, resolvedMembershipYear) === 'Active' ||
+          (membershipPayments.length === 0 && m.status === 'Active');
+        return isActiveMember || isActiveOfficer;
+      })
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  }, [members, membershipPayments, resolvedMembershipYear, officerRoleByMemberId]);
+
+  const afaOfficePhone = useMemo(() => {
+    const pio = users.find((u) => u.role === 'PIO' && u.contactNumber);
+    const treasurer = users.find((u) => u.role === 'Treasurer' && u.contactNumber);
+    return pio?.contactNumber || treasurer?.contactNumber || 'Contact AFA Office';
+  }, [users]);
+
+  const applySellerSelection = (key: string) => {
+    setSelectedSellerKey(key);
+    if (!key) {
+      setSellerMemberId(undefined);
+      setFarmerName('');
+      setFarmerSitio('');
+      setFarmerPhone('');
+      return;
+    }
+    if (key === AFA_IGP_SELLER_VALUE) {
+      setSellerMemberId(undefined);
+      setFarmerName(AFA_IGP_SELLER_NAME);
+      setFarmerSitio(AFA_IGP_SELLER_SITIO);
+      setFarmerPhone(afaOfficePhone);
+      return;
+    }
+    const chosen = activeSellerMembers.find((m) => m.id === key) || members.find((m) => m.id === key);
+    if (chosen) {
+      setSellerMemberId(chosen.id);
+      setFarmerName(chosen.name || '');
+      setFarmerSitio(chosen.farmLocation || '');
+      setFarmerPhone(chosen.contactNumber || '');
+    }
+  };
 
   // Resolved from the officers ACTUALLY delegated in the system — no hardcoded names.
   const getOfficerTitle = (role: OfficerRole) => resolveOfficerPrefixed(users, role);
@@ -117,8 +188,10 @@ export default function ProductManagementModal({
     setDescription('');
     setSpecs('');
     setStockStatus('In Stock');
+    setSelectedSellerKey('');
+    setSellerMemberId(undefined);
     setFarmerName('');
-    setFarmerSitio('Sitio Tapon');
+    setFarmerSitio('');
     setFarmerPhone('');
     setImageUrl('');
     setImageError('');
@@ -138,9 +211,11 @@ export default function ProductManagementModal({
     setDescription('Fresh eggs from the AFA poultry project. Contact AFA to place an order.');
     setSpecs('');
     setStockStatus('In Stock');
-    setFarmerName('AFA Poultry Project');
-    setFarmerSitio('');
-    setFarmerPhone('');
+    setSelectedSellerKey(AFA_IGP_SELLER_VALUE);
+    setSellerMemberId(undefined);
+    setFarmerName(AFA_IGP_SELLER_NAME);
+    setFarmerSitio(AFA_IGP_SELLER_SITIO);
+    setFarmerPhone(afaOfficePhone);
     setImageUrl('');
     setImageError('');
     setIsPublished(true);
@@ -174,9 +249,35 @@ export default function ProductManagementModal({
     setDescription(p.description);
     setSpecs(p.specs || '');
     setStockStatus(p.stockStatus);
-    setFarmerName(p.farmerName || p.contactPerson || '');
-    setFarmerSitio(p.farmerSitio || '');
-    setFarmerPhone(p.farmerPhone || '');
+    const existingName = (p.farmerName || p.contactPerson || '').trim();
+    const matchedActiveMember =
+      (p.sellerMemberId ? activeSellerMembers.find((m) => m.id === p.sellerMemberId) : undefined) ||
+      (existingName ? activeSellerMembers.find((m) => m.name.trim().toLowerCase() === existingName.toLowerCase()) : undefined);
+    if (matchedActiveMember) {
+      setSelectedSellerKey(matchedActiveMember.id);
+      setSellerMemberId(matchedActiveMember.id);
+      setFarmerName(matchedActiveMember.name || '');
+      setFarmerSitio(matchedActiveMember.farmLocation || '');
+      setFarmerPhone(matchedActiveMember.contactNumber || '');
+    } else if (/^alegria farmers association|^afa\b/i.test(existingName)) {
+      setSelectedSellerKey(AFA_IGP_SELLER_VALUE);
+      setSellerMemberId(undefined);
+      setFarmerName(AFA_IGP_SELLER_NAME);
+      setFarmerSitio(p.farmerSitio || AFA_IGP_SELLER_SITIO);
+      setFarmerPhone(p.farmerPhone || afaOfficePhone);
+    } else if (existingName) {
+      setSelectedSellerKey(LEGACY_SELLER_VALUE);
+      setSellerMemberId(p.sellerMemberId);
+      setFarmerName(existingName);
+      setFarmerSitio(p.farmerSitio || '');
+      setFarmerPhone(p.farmerPhone || '');
+    } else {
+      setSelectedSellerKey('');
+      setSellerMemberId(undefined);
+      setFarmerName('');
+      setFarmerSitio('');
+      setFarmerPhone('');
+    }
     setImageUrl(p.imageUrl || '');
     setImageError('');
     setIsPublished(p.isPublished);
@@ -185,7 +286,7 @@ export default function ProductManagementModal({
 
   const handleSaveProduct = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !description.trim()) return;
+    if (!name.trim() || !description.trim() || !selectedSellerKey || !farmerName.trim()) return;
     if (!hasAttachedImage(imageUrl)) {
       setImageError('A product picture is required. Please upload or attach an image before saving.');
       return;
@@ -224,6 +325,7 @@ export default function ProductManagementModal({
         description,
         specs,
         stockStatus,
+        sellerMemberId,
         farmerName,
         farmerSitio,
         farmerPhone,
@@ -245,6 +347,7 @@ export default function ProductManagementModal({
         description,
         specs,
         stockStatus,
+        sellerMemberId,
         farmerName,
         farmerSitio,
         farmerPhone,
@@ -823,40 +926,63 @@ export default function ProductManagementModal({
                 />
               </div>
 
-              {/* FARMER SELLER CONTACT DETAILS */}
-              <div className="p-3 bg-amber-100 border border-amber-200 rounded-xl space-y-2">
-                <span className="block text-amber-800 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-amber-700" />
-                  Selling Farmer Contact:
-                </span>
+              {/* FARMER SELLER CONTACT DETAILS (PULLED READ-ONLY FROM ACTIVE MEMBERS & OFFICERS) */}
+              <div className="p-3 bg-amber-100/80 border border-amber-200 rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-amber-900 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-amber-700" />
+                    Selling Farmer / Member Contact:
+                  </span>
+                  <span className="text-[10px] font-semibold text-amber-800">
+                    Sitio &amp; phone auto-filled (read-only) from member profile
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Farmer Name"
-                    value={farmerName}
-                    onChange={(e) => setFarmerName(e.target.value)}
-                    className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-1.5 text-[#1B4332] focus:outline-none focus:border-amber-500 text-xs"
-                  />
                   <select
-                    value={farmerSitio}
-                    onChange={(e) => setFarmerSitio(e.target.value)}
-                    className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-1.5 text-[#1B4332] focus:outline-none focus:border-amber-500 text-xs"
-                  >
-                    <option value="">Select Sitio (Official 5 Sitios)</option>
-                    <option value="Sitio Tapon">Sitio Tapon</option>
-                    <option value="Sitio Pundok 1">Sitio Pundok 1</option>
-                    <option value="Sitio Pundok 2">Sitio Pundok 2</option>
-                    <option value="Sitio Lamak">Sitio Lamak</option>
-                    <option value="Sitio Patag 1">Sitio Patag 1</option>
-                  </select>                  <input
-                    type="text"
                     required
-                    placeholder="Phone Number"
-                    value={farmerPhone}
-                    onChange={(e) => setFarmerPhone(e.target.value)}
-                    className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-1.5 text-[#1B4332] focus:outline-none focus:border-amber-500 text-xs"
-                  />
+                    aria-label="Select selling member or officer"
+                    value={selectedSellerKey}
+                    onChange={(e) => applySellerSelection(e.target.value)}
+                    className="bg-white border border-[#D5CFC1] rounded-lg px-2.5 py-2 text-[#1B4332] font-semibold focus:outline-none focus:border-amber-500 text-xs"
+                  >
+                    <option value="">Select active member / officer...</option>
+                    <option value={AFA_IGP_SELLER_VALUE}>{AFA_IGP_SELLER_NAME}</option>
+                    {selectedSellerKey === LEGACY_SELLER_VALUE && farmerName && (
+                      <option value={LEGACY_SELLER_VALUE}>{farmerName} (Current Listing)</option>
+                    )}
+                    <optgroup label={`Active Members & Officers (${activeSellerMembers.length})`}>
+                      {activeSellerMembers.map((m) => {
+                        const roleTag = officerRoleByMemberId.get(m.id);
+                        return (
+                          <option key={m.id} value={m.id}>
+                            {m.name}{roleTag ? ` (${roleTag})` : ''}{m.farmLocation ? ` — ${m.farmLocation}` : ''}
+                          </option>
+                        );
+                      })}
+                    </optgroup>
+                  </select>
+                  <div className="relative">
+                    <MapPin className="w-3.5 h-3.5 text-[#4A5F57] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      readOnly
+                      aria-label="Farmer sitio (read-only)"
+                      value={farmerSitio || (selectedSellerKey ? 'No Sitio on profile' : '')}
+                      placeholder="Sitio (auto-filled)"
+                      className="w-full bg-[#F7F4EF] border border-[#D5CFC1] rounded-lg pl-7 pr-2.5 py-2 text-[#4A5F57] font-semibold text-xs cursor-not-allowed focus:outline-none"
+                    />
+                  </div>
+                  <div className="relative">
+                    <Phone className="w-3.5 h-3.5 text-emerald-700 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      readOnly
+                      aria-label="Farmer phone number (read-only)"
+                      value={farmerPhone || (selectedSellerKey ? 'No phone on profile' : '')}
+                      placeholder="Phone (auto-filled)"
+                      className="w-full bg-[#F7F4EF] border border-[#D5CFC1] rounded-lg pl-7 pr-2.5 py-2 text-[#4A5F57] font-semibold text-xs cursor-not-allowed focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
 

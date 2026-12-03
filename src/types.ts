@@ -317,6 +317,7 @@ export interface Product {
   eggSizePrices?: EggSizePrices;
   unsegregatedEggCount?: number;
   stockStatus: 'In Stock' | 'Low Stock' | 'Pre-Order' | 'Out of Stock' | 'Available' | 'Limited Stock';
+  sellerMemberId?: string; // FK -> members(id)
   farmerName?: string; // e.g. "Zenaida A. Elbiña"
   farmerSitio?: string; // e.g. "Sitio Tapon"
   farmerPhone?: string; // e.g. "0945-876-1234"

@@ -6341,6 +6341,9 @@ export default function App() {
                   onDeleteProduct={handleDeleteProduct}
                   onClose={() => setOfficerTab('tasks')}
                   users={users}
+                  members={members}
+                  membershipPayments={membershipPayments}
+                  membershipYear={currentMembershipYear}
                 />
               </div>
             )}
@@ -6524,6 +6527,9 @@ export default function App() {
             onDeleteProduct={handleDeleteProduct}
             onClose={() => setShowProductModal(false)}
             users={users}
+            members={members}
+            membershipPayments={membershipPayments}
+            membershipYear={currentMembershipYear}
           />
         </Suspense>
       )}

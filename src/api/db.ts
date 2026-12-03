@@ -3417,6 +3417,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         ...(parsedSizePrices ? { eggSizePrices: parsedSizePrices } : {}),
         quantityAvailable: r.quantity_available,
         stockStatus: r.stock_status,
+        ...(r.seller_member_id ? { sellerMemberId: r.seller_member_id } : {}),
         farmerName: r.farmer_name,
         farmerSitio: r.farmer_sitio,
         farmerPhone: r.farmer_phone,
@@ -5111,9 +5112,9 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           INSERT INTO products(
             id, name, ceb_name, category, description, unit, price,
             small_price, medium_price, large_price, xl_price, jumbo_price, cracked_price,
-            quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
+            quantity_available, stock_status, seller_member_id, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
           )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     ceb_name = EXCLUDED.ceb_name,
@@ -5129,6 +5130,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     cracked_price = EXCLUDED.cracked_price,
     quantity_available = EXCLUDED.quantity_available,
     stock_status = EXCLUDED.stock_status,
+    seller_member_id = EXCLUDED.seller_member_id,
     farmer_name = EXCLUDED.farmer_name,
     farmer_sitio = EXCLUDED.farmer_sitio,
     farmer_phone = EXCLUDED.farmer_phone,
@@ -5148,7 +5150,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanSizePrices?.['Jumbo'] ?? null,
           cleanSizePrices?.['Cracked / Slightly Broken'] ?? null,
           cleanText(p.quantityAvailable, 100),
-          cleanText(p.stockStatus, 50), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
+          cleanText(p.stockStatus, 50), cleanText(p.sellerMemberId, 100), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
           cleanText(p.contactPerson, 200), safeImageUrl(p.imageUrl), p.isPublished !== false,
           cleanText(p.updatedBy, 200), cleanText(p.managedBy, 200), cleanDateString(p.dateUpdated, 50)
         ]);
@@ -5626,11 +5628,17 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     if (Array.isArray(state.products) || Array.isArray(state.members)) {
       await client.query(`
         UPDATE products p
+        SET seller_member_id = NULL
+        WHERE p.seller_member_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = p.seller_member_id);
+      `);
+      await client.query(`
+        UPDATE products p
         SET seller_member_id = m.id
         FROM members m
-        WHERE p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
-          AND lower(trim(p.farmer_name)) = lower(trim(m.name))
-          AND (p.seller_member_id IS DISTINCT FROM m.id);
+        WHERE p.seller_member_id IS NULL
+          AND p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
+          AND lower(trim(p.farmer_name)) = lower(trim(m.name));
       `);
     }
 
