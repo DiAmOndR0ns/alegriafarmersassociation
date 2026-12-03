@@ -1211,43 +1211,6 @@ export default function TreasurerView({
             ) : <p className="text-base text-[#33473D]">No livestock expenses are recorded in this period.</p>}
           </div>
         </div>
-
-        <div className="bg-white border border-[#B8CDBE] rounded-xl p-4 sm:p-5 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3">
-            <h4 className="text-base sm:text-lg font-bold text-[#1B4332]">All fund sources</h4>
-            <span className="text-sm text-[#33473D]">Registered balances and recorded transaction flows</span>
-          </div>
-          {treasurerAnalytics.fundSources.length ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {treasurerAnalytics.fundSources.map(source => (
-                <div key={source.id} className="bg-[#F7F9F7] border border-[#B8CDBE] rounded-lg p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-base font-bold text-[#1B4332] break-words">{source.name}</span>
-                    <span className={`text-xs uppercase font-bold px-2 py-1 rounded shrink-0 ${source.registered ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-900'}`}>
-                      {source.registered ? 'Registered' : 'Unregistered'}
-                    </span>
-                  </div>
-                  {(source.category || source.source) && (
-                    <div className="mt-2 space-y-1 text-sm text-[#33473D]">
-                      {source.category && <p>Category: <span className="font-semibold text-emerald-900">{source.category}</span></p>}
-                      {source.source && <p>From: <span className="font-semibold text-[#243B31]">{source.source}</span></p>}
-                    </div>
-                  )}
-                  {source.registered && (
-                    <div className="text-sm text-[#33473D] mt-3">
-                      Current balance: <span className="font-mono font-bold text-[#1B4332]">PHP {(source.balance || 0).toLocaleString('en-US')}</span>
-                      <span className="text-[#52665C]"> / PHP {(source.allocated || 0).toLocaleString('en-US')} allocated</span>
-                    </div>
-                  )}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3 text-sm font-semibold">
-                    <span className="text-emerald-900">Income: PHP {source.income.toLocaleString('en-US')}</span>
-                    <span className="text-rose-900">Expenses: PHP {source.expenses.toLocaleString('en-US')}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : <p className="text-base text-[#33473D]">No registered or transaction fund sources are available.</p>}
-        </div>
       </div>
 
       {/* ANNUAL MEMBERSHIP DUES LEDGER — the year-end book. Status is derived from
