@@ -1070,11 +1070,17 @@ export async function accountProvisionHandler(req: any, res: any) {
         ? [...history, { hash: target.password, changedAt: new Date().toISOString() }].slice(-PASSWORD_HISTORY_LIMIT)
         : history.slice(-PASSWORD_HISTORY_LIMIT);
       const linkedMemberId = target.member_id || id;
+      const isTargetMemberRole = isMemberRole(target.role);
       await client.query(
         `INSERT INTO members (id, name, joined_date, status, registration_status)
-         VALUES ($1, $2, NOW()::text, 'Active', 'Confirmed')
+         VALUES ($1, $2, NOW()::text, $3, $4)
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
-        [linkedMemberId, name]
+        [
+          linkedMemberId,
+          name,
+          isTargetMemberRole ? 'Inactive' : 'Active',
+          isTargetMemberRole ? 'Awaiting Treasurer Fee' : 'Confirmed'
+        ]
       );
       const updated = await client.query(`UPDATE users SET username = $1, password = $2, member_id = COALESCE(member_id, $3),
         password_history = $4::jsonb, password_changed_at = NOW(), must_change_password = FALSE,
@@ -1099,11 +1105,18 @@ export async function accountProvisionHandler(req: any, res: any) {
       }
       const passwordHash = await bcrypt.hash(body.password, BCRYPT_COST);
       const joinedDate = new Date().toISOString().slice(0, 10);
+      const isNewMemberRole = isMemberRole(role);
       await client.query(
         `INSERT INTO members (id, name, joined_date, status, registration_status)
-         VALUES ($1, $2, $3, 'Active', 'Confirmed')
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
-        [id, name, joinedDate]
+        [
+          id,
+          name,
+          joinedDate,
+          isNewMemberRole ? 'Inactive' : 'Active',
+          isNewMemberRole ? 'Awaiting Treasurer Fee' : 'Confirmed'
+        ]
       );
       const inserted = await client.query(`INSERT INTO users
         (id, member_id, username, password, role, is_approved, password_history,
@@ -1111,7 +1124,7 @@ export async function accountProvisionHandler(req: any, res: any) {
         VALUES ($1, $1, $2, $3, $4, TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE)
         RETURNING *`,
         [id, username, passwordHash, role]);
-      row = { ...inserted.rows[0], name, joined_date: joinedDate, status: 'Active' };
+      row = { ...inserted.rows[0], name, joined_date: joinedDate, status: isNewMemberRole ? 'Inactive' : 'Active' };
     }
     await client.query('COMMIT');
   } catch (error: any) {

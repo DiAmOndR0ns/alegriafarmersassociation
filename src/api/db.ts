@@ -398,6 +398,37 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
      END IF;
    END $$;`,
 
+  // Reclassify unconfirmed non-officer members who were defaulted to 'Confirmed' without a Member ID or paid dues.
+  `UPDATE members m
+   SET
+     registration_status = CASE
+       WHEN EXISTS (
+         SELECT 1 FROM users u
+         WHERE (u.member_id = m.id OR u.id = m.id)
+           AND lower(replace(COALESCE(u.role, ''), ' ', '_')) = 'member'
+           AND u.is_approved IS FALSE
+       ) THEN 'Pending Secretary Approval'
+       ELSE 'Awaiting Treasurer Fee'
+     END,
+     status = 'Inactive'
+   WHERE COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+     AND m.membership_paid_through IS NULL
+     AND (
+       m.member_id_number IS NULL
+       OR trim(m.member_id_number) = ''
+       OR lower(trim(m.member_id_number)) LIKE 'pending%'
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM users u
+       WHERE (u.member_id = m.id OR u.id = m.id)
+         AND lower(replace(COALESCE(u.role, ''), ' ', '_')) <> 'member'
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM membership_payments mp
+       WHERE mp.member_id = m.id
+         AND COALESCE(mp.status, 'Pending') <> 'Voided'
+     );`,
+
   `INSERT INTO member_crops(member_id, crop_name)
    SELECT m.id, trim(c)
    FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
@@ -1017,7 +1048,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-03-igp-handlers-v5';
+export const CURRENT_SCHEMA_VERSION = '2026-12-03-pending-members-fix-v6';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
 function joinSqlBatch(statements: readonly string[]): string {
@@ -4409,22 +4440,45 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
 
         const resolvedMemberId =
           (typeof u.memberId === 'string' && u.memberId.trim()) ? u.memberId.trim() : resolvedId;
+        const incomingPendingList = Array.isArray(state.pendingMembers || state.pending_members)
+          ? (state.pendingMembers || state.pending_members)
+          : [];
+        const matchedPending = incomingPendingList.find(
+          (pm: any) => pm?.id && (String(pm.id).trim() === resolvedMemberId || String(pm.id).trim() === resolvedId)
+        );
+        const userMemberIdNum = cleanText(u.memberIdNumber, 100);
+        const userHasIssuedId = Boolean(
+          userMemberIdNum && userMemberIdNum.trim() !== '' && !/^pending\b/i.test(userMemberIdNum.trim())
+        );
+        const isMemberAccount = targetRole.trim().toLowerCase().replace(/\s+/g, '_') === 'member';
+        const initialRegStatus = matchedPending
+          ? (matchedPending.registrationStatus === 'Awaiting Treasurer Fee'
+              ? 'Awaiting Treasurer Fee'
+              : 'Pending Secretary Approval')
+          : (isMemberAccount && !userHasIssuedId && u.status === 'Inactive'
+              ? 'Awaiting Treasurer Fee'
+              : 'Confirmed');
+        const initialMemberStatus =
+          initialRegStatus === 'Confirmed'
+            ? (u.status === 'Inactive' ? 'Inactive' : 'Active')
+            : 'Inactive';
 
-        // Ensure every user (including officers) has a linked profile row in `members`.
+        // Ensure every user (including officers) has a linked profile row in `members`
+        // without prematurely marking pending farmer registrations as 'Confirmed'.
         await client.query(`
           INSERT INTO members(
             id, name, farm_location, primary_crops, contact_number, status, joined_date,
             member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
           )
-          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Confirmed')
+          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
           ON CONFLICT (id) DO NOTHING;
         `, [
           resolvedMemberId, cleanName, cleanText(u.farmLocation, 200),
           cleanTextList(u.primaryCrops), cleanText(u.contactNumber, 50),
-          u.status === 'Inactive' ? 'Inactive' : 'Active',
-          cleanDateString(u.joinedDate, 50), cleanText(u.memberIdNumber, 100),
+          initialMemberStatus,
+          cleanDateString(u.joinedDate, 50), userMemberIdNum,
           cleanText(u.rsbsaNumber, 100), Boolean(u.isRsbsaRegistered),
-          safeImageUrl(u.avatarUrl)
+          safeImageUrl(u.avatarUrl), initialRegStatus
         ]);
 
         // Slim users upsert: authentication, role, and MFA fields only.
