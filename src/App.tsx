@@ -1333,11 +1333,9 @@ export default function App() {
       queueScopedRetryIfNeeded();
       return false;
     }
-    if (await refreshDatabaseConfiguration() !== true) {
-      await markFullSyncPending();
-      queueScopedRetryIfNeeded();
-      return false;
-    }
+    // Acquire the sync mutex synchronously BEFORE any `await` so two pushes fired
+    // in the same event tick (e.g., rapid sequential actions) NEVER overlap on the
+    // server and deadlock on shared tables such as `system_logs`.
     if (isSyncingRef.current) {
       await markFullSyncPending();
       const isFullSync = overrides === undefined && !scopedWrite;
@@ -1368,6 +1366,11 @@ export default function App() {
     const pendingLogIdsAtStart = new Set(currentLogsSnapshot.filter(log => log.syncStatus === 'pending').map(log => log.id));
 
     try {
+      if (await refreshDatabaseConfiguration() !== true) {
+        await markFullSyncPending();
+        queueScopedRetryIfNeeded();
+        return false;
+      }
       await markFullSyncPending();
       // A retried transient action (see `overridesAtDispatch`) already wrote its
       // entity through the full-sync path this retry waits on; re-sending the
@@ -1436,7 +1439,7 @@ export default function App() {
           // Scoped pushes (auditorReview / presidentApproval / eggHarvests / roleUpdate)
           // still represent a completed write. Recompute the pending flag from the
           // real sources instead of leaving it stuck at `true` forever.
-          const stillPending = syncQueueRef.current.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0;
+          const stillPending = syncQueueRef.current.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0 || pendingSyncsRef.current.length > 0;
           updatePendingCloudSync(stillPending);
           await updateStorage('bafa_pending_cloud_sync', stillPending);
         } else if (partialWrite) {
@@ -1455,7 +1458,7 @@ export default function App() {
             updateStorage('bafa_logs', updated);
             return updated;
           });
-          const pending = remainingQueue.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0;
+          const pending = remainingQueue.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0 || pendingSyncsRef.current.length > 0;
           updatePendingCloudSync(pending);
           await updateStorage('bafa_pending_cloud_sync', pending);
         } else {
@@ -1475,7 +1478,7 @@ export default function App() {
             updateStorage('bafa_logs', updated);
             return updated;
           });
-          const pending = remainingQueue.length > 0 || pendingScopedRetriesRef.current.length > 0;
+          const pending = remainingQueue.length > 0 || pendingScopedRetriesRef.current.length > 0 || pendingSyncsRef.current.length > 0;
           updatePendingCloudSync(pending);
           await updateStorage('bafa_pending_cloud_sync', pending);
         }
@@ -2633,7 +2636,15 @@ export default function App() {
   // ADVISER RULE: Only the Treasurer or Assistant Treasurer may record income or expenses.
   const isTreasurerAuthorized = (role: string | undefined) =>
     role === 'Treasurer' || role === 'Assistant_Treasurer';
-  const handleAddTransaction = (txData: Omit<FinancialTransaction, 'id' | 'auditedStatus'>) => {
+  const handleAddTransaction = (
+    txData: Omit<FinancialTransaction, 'id' | 'auditedStatus'>,
+    txOptions?: { skipCloudPush?: boolean }
+  ): {
+    transactions: FinancialTransaction[];
+    funds?: OrganizationFund[];
+    inventory?: InventoryItem[];
+    products?: Product[];
+  } | undefined => {
     if (!isTreasurerAuthorized(currentUser?.role)) {
       showToastMessage('Only the Treasurer or Assistant Treasurer may record income or expenses.', 'error');
       return;
@@ -2714,6 +2725,7 @@ export default function App() {
     };
     const updated = [newTx, ...transactions];
     setTransactions(updated);
+    appDataRef.current.transactions = updated;
     updateStorage('bafa_transactions', updated);
 
     // If this expense is an association asset purchase, automatically create or restock
@@ -2789,7 +2801,20 @@ export default function App() {
     if (newTx.fundSource) {
       updatedFunds = computeFundBalances(funds, updated);
       setFunds(updatedFunds);
+      appDataRef.current.funds = updatedFunds;
       updateStorage('bafa_funds', updatedFunds);
+    }
+
+    if (txOptions?.skipCloudPush) {
+      if (!isOnline) {
+        addToSyncQueue('create', 'transaction', newTx);
+      }
+      return {
+        transactions: updated,
+        ...(updatedFunds ? { funds: updatedFunds } : {}),
+        ...(updatedInventory ? { inventory: updatedInventory } : {}),
+        ...(updatedProducts ? { products: updatedProducts } : {})
+      };
     }
 
     if (isOnline) {
@@ -2812,6 +2837,12 @@ export default function App() {
     } else {
       addToSyncQueue('create', 'transaction', newTx);
     }
+    return {
+      transactions: updated,
+      ...(updatedFunds ? { funds: updatedFunds } : {}),
+      ...(updatedInventory ? { inventory: updatedInventory } : {}),
+      ...(updatedProducts ? { products: updatedProducts } : {})
+    };
   };
 
   const handleAddFund = (fundData: Omit<OrganizationFund, 'id' | 'lastUpdated'>) => {
@@ -3231,12 +3262,13 @@ export default function App() {
       livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     const projectLabel = expData.produce || 'AFA IGP';
     const stageLabel = expData.stage && expData.stage !== 'General' ? ` • ${expData.stage}` : '';
-    // Also register in general ledger for complete co-op records!
-    handleAddTransaction({
+    // Register linked general ledger entry and push both atomically in a single cloud transaction
+    const txSync = handleAddTransaction({
       type: 'expense',
       category: `${projectLabel} Project`,
       amount: expData.amount,
@@ -3245,12 +3277,16 @@ export default function App() {
       fundSource: expData.fundSource,
       fundChannel: expData.fundChannel || 'cash',
       recordedBy: officerLabel
-    });
+    }, { skipCloudPush: true });
 
     if (isOnline) {
       logAction('Recorded IGP Expense', `Logged PHP ${newExp.amount.toLocaleString()} expense for ${projectLabel} ("${newExp.category}"${stageLabel})`);
       showToastMessage(`${projectLabel} expense recorded and linked to general ledger.`);
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'IGP Expense' });
+      pushAllDataToCloud({
+        livestockIgp: updatedState,
+        ...(txSync ? { financialTransactions: txSync.transactions } : {}),
+        ...(txSync?.funds ? { funds: txSync.funds } : {})
+      }, { silent: false, source: 'IGP Expense' });
     } else {
       addToSyncQueue('create', 'livestock_expense', newExp);
     }
@@ -3274,12 +3310,13 @@ export default function App() {
       livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     const projectLabel = saleData.produce || 'AFA IGP';
     const stageLabel = saleData.stage && saleData.stage !== 'General' ? ` (${saleData.stage})` : '';
-    // Also register in general ledger for complete co-op records!
-    handleAddTransaction({
+    // Register linked general ledger entry and push both atomically in a single cloud transaction
+    const txSync = handleAddTransaction({
       type: 'income',
       category: `${projectLabel} Project`,
       amount: saleData.revenue,
@@ -3288,12 +3325,16 @@ export default function App() {
       fundSource: saleData.fundSource,
       fundChannel: saleData.fundChannel || 'cash',
       recordedBy: officerLabel
-    });
+    }, { skipCloudPush: true });
 
     if (isOnline) {
       logAction('Recorded IGP Revenue', `Recorded PHP ${newSale.revenue.toLocaleString()} revenue for ${projectLabel}${stageLabel}`);
       showToastMessage(`${projectLabel} revenue of PHP ${newSale.revenue.toLocaleString()} recorded and linked to general ledger.`);
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'IGP Revenue' });
+      pushAllDataToCloud({
+        livestockIgp: updatedState,
+        ...(txSync ? { financialTransactions: txSync.transactions } : {}),
+        ...(txSync?.funds ? { funds: txSync.funds } : {})
+      }, { silent: false, source: 'IGP Revenue' });
     } else {
       addToSyncQueue('create', 'livestock_sale', newSale);
     }
@@ -3307,6 +3348,7 @@ export default function App() {
       livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3327,6 +3369,7 @@ export default function App() {
       livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3346,6 +3389,7 @@ export default function App() {
       livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3366,6 +3410,7 @@ export default function App() {
       livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3872,12 +3917,13 @@ export default function App() {
       produces: Array.from(new Set([...(livestockIgp.produces || []), cleanName]))
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
       logAction('Added AFA IGP Project', `Added current IGP project: "${cleanName}"`);
       showToastMessage(`Successfully added IGP project: "${cleanName}"`, 'success');
-      pushAllDataToCloud({ livestockIgp: { produces: updatedState.produces } as unknown as LivestockIgpState }, { silent: true, source: 'Added AFA IGP Project' });
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Added AFA IGP Project' });
     }
   };
 
