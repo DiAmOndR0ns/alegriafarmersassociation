@@ -224,7 +224,7 @@ export function gradeCodeToEggSize(code: unknown): EggSize | undefined {
 export function inferIgpProjectType(name: string): string {
   const lower = (name || '').toLowerCase();
   if (/poultry|rtl|manok|chicken|egg|layer/.test(lower)) return 'poultry';
-  if (/swine|hog|baboy/.test(lower)) return 'swine';
+  if (/swine|hog|baboy|pig/.test(lower)) return 'swine';
   if (/cattle|baka/.test(lower)) return 'cattle';
   if (/goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish/.test(lower)) return 'livestock';
   if (/rental|lingkoranan|sako/.test(lower)) return 'rental';
@@ -4265,7 +4265,8 @@ async function saveIgpProjectHandlers(
       INSERT INTO igp_project_handlers(
         id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes
       )
-      VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+      WHERE EXISTS (SELECT 1 FROM members WHERE id = $3)
       ON CONFLICT (id) DO UPDATE SET
         produce = EXCLUDED.produce,
         member_id = EXCLUDED.member_id,
@@ -5720,7 +5721,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         SET fund_id = f.id
         FROM organization_funds f
         WHERE t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
-          AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)))
+          AND (
+            lower(trim(t.fund_source)) = lower(trim(f.id))
+            OR lower(trim(t.fund_source)) = lower(trim(f.code))
+            OR lower(trim(t.fund_source)) = lower(trim(f.name))
+            OR lower(trim(t.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+          )
           AND (t.fund_id IS DISTINCT FROM f.id);
       `);
       await client.query(`
@@ -5728,7 +5734,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         SET fund_id = f.id
         FROM organization_funds f
         WHERE t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
-          AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)))
+          AND (
+            lower(trim(t.fund_source)) = lower(trim(f.id))
+            OR lower(trim(t.fund_source)) = lower(trim(f.code))
+            OR lower(trim(t.fund_source)) = lower(trim(f.name))
+            OR lower(trim(t.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+          )
           AND (t.fund_id IS DISTINCT FROM f.id);
       `);
     }

@@ -833,7 +833,7 @@ export default function App() {
               const syncedMembershipYearSnapshots: MembershipYearSnapshot[] = Array.isArray(res.data.membershipYearSnapshots)
                 ? res.data.membershipYearSnapshots as MembershipYearSnapshot[]
                 : (storedMembershipYearSnapshots || []);
-              const hasPendingLivestockChanges = storedPendingCloudSync || hasQueuedEntity('livestock_expense', 'livestock_sale', 'livestock_harvest', 'egg_harvest');
+              const hasPendingLivestockChanges = storedPendingCloudSync || hasQueuedEntity('livestock_expense', 'livestock_sale', 'livestock_harvest', 'egg_harvest', 'livestock_mortality', 'igp_project_handler');
               const syncedLivestockIgp = hasPendingLivestockChanges && storedLivestockIgp
                 ? storedLivestockIgp
                 : res.data.livestockIgp || storedLivestockIgp || INITIAL_LIVESTOCK_IGP;
@@ -1388,8 +1388,22 @@ export default function App() {
       const overrideHasEntries = overrides !== undefined
         && Object.keys(overrides).some(key => (overrides as Record<string, unknown>)[key] !== undefined);
       const canWriteSystemLogs = senderRole !== '' && senderRole !== 'member';
+      const recentSystemLogs = (() => {
+        const allLogs = appDataRef.current.logs || [];
+        const pendingLogs = allLogs.filter(l => l.syncStatus === 'pending');
+        const headLogs = allLogs.slice(0, 50);
+        const seen = new Set<string>();
+        const combined: SystemLog[] = [];
+        for (const item of [...pendingLogs, ...headLogs]) {
+          if (item?.id && !seen.has(item.id)) {
+            seen.add(item.id);
+            combined.push(item);
+          }
+        }
+        return combined;
+      })();
       const effectiveOverrides = overrideHasEntries && canWriteSystemLogs && overrides?.systemLogs === undefined
-        ? { ...overrides, systemLogs: appDataRef.current.logs }
+        ? { ...overrides, systemLogs: recentSystemLogs }
         : overrides;
       const snap = overrideHasEntries
         ? {
@@ -1422,19 +1436,87 @@ export default function App() {
         role: currentUser?.role
       });
 
-      const res = await fetch('/api/sync/push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload)
-      });
+      // Split oversized sync payloads (e.g. full snapshots carrying many base64 photos)
+      // into sequential under-limit chunks so /api/sync/push never hits HTTP 413.
+      const MAX_PUSH_BYTES = 2_500_000;
+      const utf8ByteLength = (text: string) =>
+        typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(text).length : text.length * 2;
+      const buildPushChunks = (fullPayload: Record<string, unknown>): Record<string, unknown>[] => {
+        const serialized = JSON.stringify(fullPayload);
+        if (utf8ByteLength(serialized) <= MAX_PUSH_BYTES) return [fullPayload];
 
-      if (res.status === 401) {
-        handleSessionExpired();
-        return false;
+        const chunks: Record<string, unknown>[] = [];
+        const baseFlags: Record<string, unknown> = {};
+        for (const flagKey of ['presidentApprovalOnly', 'auditorReviewOnly', 'appendEggHarvests', 'appendMortalityLogs']) {
+          if (flagKey in fullPayload) baseFlags[flagKey] = fullPayload[flagKey];
+        }
+        let currentChunk: Record<string, unknown> = { ...baseFlags };
+        let currentSize = utf8ByteLength(JSON.stringify(currentChunk));
+
+        const flushChunk = () => {
+          if (Object.keys(currentChunk).length > Object.keys(baseFlags).length) {
+            chunks.push(currentChunk);
+            currentChunk = { ...baseFlags };
+            currentSize = utf8ByteLength(JSON.stringify(currentChunk));
+          }
+        };
+
+        for (const [key, value] of Object.entries(fullPayload)) {
+          if (key in baseFlags || value === undefined) continue;
+          const entryChunk = { ...baseFlags, [key]: value };
+          const entrySize = utf8ByteLength(JSON.stringify(entryChunk));
+
+          if (entrySize <= MAX_PUSH_BYTES) {
+            if (currentSize + entrySize > MAX_PUSH_BYTES) {
+              flushChunk();
+            }
+            currentChunk[key] = value;
+            currentSize = utf8ByteLength(JSON.stringify(currentChunk));
+          } else if (Array.isArray(value)) {
+            flushChunk();
+            let slice: unknown[] = [];
+            for (const item of value) {
+              const candidate = [...slice, item];
+              const candidateSize = utf8ByteLength(JSON.stringify({ ...baseFlags, [key]: candidate }));
+              if (slice.length > 0 && candidateSize > MAX_PUSH_BYTES) {
+                chunks.push({ ...baseFlags, [key]: slice });
+                slice = [item];
+              } else {
+                slice = candidate;
+              }
+            }
+            if (slice.length > 0) {
+              chunks.push({ ...baseFlags, [key]: slice });
+            }
+          } else {
+            flushChunk();
+            chunks.push(entryChunk);
+          }
+        }
+        flushChunk();
+        return chunks.length > 0 ? chunks : [fullPayload];
+      };
+
+      const pushChunks = buildPushChunks(payload);
+      let res: Response | null = null;
+      let result: any = null;
+      for (const chunk of pushChunks) {
+        res = await fetch('/api/sync/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(chunk)
+        });
+        if (res.status === 401) {
+          handleSessionExpired();
+          return false;
+        }
+        result = await res.json().catch(() => ({ success: false, message: `Sync failed (${res?.status || 'network'}).` }));
+        if (!res.ok || !result?.success || result?.offlineMode) {
+          break;
+        }
       }
-      const result = await res.json();
-      if (res.ok && result?.success && !result?.offlineMode) {
+      if (res && res.ok && result?.success && !result?.offlineMode) {
         if (!tracksFullSnapshot) {
           // Scoped pushes (auditorReview / presidentApproval / eggHarvests / roleUpdate)
           // still represent a completed write. Recompute the pending flag from the
@@ -1494,7 +1576,7 @@ export default function App() {
         }
         return true;
       }
-      if (!res.ok) {
+      if (res && !res.ok) {
         console.warn(`[Cloud DB Sync Rejected] ${res.status}: ${result?.message || 'Unable to sync state.'}`);
         // Retry transient server errors (5xx/429) for scoped writes instead of dropping them silently.
         if (res.status >= 500 || res.status === 429) {
@@ -2640,6 +2722,7 @@ export default function App() {
     txData: Omit<FinancialTransaction, 'id' | 'auditedStatus'>,
     txOptions?: { skipCloudPush?: boolean }
   ): {
+    transaction: FinancialTransaction;
     transactions: FinancialTransaction[];
     funds?: OrganizationFund[];
     inventory?: InventoryItem[];
@@ -2810,6 +2893,7 @@ export default function App() {
         addToSyncQueue('create', 'transaction', newTx);
       }
       return {
+        transaction: newTx,
         transactions: updated,
         ...(updatedFunds ? { funds: updatedFunds } : {}),
         ...(updatedInventory ? { inventory: updatedInventory } : {}),
@@ -2827,7 +2911,7 @@ export default function App() {
       );
       pushAllDataToCloud(
         {
-          financialTransactions: updated,
+          financialTransactions: [newTx],
           ...(updatedFunds ? { funds: updatedFunds } : {}),
           ...(updatedInventory ? { inventory: updatedInventory } : {}),
           ...(updatedProducts ? { products: updatedProducts } : {})
@@ -2838,6 +2922,7 @@ export default function App() {
       addToSyncQueue('create', 'transaction', newTx);
     }
     return {
+      transaction: newTx,
       transactions: updated,
       ...(updatedFunds ? { funds: updatedFunds } : {}),
       ...(updatedInventory ? { inventory: updatedInventory } : {}),
@@ -3284,7 +3369,7 @@ export default function App() {
       showToastMessage(`${projectLabel} expense recorded and linked to general ledger.`);
       pushAllDataToCloud({
         livestockIgp: updatedState,
-        ...(txSync ? { financialTransactions: txSync.transactions } : {}),
+        ...(txSync ? { financialTransactions: [txSync.transaction] } : {}),
         ...(txSync?.funds ? { funds: txSync.funds } : {})
       }, { silent: false, source: 'IGP Expense' });
     } else {
@@ -3332,7 +3417,7 @@ export default function App() {
       showToastMessage(`${projectLabel} revenue of PHP ${newSale.revenue.toLocaleString()} recorded and linked to general ledger.`);
       pushAllDataToCloud({
         livestockIgp: updatedState,
-        ...(txSync ? { financialTransactions: txSync.transactions } : {}),
+        ...(txSync ? { financialTransactions: [txSync.transaction] } : {}),
         ...(txSync?.funds ? { funds: txSync.funds } : {})
       }, { silent: false, source: 'IGP Revenue' });
     } else {
@@ -3898,9 +3983,9 @@ export default function App() {
       }
       showToastMessage(`Recorded ${qty} head(s) mortality in ${newEntry.produce}. Live headcount updated automatically.`, 'warning');
       if (isTreasurerAuthorized(currentUser?.role)) {
-        pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Livestock Mortality' });
+        pushAllDataToCloud({ livestockIgp: updatedState }, { silent: false, source: 'Livestock Mortality' });
       } else {
-        pushAllDataToCloud({ mortalityLogs: updatedMortalities }, { silent: true, scope: 'mortalityLogs', source: 'Livestock Mortality' });
+        pushAllDataToCloud({ mortalityLogs: updatedMortalities }, { silent: false, scope: 'mortalityLogs', source: 'Livestock Mortality' });
       }
     } else {
       addToSyncQueue('create', 'livestock_mortality', newEntry);

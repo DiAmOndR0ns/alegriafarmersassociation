@@ -313,8 +313,8 @@ export function separateEggHarvestsFromFinancialState(
   const isMember = normalizedRole === 'member';
   // Auditor verification is final for daily egg harvests (no separate President sign-off).
   const mayUpdateEggWorkflow = normalizedRole === 'auditor';
-  const mayManageMortalityLogs = normalizedRole === 'auditor' || normalizedRole === 'president' ||
-    normalizedRole === 'vice_president';
+  // Any authenticated officer or member may append finalized mortality logs (append-only; never deleted).
+  const mayManageMortalityLogs = normalizedRole.length > 0;
 
   for (const key of ['transactions', 'financialTransactions', 'funds', 'organizationFunds', 'livestockIgp']) {
     delete safeState[key];

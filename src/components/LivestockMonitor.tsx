@@ -74,7 +74,7 @@ const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 const isRental = (p: string) => /rental|lingkoranan|sako/i.test(p);
 
-const isSwineProject = (p: string) => /swine|hog|baboy/i.test(p);
+const isSwineProject = (p: string) => /swine|hog|baboy|pig/i.test(p);
 const isCattleProject = (p: string) => /cattle|baka/i.test(p);
 const isPoultryProject = (p: string) => /poultry|rtl|manok|chicken|egg|layer/i.test(p);
 const isLivestockProject = (p: string) =>
