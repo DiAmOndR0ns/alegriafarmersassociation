@@ -3659,17 +3659,37 @@ async function saveEntity(
   const activeRows = rows.filter((row) => row?.id && !mapping.deletedIds.has(row.id));
   if (activeRows.length === 0) return;
 
+  // Deduplicate by id (last occurrence wins) so multi-row INSERT ... ON CONFLICT DO UPDATE
+  // never hits PostgreSQL's "ON CONFLICT DO UPDATE command cannot affect row a second time".
+  const dedupedById = new Map<string, any>();
+  for (const row of activeRows) {
+    dedupedById.set(String(row.id), row);
+  }
+  const uniqueRows = Array.from(dedupedById.values());
+
   const columns = ['id', ...mapping.fields.map(([column]) => column)];
-  const placeholders = columns.map((_, index) => `$${index + 1} `);
+  const colCount = columns.length;
   const updates = columns.slice(1).map((column) =>
     mapping.table === 'users' && column === 'password'
       ? `password = CASE WHEN EXCLUDED.password IS NOT NULL AND EXCLUDED.password != '' THEN EXCLUDED.password ELSE users.password END`
-      : `${column} = EXCLUDED.${column} `
+      : `${column} = EXCLUDED.${column}`
   );
-  const query = `INSERT INTO ${mapping.table} (${columns.join(', ')}) VALUES(${placeholders.join(', ')}) ON CONFLICT (id) DO UPDATE SET ${updates.join(', ')} `;
-
-  for (const row of activeRows) {
-    const values = [row.id, ...mapping.fields.map(([, , transform]) => transform(row, row))];
+  // Batch rows into multi-row VALUES chunks (safe well below Postgres's 65,535 param limit)
+  // so 20+ rows commit in 1 network round-trip (~200ms) instead of 20+ sequential hops (~4s+).
+  const batchSize = Math.max(1, Math.min(100, Math.floor(10000 / Math.max(1, colCount))));
+  for (let start = 0; start < uniqueRows.length; start += batchSize) {
+    const batch = uniqueRows.slice(start, start + batchSize);
+    const values: any[] = [];
+    const valueTuples: string[] = [];
+    for (const row of batch) {
+      const rowValues = [row.id, ...mapping.fields.map(([, , transform]) => transform(row, row))];
+      const placeholders = rowValues.map((val) => {
+        values.push(val);
+        return `$${values.length}`;
+      });
+      valueTuples.push(`(${placeholders.join(', ')})`);
+    }
+    const query = `INSERT INTO ${mapping.table} (${columns.join(', ')}) VALUES ${valueTuples.join(', ')} ON CONFLICT (id) DO UPDATE SET ${updates.join(', ')}`;
     await client.query(query, values);
   }
 }
@@ -4222,6 +4242,14 @@ async function saveIgpMortalities(
   mortalities: LivestockMortalityLog[]
 ) {
   // Mortality records are finalized upon creation (append-only; never deleted or overwritten).
+  const ids: string[] = [];
+  const produces: string[] = [];
+  const stages: string[] = [];
+  const dates: Array<string | null> = [];
+  const quantities: number[] = [];
+  const causes: Array<string | null> = [];
+  const notesList: Array<string | null> = [];
+  const recordedBys: string[] = [];
   for (const entry of mortalities) {
     if (typeof entry?.id !== 'string' || !entry.id.trim()) {
       throw new Error('Cannot sync IGP mortality log without a valid id');
@@ -4229,23 +4257,26 @@ async function saveIgpMortalities(
     const produce = cleanText(entry.produce, 200) || 'Poultry Raising (RTL)';
     const qty = Math.max(0, Math.floor(cleanNumber(entry.quantity)));
     if (qty <= 0) continue;
-    await client.query(`
-      INSERT INTO afa_igp_mortalities(
-        id, produce, stage, date, quantity, cause, notes, recorded_by
-      )
-      VALUES($1, $2, $3, $4, $5, $6, $7, $8)
-      ON CONFLICT (id) DO NOTHING;
-    `, [
-      entry.id,
-      produce,
-      cleanText(entry.stage, 100) || 'General',
-      cleanDateString(entry.date, 50),
-      qty,
-      cleanText(entry.cause, 200),
-      cleanText(entry.notes, 2000),
-      cleanText(entry.recordedBy, 200) || 'Officer'
-    ]);
+    ids.push(entry.id);
+    produces.push(produce);
+    stages.push(cleanText(entry.stage, 100) || 'General');
+    dates.push(cleanDateString(entry.date, 50));
+    quantities.push(qty);
+    causes.push(cleanText(entry.cause, 200));
+    notesList.push(cleanText(entry.notes, 2000));
+    recordedBys.push(cleanText(entry.recordedBy, 200) || 'Officer');
   }
+  if (ids.length === 0) return;
+  await client.query(`
+    INSERT INTO afa_igp_mortalities(
+      id, produce, stage, date, quantity, cause, notes, recorded_by
+    )
+    SELECT * FROM unnest(
+      $1::varchar[], $2::text[], $3::text[], $4::varchar[],
+      $5::integer[], $6::text[], $7::text[], $8::text[]
+    )
+    ON CONFLICT (id) DO NOTHING;
+  `, [ids, produces, stages, dates, quantities, causes, notesList, recordedBys]);
 }
 
 async function saveIgpProjectHandlers(
@@ -4304,6 +4335,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
   try {
     console.log('[DB DEBUG] Starting transaction...');
     await client.query('BEGIN');
+    await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
 
     // Track all deleted IDs across entities so they are NEVER re-inserted in this transaction
     const deletedUserIds = new Set<string>();
@@ -4586,54 +4618,70 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       console.log('[DB DEBUG] Users saved');
     }
 
-    // 2. Members (filtered to never re-insert deleted members)
+    // 2. Members (filtered to never re-insert deleted members; batched in deterministic id order)
     if (state.members && Array.isArray(state.members)) {
-      const activeMembers = state.members.filter((m: any) => !deletedMemberIds.has(m.id));
+      const dedupedMembers = new Map<string, any>();
+      for (const m of state.members) {
+        if (!m || typeof m.id !== 'string' || !m.id || deletedMemberIds.has(m.id)) continue;
+        if (!cleanText(m.name, 200)) continue;
+        dedupedMembers.set(m.id, m);
+      }
+      const activeMembers = Array.from(dedupedMembers.values()).sort((a, b) => String(a.id).localeCompare(String(b.id)));
       console.log('[DB DEBUG] Saving', activeMembers.length, 'members...');
-      for (const m of activeMembers) {
-        if (!m || typeof m.id !== 'string' || !m.id) continue;
-        const memberName = cleanText(m.name, 200);
-        if (!memberName) continue;
-        const cleanMemberIdNum = cleanText(m.memberIdNumber, 100);
-        const hasIssuedId = Boolean(
-          cleanMemberIdNum &&
-          cleanMemberIdNum.trim() !== '' &&
-          !/^pending\b/i.test(cleanMemberIdNum.trim())
-        );
-        const rawInactiveReason = m.inactiveReason ? cleanText(m.inactiveReason, 500) : null;
-        const isOnboardingReason =
-          !rawInactiveReason ||
-          rawInactiveReason === 'Unpaid dues' ||
-          rawInactiveReason === 'Pending Secretary Approval' ||
-          rawInactiveReason === 'Awaiting Treasurer Fee';
-        const effectiveMemberStatus =
-          hasIssuedId && isOnboardingReason
-            ? 'Active'
-            : (m.status === 'Inactive' ? 'Inactive' : 'Active');
+      const MEMBER_BATCH_SIZE = 100;
+      for (let start = 0; start < activeMembers.length; start += MEMBER_BATCH_SIZE) {
+        const batch = activeMembers.slice(start, start + MEMBER_BATCH_SIZE);
+        const values: any[] = [];
+        const tuples: string[] = [];
+        for (const m of batch) {
+          const memberName = cleanText(m.name, 200)!;
+          const cleanMemberIdNum = cleanText(m.memberIdNumber, 100);
+          const hasIssuedId = Boolean(
+            cleanMemberIdNum &&
+            cleanMemberIdNum.trim() !== '' &&
+            !/^pending\b/i.test(cleanMemberIdNum.trim())
+          );
+          const rawInactiveReason = m.inactiveReason ? cleanText(m.inactiveReason, 500) : null;
+          const isOnboardingReason =
+            !rawInactiveReason ||
+            rawInactiveReason === 'Unpaid dues' ||
+            rawInactiveReason === 'Pending Secretary Approval' ||
+            rawInactiveReason === 'Awaiting Treasurer Fee';
+          const effectiveMemberStatus =
+            hasIssuedId && isOnboardingReason
+              ? 'Active'
+              : (m.status === 'Inactive' ? 'Inactive' : 'Active');
+          const rowValues = [
+            m.id, memberName, cleanText(m.farmLocation, 200),
+            cleanTextList(m.primaryCrops), cleanText(m.contactNumber, 50), effectiveMemberStatus,
+            cleanDateString(m.joinedDate, 50), cleanMemberIdNum, cleanText(m.rsbsaNumber, 100),
+            Boolean(m.isRsbsaRegistered), safeImageUrl(m.avatarUrl), cleanText(m.gender, 20),
+            cleanDateString(m.birthDate, 50)
+          ];
+          const placeholders = rowValues.map((val) => {
+            values.push(val);
+            return `$${values.length}`;
+          });
+          tuples.push(`(${placeholders.join(', ')}, 'Confirmed')`);
+        }
         await client.query(`
           INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, registration_status)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'Confirmed')
+          VALUES ${tuples.join(', ')}
           ON CONFLICT (id) DO UPDATE SET
-  name = EXCLUDED.name,
-    farm_location = EXCLUDED.farm_location,
-    primary_crops = EXCLUDED.primary_crops,
-    contact_number = EXCLUDED.contact_number,
-    status = EXCLUDED.status,
-    joined_date = EXCLUDED.joined_date,
-    member_id_number = EXCLUDED.member_id_number,
-    rsbsa_number = EXCLUDED.rsbsa_number,
-    is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
-    avatar_url = EXCLUDED.avatar_url,
-    gender = EXCLUDED.gender,
-    birth_date = EXCLUDED.birth_date,
-    registration_status = 'Confirmed';
-  `, [
-          m.id, memberName, cleanText(m.farmLocation, 200),
-          cleanTextList(m.primaryCrops), cleanText(m.contactNumber, 50), effectiveMemberStatus,
-          cleanDateString(m.joinedDate, 50), cleanMemberIdNum, cleanText(m.rsbsaNumber, 100),
-          Boolean(m.isRsbsaRegistered), safeImageUrl(m.avatarUrl), cleanText(m.gender, 20),
-          cleanDateString(m.birthDate, 50)
-        ]);
+            name = EXCLUDED.name,
+            farm_location = EXCLUDED.farm_location,
+            primary_crops = EXCLUDED.primary_crops,
+            contact_number = EXCLUDED.contact_number,
+            status = EXCLUDED.status,
+            joined_date = EXCLUDED.joined_date,
+            member_id_number = EXCLUDED.member_id_number,
+            rsbsa_number = EXCLUDED.rsbsa_number,
+            is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
+            avatar_url = EXCLUDED.avatar_url,
+            gender = EXCLUDED.gender,
+            birth_date = EXCLUDED.birth_date,
+            registration_status = 'Confirmed';
+        `, values);
       }
       await client.query(`
         UPDATE users u
@@ -5129,13 +5177,15 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         await saveIgpProjectHandlers(client, state.livestockIgp.projectHandlers);
       }
       if (eggHarvests && eggHarvests.length > 0) await saveIgpHarvests(client, eggHarvests);
-      await client.query(`UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
-      await client.query(`UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
-      await client.query(`UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
-      await client.query(`UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
-      await client.query(`UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
-      await client.query(`UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
-      await client.query(`UPDATE afa_igp_sales t SET egg_grade_code = g.code FROM egg_grades g WHERE t.egg_size IS NOT NULL AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code) AND (t.egg_grade_code IS DISTINCT FROM g.code);`);
+      await client.query(`
+        UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_sales t SET egg_grade_code = g.code FROM egg_grades g WHERE t.egg_size IS NOT NULL AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code) AND (t.egg_grade_code IS DISTINCT FROM g.code);
+      `);
       console.log('[DB DEBUG] AFA IGP state saved');
     }
 
@@ -5189,30 +5239,42 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       }
     }
 
-    // 6. System Logs
+    // 6. System Logs (batched in 1 round-trip via unnest instead of N sequential inserts)
     const logList = state.systemLogs || state.logs;
     if (logList && Array.isArray(logList)) {
-      console.log('[DB DEBUG] Saving', logList.length, 'system logs...');
+      const dedupedLogs = new Map<string, any>();
       for (const lg of logList) {
         if (!lg || typeof lg.id !== 'string' || !lg.id) continue;
+        dedupedLogs.set(lg.id, lg);
+      }
+      const uniqueLogs = Array.from(dedupedLogs.values());
+      console.log('[DB DEBUG] Saving', uniqueLogs.length, 'system logs...');
+      if (uniqueLogs.length > 0) {
         await client.query(`
           INSERT INTO system_logs(id, timestamp, user_name, role, action, details, sync_status, hash, previous_hash)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          SELECT * FROM unnest(
+            $1::varchar[], $2::varchar[], $3::text[], $4::varchar[],
+            $5::text[], $6::text[], $7::varchar[], $8::text[], $9::text[]
+          )
           ON CONFLICT (id) DO UPDATE SET
-  timestamp = EXCLUDED.timestamp,
-    user_name = EXCLUDED.user_name,
-    role = EXCLUDED.role,
-    action = EXCLUDED.action,
-    details = EXCLUDED.details,
-    sync_status = EXCLUDED.sync_status,
-    hash = EXCLUDED.hash,
-    previous_hash = EXCLUDED.previous_hash;
-  `, [
-          lg.id, cleanDateString(lg.timestamp, 100), cleanText((lg as any).user || (lg as any).userName, 200) || 'Officer',
-          cleanText(lg.role, 50), cleanText(lg.action, 300), cleanText(lg.details, 4000),
-          lg.syncStatus === 'pending' ? 'pending' : 'synced',
-          /^[a-f0-9]{64}$/i.test(String(lg.hash || '')) ? String(lg.hash) : null,
-          /^[a-f0-9]{1,64}$/i.test(String(lg.previousHash || '')) ? String(lg.previousHash) : null
+            timestamp = EXCLUDED.timestamp,
+            user_name = EXCLUDED.user_name,
+            role = EXCLUDED.role,
+            action = EXCLUDED.action,
+            details = EXCLUDED.details,
+            sync_status = EXCLUDED.sync_status,
+            hash = EXCLUDED.hash,
+            previous_hash = EXCLUDED.previous_hash;
+        `, [
+          uniqueLogs.map((lg) => lg.id),
+          uniqueLogs.map((lg) => cleanDateString(lg.timestamp, 100)),
+          uniqueLogs.map((lg) => cleanText((lg as any).user || (lg as any).userName, 200) || 'Officer'),
+          uniqueLogs.map((lg) => cleanText(lg.role, 50)),
+          uniqueLogs.map((lg) => cleanText(lg.action, 300)),
+          uniqueLogs.map((lg) => cleanText(lg.details, 4000)),
+          uniqueLogs.map((lg) => (lg.syncStatus === 'pending' ? 'pending' : 'synced')),
+          uniqueLogs.map((lg) => (/^[a-f0-9]{64}$/i.test(String(lg.hash || '')) ? String(lg.hash) : null)),
+          uniqueLogs.map((lg) => (/^[a-f0-9]{1,64}$/i.test(String(lg.previousHash || '')) ? String(lg.previousHash) : null))
         ]);
       }
       console.log('[DB DEBUG] System logs saved');

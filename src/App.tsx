@@ -1391,7 +1391,7 @@ export default function App() {
       const recentSystemLogs = (() => {
         const allLogs = appDataRef.current.logs || [];
         const pendingLogs = allLogs.filter(l => l.syncStatus === 'pending');
-        const headLogs = allLogs.slice(0, 50);
+        const headLogs = allLogs.slice(0, 5);
         const seen = new Set<string>();
         const combined: SystemLog[] = [];
         for (const item of [...pendingLogs, ...headLogs]) {
