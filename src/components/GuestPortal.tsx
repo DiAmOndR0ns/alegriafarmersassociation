@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { resolveBoardMemberNames, resolveOfficerName, resolveOfficerRoster } from '../utils/officers';
 import { downloadBlobFile } from '../utils/htmlEscape';
+import { hasAttachedImage } from '../utils/imageUpload';
 import {
   EGG_SIZES,
   EGG_SIZE_SHORT_LABELS,
@@ -1003,6 +1004,23 @@ export default function GuestPortal({
                         </div>
                       </div>
 
+                      {hasAttachedImage(act.imageUrl) && (
+                        <div className="overflow-hidden rounded-2xl border border-[#D5CFC1] bg-[#FAF8F5]">
+                          <img
+                            src={act.imageUrl}
+                            alt={`${act.title} documentation photo`}
+                            className="w-full h-48 object-cover"
+                          />
+                        </div>
+                      )}
+
+                      {act.documentedNotes && (
+                        <div className="rounded-2xl bg-[#F4FBF6] border border-[#CBE4D2] px-4 py-3 text-sm text-[#1E3A2F] leading-relaxed">
+                          <strong className="block text-xs uppercase tracking-wider text-[#1B4332] mb-1">Documentation Notes</strong>
+                          {act.documentedNotes}
+                        </div>
+                      )}
+
                       <div className="space-y-3 pt-3 border-t border-[#E3EFE6]">
                         <div className="portal-meta flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm font-semibold text-[#354B40]">
                           <span className="inline-flex items-center gap-1.5">
@@ -1013,6 +1031,12 @@ export default function GuestPortal({
                             <MapPin className="w-4 h-4 text-[#C2410C] shrink-0" aria-hidden="true" />
                             <span>{act.location}</span>
                           </span>
+                          {typeof act.attendeesCount === 'number' && act.attendeesCount > 0 && (
+                            <span className="inline-flex items-center gap-1.5 text-[#1B4332]">
+                              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>{act.attendeesCount} attendees</span>
+                            </span>
+                          )}
                         </div>
                         {act.targetAudience && (
                           <p className="portal-meta text-sm font-semibold text-[#455C50]">

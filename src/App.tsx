@@ -3617,7 +3617,7 @@ export default function App() {
     if (isOnline) {
       logAction('Scheduled Activity', `Created association activity & announcement: "${activity.title}" scheduled for ${activity.scheduledDate || activity.dateScheduled}`);
       showToastMessage(`Published new activity and announcement "${activity.title}"!`, 'success');
-      pushAllDataToCloud({ activities: updated, announcements: updatedAnnouncements }, { silent: true });
+      pushAllDataToCloud({ activities: [activity], announcements: [linkedAnnouncement] }, { silent: false, source: 'Activity Scheduled' });
     } else {
       addToSyncQueue('create', 'activity', activity);
       addToSyncQueue('create', 'announcement', linkedAnnouncement);
@@ -3627,6 +3627,7 @@ export default function App() {
   const handleUpdateActivity = (updatedAct: AssociationActivity) => {
     const updated = activities.map(a => a.id === updatedAct.id ? updatedAct : a);
     setActivities(updated);
+    appDataRef.current.activities = updated;
     updateStorage('bafa_activities', updated);
 
     const linkedAnnId = `ann-act-${updatedAct.id}`;
@@ -3636,12 +3637,13 @@ export default function App() {
       ? announcements.map(a => a.id === linkedAnnId ? syncedAnnouncement : a)
       : [syncedAnnouncement, ...announcements];
     setAnnouncements(updatedAnnouncements);
+    appDataRef.current.announcements = updatedAnnouncements;
     updateStorage('bafa_announcements', updatedAnnouncements);
 
     if (isOnline) {
       logAction('Updated Activity', `Updated activity & announcement for "${updatedAct.title}"`);
       showToastMessage(`Updated activity and announcement "${updatedAct.title}"!`, 'success');
-      pushAllDataToCloud({ activities: updated, announcements: updatedAnnouncements }, { silent: true });
+      pushAllDataToCloud({ activities: [updatedAct], announcements: [syncedAnnouncement] }, { silent: false, source: 'Activity Updated' });
     } else {
       addToSyncQueue('update', 'activity', updatedAct);
       addToSyncQueue(existingAnn ? 'update' : 'create', 'announcement', syncedAnnouncement);

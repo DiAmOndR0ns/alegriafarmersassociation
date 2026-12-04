@@ -590,7 +590,8 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
             status: 'Scheduled',
             documentedNotes: typeof record.documentedNotes === 'string' ? record.documentedNotes.slice(0, 5000) : undefined,
             attendeesCount: 0,
-            targetAudience: typeof record.targetAudience === 'string' ? record.targetAudience.slice(0, 500) : undefined
+            targetAudience: typeof record.targetAudience === 'string' ? record.targetAudience.slice(0, 500) : undefined,
+            imageUrl: typeof record.imageUrl === 'string' ? record.imageUrl : undefined
           }));
         }
       }

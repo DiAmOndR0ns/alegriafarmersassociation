@@ -82,7 +82,7 @@ export default async function handler(req: any, res: any) {
       pool.query(`
         SELECT id, title, ceb_title, category, scheduled_date, date_scheduled,
                scheduled_time, time_scheduled, location, description, organizer,
-               status, status_reason, target_audience, attendees_count, image_url
+               status, status_reason, documented_notes, target_audience, attendees_count, image_url
         FROM activities
         WHERE lower(coalesce(status, '')) NOT IN ('cancelled', 'canceled', 'postponed')
         ORDER BY coalesce(nullif(scheduled_date, ''), nullif(date_scheduled, '')) DESC NULLS LAST, id DESC
@@ -138,7 +138,8 @@ export default async function handler(req: any, res: any) {
       statusReason: row.status_reason,
       targetAudience: row.target_audience,
       attendeesCount: Number(row.attendees_count || 0),
-      imageUrl: row.image_url
+      imageUrl: row.image_url,
+      ...(row.documented_notes ? { documentedNotes: row.documented_notes } : {})
     }));
 
     return sendResponse(res, 200, {

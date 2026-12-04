@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Announcement, AssociationActivity, AssociationAchievement } from '../types';
+import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
 import { 
   Megaphone, Plus, Trash2, Calendar, Shield, Tag, AlertTriangle, 
   CloudSun, DollarSign, Printer, CheckCircle, Clock, MapPin, 
-  Edit3, FileText, Check, X, Trophy, Archive, ArchiveRestore
+  Edit3, FileText, Check, X, Trophy, Archive, ArchiveRestore,
+  Camera, Users
 } from 'lucide-react';
 
 interface PioViewProps {
@@ -99,6 +101,10 @@ export default function PioView({
   const [actStatusReason, setActStatusReason] = useState('');
   const [actStatusReasonError, setActStatusReasonError] = useState('');
   const [actNotes, setActNotes] = useState('');
+  const [actAttendeesCount, setActAttendeesCount] = useState('');
+  const [actImageUrl, setActImageUrl] = useState('');
+  const [actImageError, setActImageError] = useState('');
+  const [isUploadingActImage, setIsUploadingActImage] = useState(false);
 
   const CATEGORIES = [
     { value: 'General', label: 'General Announcement' },
@@ -151,6 +157,9 @@ export default function PioView({
     setActStatusReason('');
     setActStatusReasonError('');
     setActNotes('');
+    setActAttendeesCount('');
+    setActImageUrl('');
+    setActImageError('');
     setShowAddActivityModal(true);
   };
 
@@ -173,7 +182,31 @@ export default function PioView({
     setActStatusReason(act.statusReason || '');
     setActStatusReasonError('');
     setActNotes(act.documentedNotes || '');
+    setActAttendeesCount(act.attendeesCount && act.attendeesCount > 0 ? String(act.attendeesCount) : '');
+    setActImageUrl(act.imageUrl || '');
+    setActImageError('');
     setShowAddActivityModal(true);
+  };
+
+  const handleActivityImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setActImageError('');
+    setIsUploadingActImage(true);
+    try {
+      const compressed = await compressImageFile(file, {
+        maxWidth: 1000,
+        maxHeight: 750,
+        quality: 0.8,
+        maxDataUrlLength: 240_000
+      });
+      setActImageUrl(compressed);
+    } catch (err: any) {
+      setActImageError(err?.message || 'Unable to process the selected image.');
+    } finally {
+      setIsUploadingActImage(false);
+    }
   };
 
   const handleSaveActivity = (e: React.FormEvent) => {
@@ -184,6 +217,11 @@ export default function PioView({
       setActStatusReasonError('Please provide a reason before saving this status.');
       return;
     }
+
+    const parsedAttendees = actAttendeesCount.trim()
+      ? Math.max(0, Math.floor(Number(actAttendeesCount) || 0))
+      : undefined;
+    const cleanImageUrl = hasAttachedImage(actImageUrl) ? actImageUrl.trim() : undefined;
 
     if (editingActivity) {
       if (postingOnly) return;
@@ -201,6 +239,8 @@ export default function PioView({
         status: actStatus,
         statusReason: ['Postponed', 'Cancelled'].includes(actStatus) ? actStatusReason.trim() : undefined,
         documentedNotes: actNotes,
+        attendeesCount: parsedAttendees,
+        imageUrl: cleanImageUrl,
       });
     } else {
       onAddActivity({
@@ -215,6 +255,8 @@ export default function PioView({
         targetAudience: actAudience,
         status: 'Scheduled',
         documentedNotes: actNotes,
+        attendeesCount: parsedAttendees,
+        imageUrl: cleanImageUrl,
         organizer: activityOrganizerName
       });
     }
@@ -604,6 +646,22 @@ export default function PioView({
 
                     <p className="text-sm text-slate-700 leading-relaxed break-words">{act.description}</p>
 
+                    {hasAttachedImage(act.imageUrl) && (
+                      <div className="relative overflow-hidden rounded-xl border border-[#D5CFC1] bg-[#FAF8F5]">
+                        <img
+                          src={act.imageUrl}
+                          alt={`${act.title} documentation photo`}
+                          className="w-full h-44 object-cover"
+                        />
+                        {act.status === 'Completed' && (
+                          <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-[#1B4332]/90 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-sm">
+                            <Camera className="w-3 h-3" />
+                            <span>Event Documentation</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {act.statusReason && (
                       <p className="rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs leading-relaxed text-orange-900">
                         <strong>{act.status === 'Cancelled' ? 'Cancellation reason:' : 'Postponement reason:'}</strong>{' '}
@@ -615,7 +673,7 @@ export default function PioView({
                       <div className="bg-[#FAF8F5] border-2 border-[#E9E4D9] p-3 rounded-xl space-y-1">
                         <span className="text-[10px] font-black uppercase tracking-wider text-[#4A5F57] flex items-center gap-1">
                           <FileText className="w-3 h-3" />
-                          <span>Notes</span>
+                          <span>Documentation Notes</span>
                         </span>
                         <p className="text-xs text-slate-800 leading-relaxed break-words">{act.documentedNotes}</p>
                       </div>
@@ -624,7 +682,15 @@ export default function PioView({
 
                   <div className="pt-2 border-t border-[#E9E4D9] flex flex-wrap justify-between items-center gap-2 text-[11px] text-[#5D6B54] font-semibold">
                     <span>Organizer: {act.organizer}</span>
-                    <span>Audience: {act.targetAudience || 'AFA Members'}</span>
+                    <div className="flex items-center gap-3">
+                      {typeof act.attendeesCount === 'number' && act.attendeesCount > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[#1B4332] font-bold">
+                          <Users className="w-3 h-3" />
+                          <span>{act.attendeesCount} attendees</span>
+                        </span>
+                      )}
+                      <span>Audience: {act.targetAudience || 'AFA Members'}</span>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -920,17 +986,82 @@ export default function PioView({
                 </div>
 
                 <div className="space-y-1.5">
+                  <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">
+                    Documentation Notes <span className="font-semibold normal-case text-slate-400">(optional)</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    placeholder="Post-event accomplishments, highlights, or agreements..."
+                    value={actNotes}
+                    onChange={(e) => setActNotes(e.target.value)}
+                    className="w-full h-[64px] px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                  {editingActivity && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">
+                        Attendees Count <span className="font-semibold normal-case text-slate-400">(optional)</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={1}
+                        placeholder="e.g., 42"
+                        value={actAttendeesCount}
+                        onChange={(e) => setActAttendeesCount(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors"
+                      />
+                    </div>
+                  )}
+
+                  <div className={`space-y-1.5 ${editingActivity ? '' : 'sm:col-span-2'}`}>
                     <label className="block text-[11px] font-black text-[#4A5F57] uppercase tracking-wider">
-                      Notes <span className="font-semibold normal-case text-slate-400">(optional)</span>
+                      {actStatus === 'Completed' ? 'Concluded Activity Documentation Photo' : 'Activity Photo'}{' '}
+                      <span className="font-semibold normal-case text-slate-400">(optional)</span>
                     </label>
-                    <textarea
-                      rows={2}
-                      placeholder="Results or agreements..."
-                      value={actNotes}
-                      onChange={(e) => setActNotes(e.target.value)}
-                      className="w-full h-[64px] px-3.5 py-2 text-sm bg-[#FAF8F5] border-2 border-[#D5CFC1] rounded-xl text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#2D6A4F] focus:bg-white transition-colors resize-none"
-                    />
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#EAF4EC] text-[#1B4332] border border-[#B7D9BF] hover:bg-[#D8F3DC] transition-colors cursor-pointer">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{isUploadingActImage ? 'Compressing...' : actImageUrl ? 'Replace Photo' : 'Attach Event Photo'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          onChange={handleActivityImageUpload}
+                          disabled={isUploadingActImage}
+                          className="hidden"
+                        />
+                      </label>
+                      {hasAttachedImage(actImageUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActImageUrl('');
+                            setActImageError('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold rounded-xl bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                    {actImageError && (
+                      <p role="alert" className="text-xs font-semibold text-rose-700">{actImageError}</p>
+                    )}
+                    {hasAttachedImage(actImageUrl) && (
+                      <div className="mt-2 overflow-hidden rounded-xl border border-[#D5CFC1] bg-[#FAF8F5]">
+                        <img
+                          src={actImageUrl}
+                          alt="Activity documentation preview"
+                          className="w-full max-h-44 object-cover"
+                        />
+                      </div>
+                    )}
                   </div>
+                </div>
               </div>
 
               {/* FOOTER */}

@@ -29,7 +29,7 @@ import {
   isEggCatalogProduct
 } from '../utils/eggInventory';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { compressImageFile } from '../utils/imageUpload';
+import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
 
 interface MemberDashboardProps {
   currentUser: User;
@@ -1100,12 +1100,27 @@ export default function MemberDashboard({
                     <p className="text-xs text-slate-700 leading-relaxed font-semibold">{act.description}</p>
                   </div>
 
+                  {hasAttachedImage(act.imageUrl) && (
+                    <div className="overflow-hidden rounded-xl border border-[#D5CFC1] bg-white">
+                      <img
+                        src={act.imageUrl}
+                        alt={`${act.title} documentation photo`}
+                        className="w-full max-h-56 object-cover"
+                      />
+                    </div>
+                  )}
+
                   <div className="pt-2 flex flex-wrap items-center justify-between text-xs font-extrabold text-slate-600 gap-2">
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5 text-[#1B4332]" />
                       Location: {act.location}
                     </span>
-                    <span className="text-slate-500">Organized by: {act.organizer}</span>
+                    <div className="flex items-center gap-3">
+                      {typeof act.attendeesCount === 'number' && act.attendeesCount > 0 && (
+                        <span className="text-[#1B4332]">{act.attendeesCount} attendees</span>
+                      )}
+                      <span className="text-slate-500">Organized by: {act.organizer}</span>
+                    </div>
                   </div>
 
                   {act.documentedNotes && (
