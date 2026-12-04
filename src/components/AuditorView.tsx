@@ -17,7 +17,7 @@ import {
 } from '../utils/financialAudit';
 import { compressImageFile } from '../utils/imageUpload';
 import { resolveOfficerPrefixed } from '../utils/officers';
-import { openPrintDocument } from '../utils/htmlEscape';
+import { openPrintDocument, safePrintImageUrl } from '../utils/htmlEscape';
 import {
   getAvailableInventoryQuantity,
   getInventoryAssetType,
@@ -400,7 +400,7 @@ export default function AuditorView({
   </table>
   ${receipts.length > 0
         ? `<h3 style="font-size:12px;text-transform:uppercase;color:#1B4332;margin-bottom:6px;">Attached Official Receipt Photo(s) (${receipts.length})</h3>
-         <div class="receipts">${receipts.map((u, idx) => `<img src="${esc(u)}" alt="Receipt ${idx + 1}" />`).join('')}</div>`
+         <div class="receipts">${receipts.map((u, idx) => { const safeUrl = safePrintImageUrl(u); return safeUrl ? `<img src="${esc(safeUrl)}" alt="Receipt ${idx + 1}" />` : ''; }).join('')}</div>`
         : `<p style="font-size:11px;color:#8D2300;font-weight:bold;">No digital receipt photo attached to this record.</p>`
       }
   <div class="sigs">

@@ -7,13 +7,17 @@ const KNOWN_DELETE_ERROR_MESSAGES = new Set([
   'President accounts cannot be deleted through this endpoint.',
   'Only the President may delete officer accounts.',
   'President access is required for deletion.',
-  'Recorded mortality entries are finalized and cannot be deleted.'
+  'Recorded mortality entries are finalized and cannot be deleted.',
+  'Audit logs and delegation records are immutable and cannot be deleted.'
 ]);
 
 function assertEntityDeletePermission(actorRole: string, table: string | undefined) {
   if (!table) return;
   if (table === 'afa_igp_mortalities') {
     throw new Error('Recorded mortality entries are finalized and cannot be deleted.');
+  }
+  if (table === 'system_logs' || table === 'delegation_requests') {
+    throw new Error('Audit logs and delegation records are immutable and cannot be deleted.');
   }
   if (isPresidentRole(actorRole)) return;
   const normalizedRole = actorRole.trim().toLowerCase().replace(/\s+/g, '_');

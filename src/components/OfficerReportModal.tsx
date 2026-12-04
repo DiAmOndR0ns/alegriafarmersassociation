@@ -27,7 +27,12 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({
   "'": '&#39;'
 }[character] as string));
 
-const csvCell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+const csvCell = (value: string | number) => {
+  const str = String(value ?? '');
+  // Neutralize spreadsheet formula injection (DDE / Excel / Calc formulas starting with =, +, -, @, tab, or CR).
+  const safe = /^[\t\r]*[=+\-@]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
 
 interface OfficerReportModalProps {
   currentRole: OfficerRole;

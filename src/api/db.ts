@@ -1125,7 +1125,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-03-dues-verified-v7';
+export const CURRENT_SCHEMA_VERSION = '2026-12-04-security-hardening-v8';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
 function joinSqlBatch(statements: readonly string[]): string {
@@ -1193,6 +1193,7 @@ export async function runSchemaMigrations(
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_totp_secret TEXT;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT;`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;`,
     `UPDATE users SET mfa_enabled = TRUE WHERE lower(replace(role, ' ', '_')) = 'president' AND mfa_enabled = FALSE;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
       ON users (lower(replace(role, ' ', '_')))
@@ -2100,7 +2101,8 @@ async function initDatabaseSchemaOnClient(
     totp_secret TEXT,
     pending_totp_secret TEXT,
     mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-    totp_last_used_step BIGINT
+    totp_last_used_step BIGINT,
+    session_version INTEGER NOT NULL DEFAULT 0
   );
   `);
     await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
@@ -5239,7 +5241,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       }
     }
 
-    // 6. System Logs (batched in 1 round-trip via unnest instead of N sequential inserts)
+    // 6. System Logs (append-only via ON CONFLICT DO NOTHING so officers cannot overwrite historical logs)
     const logList = state.systemLogs || state.logs;
     if (logList && Array.isArray(logList)) {
       const dedupedLogs = new Map<string, any>();
@@ -5256,15 +5258,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             $1::varchar[], $2::varchar[], $3::text[], $4::varchar[],
             $5::text[], $6::text[], $7::varchar[], $8::text[], $9::text[]
           )
-          ON CONFLICT (id) DO UPDATE SET
-            timestamp = EXCLUDED.timestamp,
-            user_name = EXCLUDED.user_name,
-            role = EXCLUDED.role,
-            action = EXCLUDED.action,
-            details = EXCLUDED.details,
-            sync_status = EXCLUDED.sync_status,
-            hash = EXCLUDED.hash,
-            previous_hash = EXCLUDED.previous_hash;
+          ON CONFLICT (id) DO NOTHING;
         `, [
           uniqueLogs.map((lg) => lg.id),
           uniqueLogs.map((lg) => cleanDateString(lg.timestamp, 100)),
@@ -5272,7 +5266,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           uniqueLogs.map((lg) => cleanText(lg.role, 50)),
           uniqueLogs.map((lg) => cleanText(lg.action, 300)),
           uniqueLogs.map((lg) => cleanText(lg.details, 4000)),
-          uniqueLogs.map((lg) => (lg.syncStatus === 'pending' ? 'pending' : 'synced')),
+          uniqueLogs.map(() => 'synced'),
           uniqueLogs.map((lg) => (/^[a-f0-9]{64}$/i.test(String(lg.hash || '')) ? String(lg.hash) : null)),
           uniqueLogs.map((lg) => (/^[a-f0-9]{1,64}$/i.test(String(lg.previousHash || '')) ? String(lg.previousHash) : null))
         ]);

@@ -6,6 +6,7 @@ import { verifyTotpCode } from '../utils/totp';
 import type { Pool } from 'pg';
 import { getPool, ensureDatabaseSchema, isDatabaseConfigured } from './db';
 import { sendResponse, parseRequestBody } from './helper';
+import { cleanDateString, cleanText, cleanTextList } from './sanitize';
 import { getActiveDelegationScopes } from '../utils/delegation';
 import type { DelegationRequest, DelegationScope } from '../types';
 import {
@@ -16,6 +17,7 @@ import {
 
 const SESSION_COOKIE = 'fams_session';
 const SESSION_SECONDS = 8 * 60 * 60;
+const MAX_SESSION_LIFETIME_SECONDS = 24 * 60 * 60;
 const CHALLENGE_SECONDS = 15 * 60;
 const TOTP_STEP_SECONDS = 30;
 
@@ -42,6 +44,9 @@ type TokenClaims = {
   kind: 'session' | 'mfa-login' | 'mfa-setup';
   sub: string;
   exp: number;
+  iat?: number;
+  /** Session version on `users.session_version`; bumped on logout, password change/reset, and MFA reset. */
+  sv?: number;
   nonce?: string;
   /** True only when the token was issued by bootstrap (one-time enrolment). */
   bootstrap?: boolean;
@@ -126,7 +131,13 @@ export function rejectCrossOriginMutation(req: any): boolean {
   const fetchSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
   if (fetchSite === 'cross-site') return true;
   const origin = req.headers?.origin;
-  if (!origin) return false;
+  if (!origin) {
+    // In production, fail closed if a mutation omits both Origin and Sec-Fetch-Site.
+    if (process.env.NODE_ENV === 'production' && !process.env.VITEST && fetchSite !== 'same-origin') {
+      return true;
+    }
+    return false;
+  }
   try {
     const originUrl = new URL(String(origin));
     const configured = process.env.APP_ORIGIN;
@@ -172,17 +183,36 @@ const USER_PROFILE_SELECT = `SELECT u.*,
 FROM users u
 LEFT JOIN members m ON m.id = u.member_id`;
 
-async function readAuthenticatedUser(req: any): Promise<SafeUser | null> {
-  // Check session cookie first
+function issueSessionToken(user: { id: string; session_version?: unknown }, existingIat?: number): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const iat = typeof existingIat === 'number' && Number.isFinite(existingIat) ? existingIat : nowSec;
+  const maxExp = iat + MAX_SESSION_LIFETIME_SECONDS;
+  const exp = Math.min(nowSec + SESSION_SECONDS, maxExp);
+  const sv = Number(user.session_version || 0);
+  return signToken({ kind: 'session', sub: user.id, exp, iat, sv });
+}
+
+async function readAuthenticatedSession(req: any): Promise<{ user: SafeUser; claims: TokenClaims; sessionVersion: number } | null> {
   const token = getCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const claims = verifyToken(token);
   if (!claims || claims.kind !== 'session') return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof claims.iat === 'number' && nowSec - claims.iat > MAX_SESSION_LIFETIME_SECONDS) return null;
   if (!isDatabaseConfigured()) return null;
   const pool = getPool();
   await ensureDatabaseSchema(pool);
   const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [claims.sub]);
-  return result.rows[0] ? safeUser(result.rows[0]) : null;
+  const row = result.rows[0];
+  if (!row) return null;
+  const dbVersion = Number(row.session_version || 0);
+  if (typeof claims.sv === 'number' && claims.sv !== dbVersion) return null;
+  return { user: safeUser(row), claims, sessionVersion: dbVersion };
+}
+
+async function readAuthenticatedUser(req: any): Promise<SafeUser | null> {
+  const session = await readAuthenticatedSession(req);
+  return session ? session.user : null;
 }
 
 function safeUser(row: any): SafeUser {
@@ -376,12 +406,13 @@ function enrollmentPayload(user: any, secret: string, challengeToken: string) {
   return { success: true, mfaSetupRequired: true, challengeToken, secret, otpauthUrl };
 }
 
-/** Clears every TOTP field so the account must (re-)enrol an authenticator. */
+/** Clears every TOTP field and revokes existing sessions so the account must (re-)enrol. */
 async function clearEnrollment(pool: Pool, userId: string): Promise<string> {
   const secret = encodeBase32(randomBytes(20));
   await pool.query(
     `UPDATE users SET totp_secret = NULL, pending_totp_secret = $2, mfa_enabled = FALSE,
-       totp_last_used_step = NULL, failed_login_attempts = 0, locked_until = NULL
+       totp_last_used_step = NULL, failed_login_attempts = 0, locked_until = NULL,
+       session_version = COALESCE(session_version, 0) + 1
      WHERE id = $1`,
     [userId, secret]
   );
@@ -420,8 +451,11 @@ const authRateBuckets = new Map<string, number[]>();
 
 function isAuthRateLimited(req: any, bucket: string): boolean {
   if (process.env.VITEST || process.env.NODE_ENV === 'test') return false;
+  // Prefer Vercel's trusted edge header before falling back to x-forwarded-for.
+  const vercelIp = String(req?.headers?.['x-vercel-forwarded-for'] || '').split(',')[0].trim();
+  const realIp = String(req?.headers?.['x-real-ip'] || '').trim();
   const forwarded = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
-  const ip = forwarded || String(req?.socket?.remoteAddress || req?.ip || 'unknown');
+  const ip = vercelIp || realIp || forwarded || String(req?.socket?.remoteAddress || req?.ip || 'unknown');
   const key = `${bucket}:${ip}`;
   const now = Date.now();
   const cutoff = now - AUTH_RATE_LIMIT_WINDOW_MS;
@@ -528,7 +562,7 @@ export async function loginHandler(req: any, res: any) {
         WHERE id = $2 AND (totp_last_used_step IS NULL OR totp_last_used_step < $1) RETURNING id`, [step, user.id]);
       if (!consumed.rowCount) return errorResponse(res, 401, 'Authentication code already used.');
     }
-    const token = signToken({ kind: 'session', sub: user.id, exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS });
+    const token = issueSessionToken(user);
     setSessionCookie(req, res, token);
     return sendResponse(res, 200, { success: true, user: safeUser(user) });
   } catch (error) {
@@ -551,6 +585,7 @@ export async function loginHandler(req: any, res: any) {
  */
 export async function mfaEnrollHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'mfa-enroll')) return errorResponse(res, 429, 'Too many authentication attempts. Please try again shortly.');
   try {
     signingSecret();
     const body = await readBody(req);
@@ -597,6 +632,7 @@ export async function mfaEnrollHandler(req: any, res: any) {
  */
 export async function mfaResetHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'mfa-reset')) return errorResponse(res, 429, 'Too many attempts. Please try again shortly.');
   let actor: SafeUser | null;
   let pool: Pool;
   try {
@@ -739,7 +775,7 @@ export async function mfaConfirmHandler(req: any, res: any) {
     } finally {
       client.release();
     }
-    const token = signToken({ kind: 'session', sub: user.id, exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS });
+    const token = issueSessionToken(user);
     setSessionCookie(req, res, token);
     return sendResponse(res, 200, { success: true, user: safeUser(user) });
   } catch (error) {
@@ -791,7 +827,7 @@ export async function bootstrapHandler(req: any, res: any) {
       return errorResponse(res, 409, 'The first President account has already been initialized.');
     }
     const presidentId = randomBytes(16).toString('hex');
-    const presidentName = body.name.trim();
+    const presidentName = cleanText(body.name.trim(), 200) || username;
     const joinedDate = new Date().toISOString().slice(0, 10);
     await client.query(
       `INSERT INTO members (id, name, joined_date, status, registration_status)
@@ -820,13 +856,13 @@ export async function bootstrapHandler(req: any, res: any) {
 
 export async function sessionHandler(req: any, res: any) {
   try {
-    const user = await getAuthenticatedUser(req);
-    if (user) {
-      const token = signToken({
-        kind: 'session',
-        sub: user.id,
-        exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS
-      });
+    const session = await readAuthenticatedSession(req);
+    const user = session && session.user.isApproved ? session.user : null;
+    if (user && session) {
+      const token = issueSessionToken(
+        { id: user.id, session_version: session.sessionVersion },
+        session.claims.iat
+      );
       setSessionCookie(req, res, token);
     }
     return sendResponse(res, 200, {
@@ -850,12 +886,28 @@ export async function logoutHandler(req: any, res: any) {
     console.error('[Auth logout config failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured.');
   }
+  // Revoke the current session server-side by bumping session_version so a
+  // previously copied cookie cannot be replayed after logout.
+  try {
+    const token = getCookie(req, SESSION_COOKIE);
+    const claims = token ? verifyToken(token) : null;
+    if (claims && claims.kind === 'session' && isDatabaseConfigured()) {
+      const pool = getPool();
+      await pool.query(
+        'UPDATE users SET session_version = COALESCE(session_version, 0) + 1 WHERE id = $1',
+        [claims.sub]
+      ).catch(() => undefined);
+    }
+  } catch {
+    // Always clear the browser cookie even if the DB is unreachable.
+  }
   setSessionCookie(req, res);
   return sendResponse(res, 200, { success: true });
 }
 
 export async function passwordChangeHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'password-change')) return errorResponse(res, 429, 'Too many attempts. Please try again shortly.');
   let user: SafeUser | null;
   let pool: Pool;
   try {
@@ -884,7 +936,8 @@ export async function passwordChangeHandler(req: any, res: any) {
     const newHash = await bcrypt.hash(body.newPassword, BCRYPT_COST);
     const nextHistory = [...history, { hash: row.password, changedAt: new Date().toISOString() }].slice(-PASSWORD_HISTORY_LIMIT);
     const updated = await pool.query(`UPDATE users SET password = $1, password_history = $2::jsonb,
-      password_changed_at = NOW(), must_change_password = FALSE, failed_login_attempts = 0, locked_until = NULL
+      password_changed_at = NOW(), must_change_password = FALSE, failed_login_attempts = 0, locked_until = NULL,
+      session_version = COALESCE(session_version, 0) + 1
       WHERE id = $3 RETURNING *`, [newHash, JSON.stringify(nextHistory), row.id]);
     if (typeof row.password === 'string' && row.password) {
       await pool.query(
@@ -892,7 +945,10 @@ export async function passwordChangeHandler(req: any, res: any) {
         [randomBytes(12).toString('hex'), row.id, row.password]
       ).catch(() => undefined);
     }
-    return sendResponse(res, 200, { success: true, user: safeUser({ ...row, ...updated.rows[0] }) });
+    const mergedRow = { ...row, ...updated.rows[0] };
+    // Re-issue a fresh session cookie for this caller while invalidating all other sessions.
+    setSessionCookie(req, res, issueSessionToken(mergedRow));
+    return sendResponse(res, 200, { success: true, user: safeUser(mergedRow) });
   } catch (error) {
     console.error('[Auth password change failure]', error);
     return errorResponse(res, 500, 'Unable to change password.');
@@ -901,6 +957,7 @@ export async function passwordChangeHandler(req: any, res: any) {
 
 export async function passwordResetHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'password-reset')) return errorResponse(res, 429, 'Too many attempts. Please try again shortly.');
   let actor: SafeUser | null;
   let pool: Pool;
   try {
@@ -968,6 +1025,7 @@ export async function passwordResetHandler(req: any, res: any) {
       const updated = await client.query(`UPDATE users SET password = $1, password_history = $2::jsonb,
         password_changed_at = NOW(), must_change_password = TRUE, failed_login_attempts = 0,
         locked_until = NULL, reset_requested = FALSE,
+        session_version = COALESCE(session_version, 0) + 1,
         is_approved = CASE WHEN password IS NULL OR password = '' OR password NOT LIKE '$2%' THEN TRUE ELSE is_approved END
         WHERE id = $3 RETURNING *`,
         [newHash, JSON.stringify(nextHistory), target.id]);
@@ -1018,7 +1076,7 @@ export async function accountProvisionHandler(req: any, res: any) {
 
   const id = body.id.trim();
   const username = body.username.trim().toLowerCase();
-  const name = body.name.trim();
+  const name = (cleanText(body.name.trim(), 200) || '').trim();
   const requestedRole = body.role.trim();
   const normalizedRole = requestedRole.toLowerCase().replace(/\s+/g, '_');
   const role = isMemberRole(requestedRole)
@@ -1188,16 +1246,21 @@ export async function selfRegisterHandler(req: any, res: any) {
     return errorResponse(res, 400, 'Full name, username, and password are required.');
   }
   const username = body.username.trim().toLowerCase();
-  const name = body.name.trim();
-  const farmLocation = typeof body.farmLocation === 'string' && body.farmLocation.trim() ? body.farmLocation.trim().slice(0, 120) : 'Sitio Tapon';
-  const contactNumber = typeof body.contactNumber === 'string' ? body.contactNumber.trim().slice(0, 50) : '';
-  const rsbsaNumber = typeof body.rsbsaNumber === 'string' && body.rsbsaNumber.trim() ? body.rsbsaNumber.trim().slice(0, 100) : null;
+  const name = (cleanText(body.name.trim(), 200) || '').trim();
+  const validSitios = new Set(['Sitio Tapon', 'Sitio Pundok 1', 'Sitio Pundok 2', 'Sitio Lamak', 'Sitio Patag 1']);
+  const rawLocation = typeof body.farmLocation === 'string' ? (cleanText(body.farmLocation, 120) || '').trim() : '';
+  const farmLocation = rawLocation && validSitios.has(rawLocation) ? rawLocation : (rawLocation || 'Sitio Tapon');
+  const contactNumber = typeof body.contactNumber === 'string' ? (cleanText(body.contactNumber, 50) || '').trim() : '';
+  const rsbsaNumber = typeof body.rsbsaNumber === 'string' && body.rsbsaNumber.trim()
+    ? (cleanText(body.rsbsaNumber, 100) || '').trim() || null
+    : null;
   const isRsbsaRegistered = Boolean(body.isRsbsaRegistered);
-  const gender = typeof body.gender === 'string' && body.gender.trim() ? body.gender.trim().slice(0, 20) : 'Male';
-  const birthDate = typeof body.birthDate === 'string' && body.birthDate.trim() ? body.birthDate.trim().slice(0, 50) : null;
-  const primaryCrops = Array.isArray(body.primaryCrops)
-    ? body.primaryCrops.filter((c: unknown): c is string => typeof c === 'string' && c.trim().length > 0).map((c: string) => c.trim().slice(0, 80)).slice(0, 15)
-    : ['Vegetables'];
+  const validGenders = new Set(['Male', 'Female', 'Prefer not to say']);
+  const rawGender = typeof body.gender === 'string' ? body.gender.trim() : '';
+  const gender = validGenders.has(rawGender) ? rawGender : 'Male';
+  const birthDate = cleanDateString(body.birthDate, 50);
+  const cleanedCrops = cleanTextList(body.primaryCrops, 80, 15);
+  const primaryCrops = cleanedCrops.length > 0 ? cleanedCrops : ['Vegetables'];
 
   if (!/^[a-z0-9._-]{3,100}$/.test(username) || !name || name.length > 200) {
     return errorResponse(res, 400, 'Enter a valid full name and username (3+ letters/numbers).');

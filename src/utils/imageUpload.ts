@@ -13,7 +13,7 @@ export function hasAttachedImage(value?: string | null): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
-  if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return true;
+  if (/^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return true;
   if (/^https?:\/\/[^\s<>"]+$/i.test(trimmed)) return true;
   if (/^\/assets\/[a-z0-9._/-]+\.(png|jpe?g|webp|gif)$/i.test(trimmed) && !trimmed.includes('..')) return true;
   return false;

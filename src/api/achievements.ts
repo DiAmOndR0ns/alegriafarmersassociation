@@ -39,16 +39,20 @@ export default async function handler(req: any, res: any) {
     if (resource === 'products') {
       const [result, harvestsRes, salesRes, productGradePricesRes, harvestGradesRes] = await Promise.all([
         pool.query(
-          `SELECT *
+          `SELECT id, name, ceb_name, category, description, unit, price,
+                  small_price, medium_price, large_price, xl_price, jumbo_price, cracked_price,
+                  quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone,
+                  contact_person, image_url, is_published
            FROM products
            ORDER BY name ASC`
         ),
         pool.query(
-          `SELECT *
+          `SELECT id, produce, date, time, collected_by, egg_count,
+                  small_count, medium_count, large_count, xl_count, jumbo_count, cracked_count, status
            FROM afa_igp_harvests`
         ).catch(() => ({ rows: [] as any[] })),
         pool.query(
-          `SELECT *
+          `SELECT id, produce, date, stage, egg_size, egg_grade_code, quantity, revenue, recorded_by
            FROM afa_igp_sales`
         ).catch(() => ({ rows: [] as any[] })),
         pool.query(
