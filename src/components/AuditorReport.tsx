@@ -1,4 +1,5 @@
 import "./president-report.css";
+import { downloadHtmlAsPdf } from "../utils/pdfExport";
 import { useEffect, useRef } from "react";
 
 import type {
@@ -302,18 +303,19 @@ export function buildAuditorReportData(params: {
 
   const eggHarvests = livestockIgp?.eggHarvests || [];
   const pendingAuditHarvests = eggHarvests.filter((h) => h.status === "Pending Audit").length;
-  const auditedHarvests = eggHarvests.filter((h) => h.status === "Audited").length;
+  const auditedHarvests = eggHarvests.filter((h) => h.status === "Audited" || h.status === "Signed").length;
   const signedHarvests = eggHarvests.filter((h) => h.status === "Signed").length;
   const returnedHarvests = eggHarvests.filter((h) => h.status === "Returned");
   const verifiedEggTotal = eggHarvests
     .filter((h) => h.status === "Audited" || h.status === "Signed")
     .reduce((sum, h) => sum + Number(h.eggCount || 0), 0);
 
-  // Merge normalized livestockInventory with derived counts from stock expenses - sales
+  // Merge normalized livestockInventory with derived counts from stock expenses - sales - mortalities
   const derivedLivestock = deriveIgpLivestockInventory(
     livestockIgp?.expenses || [],
     livestockIgp?.sales || [],
-    livestockIgp?.produces?.[0]
+    livestockIgp?.produces?.[0],
+    livestockIgp?.mortalityLogs || []
   );
   const livestockByProduce = new Map<string, Record<string, number>>();
   for (const item of livestockIgp?.livestockInventory || []) {
@@ -481,7 +483,7 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
     .flagged-row { background: #fef2f2; }
     .muted { color: #64748b; font-size: 9pt; }
     .note { font-size: 8.5pt; color: #475569; margin-top: 6px; font-style: italic; }
-    .sigs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 22px; margin-top: 32px; page-break-inside: avoid; }
+    .sigs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 22px; margin-top: 32px; margin-bottom: 24px; padding-bottom: 12px; page-break-inside: avoid; }
     .sig-col { text-align: center; }
     .sig-role { font-size: 8.5pt; color: #475569; margin-bottom: 34px; text-transform: uppercase; }
     .sig-line { border-top: 1px solid #111; padding-top: 4px; font-weight: 700; font-size: 9.5pt; }
@@ -589,13 +591,12 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
   <p class="muted" style="margin:2px 0 6px;"><strong>A. Egg Harvest Verification Summary</strong></p>
   <table>
     <thead>
-      <tr><th class="num">Total Submissions</th><th class="num">Verified (Audited)</th><th class="num">President Signed</th><th class="num">Pending Audit</th><th class="num">Returned</th><th class="num">Total Verified Eggs</th></tr>
+      <tr><th class="num">Total Submissions</th><th class="num">Verified (Audited)</th><th class="num">Pending Audit</th><th class="num">Returned</th><th class="num">Total Verified Eggs</th></tr>
     </thead>
     <tbody>
       <tr>
         <td class="num">${harvestAudit.totalBatches}</td>
         <td class="num">${harvestAudit.auditedCount}</td>
-        <td class="num">${harvestAudit.signedCount}</td>
         <td class="num">${harvestAudit.pendingAuditCount}</td>
         <td class="num">${harvestAudit.returnedCount}</td>
         <td class="num"><strong>${harvestAudit.verifiedEggTotal.toLocaleString()}</strong></td>
@@ -706,7 +707,6 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       <div class="sig-title">Association Treasurer</div>
     </div>
   </div>
-  <script>window.onload = function() { window.print(); };</script>
 </body>
 </html>`;
 }
@@ -721,6 +721,14 @@ export default function AuditorReport({
   const restoreTitleRef = useRef<(() => void) | null>(null);
 
   const exportPdf = () => {
+    downloadHtmlAsPdf(
+      buildAuditorReportPrintHtml(data),
+      `AFA-Auditor-Report-${data.year}`,
+      { orientation: "portrait", title: `Auditor's Oversight & Custodial Report (${data.year})` }
+    );
+  };
+
+  const printReport = () => {
     const prev = document.title;
     document.title = `AFA-Auditor-Report-${data.year}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -752,7 +760,10 @@ export default function AuditorReport({
         <div className="pr-toolbar no-print">
           <span>Auditor&apos;s Official Oversight &amp; Custodial Report · {data.year}</span>
           <button type="button" onClick={exportPdf} className="pr-btn">
-            Print / Export PDF
+            Export PDF
+          </button>
+          <button type="button" onClick={printReport} className="pr-btn">
+            Print
           </button>
         </div>
       )}
@@ -955,8 +966,7 @@ export default function AuditorReport({
                 <thead>
                   <tr>
                     <th className="text-right">Submissions</th>
-                    <th className="text-right">Audited</th>
-                    <th className="text-right">President Signed</th>
+                    <th className="text-right">Verified (Audited)</th>
                     <th className="text-right">Pending</th>
                     <th className="text-right">Returned</th>
                     <th className="text-right">Verified Eggs</th>
@@ -966,7 +976,6 @@ export default function AuditorReport({
                   <tr>
                     <td className="text-right">{harvestAudit.totalBatches}</td>
                     <td className="text-right">{harvestAudit.auditedCount}</td>
-                    <td className="text-right">{harvestAudit.signedCount}</td>
                     <td className="text-right">{harvestAudit.pendingAuditCount}</td>
                     <td className="text-right">{harvestAudit.returnedCount}</td>
                     <td className="text-right font-bold">{harvestAudit.verifiedEggTotal.toLocaleString()}</td>

@@ -12,6 +12,8 @@ import { getTreasurerReportRange, getTreasurerReportRows } from '../utils/treasu
 import { getInitialFund } from '../utils/fundBalance';
 import PresidentReport, { buildReportData, buildPresidentReportPrintHtml } from './PresidentReport';
 import AuditorOfficialReport, { buildAuditorReportData, buildAuditorReportPrintHtml } from './AuditorReport';
+import { downloadBlobFile, openPrintDocument } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import {
   Printer, Download, X, FileText, ShieldCheck, Coins,
   Wallet, Database, Layers, CheckCircle2, AlertCircle, Eye
@@ -25,7 +27,12 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({
   "'": '&#39;'
 }[character] as string));
 
-const csvCell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
+const csvCell = (value: string | number) => {
+  const str = String(value ?? '');
+  // Neutralize spreadsheet formula injection (DDE / Excel / Calc formulas starting with =, +, -, @, tab, or CR).
+  const safe = /^[\t\r]*[=+\-@]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
 
 interface OfficerReportModalProps {
   currentRole: OfficerRole;
@@ -81,7 +88,7 @@ export default function OfficerReportModal({
   const [customHighlightsText, setCustomHighlightsText] = useState<string>('');
   const [customPlansText, setCustomPlansText] = useState<string>('');
   const [presidentClosingLine, setPresidentClosingLine] = useState<string>(
-    () => `MABUHAY ANG MGA MAG-UUMA, Welcome ${new Date().getFullYear() + 1}!`
+    () => `LONG LIVE OUR FARMERS, Welcome ${new Date().getFullYear() + 1}!`
   );
   const [showLetterheadPreview, setShowLetterheadPreview] = useState<boolean>(false);
 
@@ -228,14 +235,8 @@ export default function OfficerReportModal({
   // No hardcoded names: documents always reflect the actual delegated officers.
   const getOfficerNameByRole = (r: OfficerRole) => resolveOfficerName(users, r);
 
-  // Printable report handler
-  const handlePrint = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert('Please allow popups to open the print view.');
-      return;
-    }
-
+  // Printable / direct PDF report handler
+  const handlePrint = (downloadPdf = false) => {
     const titleMap: Record<OfficerRole, string> = {
       Treasurer: "TREASURER'S OFFICIAL FINANCIAL & CASH FLOW REPORT",
       Assistant_Treasurer: "ASSISTANT TREASURER'S FINANCIAL & CASH FLOW REPORT",
@@ -249,16 +250,45 @@ export default function OfficerReportModal({
     };
 
     const docTitle = titleMap[activeReportRole] || 'AFA OFFICIAL OFFICER REPORT';
+    const pdfFilename =
+      activeReportRole === 'President'
+        ? `AFA-President-Executive-Report-${presidentReportData.year}`
+        : activeReportRole === 'Auditor'
+          ? `AFA-Auditor-Report-${auditorReportData.year}`
+          : isTreasurerReport
+            ? `AFA-Treasurer-Report-${reportPeriod}-${reportAnchorDate}`
+            : `AFA-${activeReportRole}-Report-${reportDate}`;
+
+    const emitReport = (
+      html: string,
+      opts: { waitForImages?: boolean; orientation?: 'portrait' | 'landscape' } = {}
+    ) => {
+      if (downloadPdf) {
+        downloadHtmlAsPdf(html, pdfFilename, {
+          orientation: opts.orientation,
+          title: docTitle,
+        });
+        return;
+      }
+      openPrintDocument(html, {
+        waitForImages: opts.waitForImages,
+        documentTitle: pdfFilename,
+      });
+    };
 
     if (activeReportRole === 'President') {
-      printWindow.document.write(buildPresidentReportPrintHtml(presidentReportData));
-      printWindow.document.close();
+      emitReport(buildPresidentReportPrintHtml(presidentReportData), {
+        waitForImages: true,
+        orientation: 'portrait',
+      });
       return;
     }
 
     if (activeReportRole === 'Auditor') {
-      printWindow.document.write(buildAuditorReportPrintHtml(auditorReportData));
-      printWindow.document.close();
+      emitReport(buildAuditorReportPrintHtml(auditorReportData), {
+        waitForImages: true,
+        orientation: 'portrait',
+      });
       return;
     }
 
@@ -283,7 +313,7 @@ export default function OfficerReportModal({
         reportKind === 'income' ? 'Income only' :
         reportKind === 'expenses' ? 'Expenses only' : 'Livestock sale proceeds';
 
-      printWindow.document.write(`<!doctype html>
+      emitReport(`<!doctype html>
         <html>
           <head>
             <title>${escapeHtml(docTitle)} - ${escapeHtml(treasurerReportRange.label)}</title>
@@ -327,10 +357,8 @@ export default function OfficerReportModal({
               : '<p class="empty">No records to print.</p>'}
             ${customRemarks ? `<p><strong>Remarks:</strong> ${escapeHtml(customRemarks).replace(/\n/g, '<br />')}</p>` : ''}
             <p>Generated ${escapeHtml(new Date().toLocaleString())} · Figures are from the registered treasury ledger and livestock records.</p>
-            <script>window.onload = function() { window.print(); };</script>
           </body>
-        </html>`);
-      printWindow.document.close();
+        </html>`, { orientation: 'landscape' });
       return;
     }
 
@@ -454,7 +482,7 @@ export default function OfficerReportModal({
         <div class="section-title">1. MEMBERSHIP ROSTER & RSBSA REGISTRATION STATISTICS</div>
         <table>
           <tr><th>Secretariat Metric</th><th>Count</th><th>Remarks</th></tr>
-          <tr><td>Total Active Registered Members</td><td style="color: green; font-weight: bold;">${activeMembers.length} Members</td><td>Eligible for 50/30/20 Dividends & Seeds</td></tr>
+          <tr><td>Total Active Registered Members</td><td style="color: green; font-weight: bold;">${activeMembers.length} Members</td><td>Eligible for 20% December Member Dividends (50/30/20 IGP Split) & Seeds</td></tr>
           <tr><td>Inactive / On-Leave Members</td><td>${inactiveMembers.length} Members</td><td>For active roster reactivation</td></tr>
           <tr style="background:#f1f5f9;"><td><strong>Total Registered Association Roster</strong></td><td><strong>${members.length} Members</strong></td><td><strong>SEC & RSBSA Official Roster</strong></td></tr>
         </table>
@@ -571,7 +599,7 @@ export default function OfficerReportModal({
               <tr>
                 <td>${a.scheduledDate}</td>
                 <td>${a.scheduledTime}</td>
-                <td><strong>${a.title}</strong>${a.cebTitle ? `<br/><span style="font-size: 8.5px; color:#64748b;">${a.cebTitle}</span>` : ''}</td>
+                <td><strong>${a.title}</strong></td>
                 <td>${a.category}</td>
                 <td>${a.location}</td>
                 <td>${a.status}</td>
@@ -617,7 +645,7 @@ export default function OfficerReportModal({
       </div>
     ` : '';
 
-    printWindow.document.write(`
+    emitReport(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -687,16 +715,9 @@ export default function OfficerReportModal({
           <div class="seal-stamp">
             *** Certified Official Report of the Alegria Farmers Association (AFA) - Barangay Alegria, Tuburan, Cebu ***
           </div>
-
-          <script>
-            window.onload = function() {
-              window.print();
-            }
-          </script>
         </body>
       </html>
-    `);
-    printWindow.document.close();
+    `, { orientation: 'portrait' });
   };
 
   // CSV Export handler
@@ -734,13 +755,11 @@ export default function OfficerReportModal({
         ].join(','));
       });
 
-      const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvRows.join('\n'));
-      const link = document.createElement('a');
-      link.setAttribute('href', csvContent);
-      link.setAttribute('download', `AFA_Treasurer_Report_${reportPeriod}_${reportAnchorDate}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadBlobFile(
+        ['\uFEFF', csvRows.join('\n')],
+        `AFA_Treasurer_Report_${reportPeriod}_${reportAnchorDate}.csv`,
+        'text/csv;charset=utf-8;'
+      );
       return;
     }
 
@@ -858,8 +877,7 @@ export default function OfficerReportModal({
       csvRows.push('');
       csvRows.push('4A. EGG HARVEST VERIFICATION AUDIT');
       csvRows.push(`Total Submissions,${a.harvestAudit.totalBatches}`);
-      csvRows.push(`Audited,${a.harvestAudit.auditedCount}`);
-      csvRows.push(`President Signed,${a.harvestAudit.signedCount}`);
+      csvRows.push(`Verified (Audited),${a.harvestAudit.auditedCount}`);
       csvRows.push(`Pending Audit,${a.harvestAudit.pendingAuditCount}`);
       csvRows.push(`Returned,${a.harvestAudit.returnedCount}`);
       csvRows.push(`Total Verified Eggs,${a.harvestAudit.verifiedEggTotal}`);
@@ -903,16 +921,19 @@ export default function OfficerReportModal({
       csvRows.push('MEMBERSHIP ROSTER');
       csvRows.push('ID,Surname,Name,Member ID,RSBSA Number,Sitio Location,Primary Crops,Status,Joined Date');
       membersBySurname.forEach(m => {
+        const memberName = String(m.name || '');
+        const memberLoc = String(m.farmLocation || '');
+        const memberCrops = Array.isArray(m.primaryCrops) ? m.primaryCrops : [];
         csvRows.push([
           m.id,
-          `"${getSurname(m.name).replace(/"/g, '""')}"`,
-          `"${m.name.replace(/"/g, '""')}"`,
+          `"${getSurname(memberName).replace(/"/g, '""')}"`,
+          `"${memberName.replace(/"/g, '""')}"`,
           `"${m.memberIdNumber || 'Pending'}"`,
           `"${m.rsbsaNumber || 'Pending'}"`,
-          `"${m.farmLocation.replace(/"/g, '""')}"`,
-          `"${m.primaryCrops.join('; ').replace(/"/g, '""')}"`,
-          m.status,
-          m.joinedDate
+          `"${memberLoc.replace(/"/g, '""')}"`,
+          `"${memberCrops.join('; ').replace(/"/g, '""')}"`,
+          m.status || 'Active',
+          m.joinedDate || ''
         ].join(','));
       });
       csvRows.push('');
@@ -955,14 +976,13 @@ export default function OfficerReportModal({
       csvRows.push(`Total Attendees (Completed),${totalActivityAttendees}`);
       csvRows.push('');
       csvRows.push('COMPLETE ASSOCIATION ACTIVITIES LOG');
-      csvRows.push('ID,Date,Time,Title,Cebuano Title,Category,Location,Status,Organizer,Attendees,Documented Notes');
+      csvRows.push('ID,Date,Time,Title,Category,Location,Status,Organizer,Attendees,Documented Notes');
       activities.forEach(a => {
         csvRows.push([
           a.id,
           a.scheduledDate,
           `"${(a.scheduledTime || '').replace(/"/g, '""')}"`,
           `"${a.title.replace(/"/g, '""')}"`,
-          `"${(a.cebTitle || '').replace(/"/g, '""')}"`,
           `"${(a.category || '').replace(/"/g, '""')}"`,
           `"${(a.location || '').replace(/"/g, '""')}"`,
           a.status,
@@ -1041,13 +1061,11 @@ export default function OfficerReportModal({
       csvRows.push('NOTE: Segregation of duties — itemized financial ledgers are issued exclusively by the Treasurer; member rosters by the Secretary; custodial inventory by the Auditor; full bulletins & activity logs by the PIO.');
     }
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvRows.join('\n'));
-    const link = document.createElement('a');
-    link.setAttribute('href', csvContent);
-    link.setAttribute('download', `AFA_Report_${activeReportRole}_${reportDate}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadBlobFile(
+      ['\uFEFF', csvRows.join('\n')],
+      `AFA_Report_${activeReportRole}_${reportDate}.csv`,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   return (
@@ -1570,7 +1588,7 @@ export default function OfficerReportModal({
             {/* CUSTOM REMARKS INPUT */}
             <div className="space-y-1.5 pt-1">
               <label className="block text-[10px] font-black text-[#4A5F57] uppercase">
-                Dugang nga Mubo nga Pahayag / Special Remarks (Optional):
+                Special Remarks (Optional):
               </label>
               <textarea
                 rows={2}
@@ -1597,11 +1615,20 @@ export default function OfficerReportModal({
 
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={() => handlePrint(true)}
+              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black transition-all cursor-pointer shadow-md whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handlePrint(false)}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-all cursor-pointer shadow-md whitespace-nowrap"
             >
               <Printer className="w-4 h-4 shrink-0" />
-              <span>I-print ang Official Report</span>
+              <span>Print Official Report</span>
             </button>
           </div>
         </div>

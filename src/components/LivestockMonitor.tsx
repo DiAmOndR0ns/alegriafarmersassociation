@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  EGG_SIZES, EggSize, EggSizeBreakdown, LivestockIgpState, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
+  EGG_SIZES, EggSize, EggSizeBreakdown, FundChannel, LivestockIgpState, LivestockMortalityLog, IgpProjectHandler, IgpStage, IgpExpense, IgpSale, EggHarvestLog, Member, User, Meeting, OrganizationFund, MembershipPayment
 } from '../types';
 import {
   Briefcase, Plus, Trash2, Printer, Calculator, Lock, ArrowDownRight, ArrowUpRight,
-  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle
+  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle, FileText, Users, UserPlus, UserCheck, UserX
 } from 'lucide-react';
 import AttendanceDividendCalculatorModal from './AttendanceDividendCalculatorModal';
+import { HANDLERS_SHARE_RATE } from '../utils/igpDividends';
 import {
   EGG_SIZE_SHORT_LABELS,
   formatEggSizeBreakdown,
@@ -14,7 +15,9 @@ import {
   getAvailableEggsBySize,
   resolveSaleEggSize
 } from '../utils/eggInventory';
-import { getIgpInventoryStageCount, getIgpInventoryTotal, isIgpStockPurchaseCategory } from '../utils/igpInventory';
+import { getIgpInventoryStageCount, getIgpInventoryTotal, getIgpMortalityCount, isIgpStockPurchaseCategory } from '../utils/igpInventory';
+import { openPrintDocument } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 
 interface LivestockMonitorProps {
   state: LivestockIgpState;
@@ -29,10 +32,13 @@ interface LivestockMonitorProps {
   onDeleteSale?: (saleId: string) => void;
   // Egg harvest workflow: members submit, Auditor verifies, President signs off
   onSubmitEggHarvest?: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
-  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'sign' | 'return', remarks?: string) => void;
+  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
+  onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
+  onAddHandler?: (entry: Omit<IgpProjectHandler, 'id' | 'assignedBy'>) => void;
+  onToggleHandlerStatus?: (handlerId: string) => void;
+  onDeleteHandler?: (handlerId: string) => void;
   isAuditor?: boolean;
   isPresident?: boolean;
-  canSignEggHarvests?: boolean;
   onAddProduce?: (produce: string) => void;
   onDeleteProduce?: (produce: string) => void;
   isTreasurerOrOfficer: boolean;
@@ -68,14 +74,19 @@ const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 const isRental = (p: string) => /rental|lingkoranan|sako/i.test(p);
 
-const isSwineProject = (p: string) => /swine|hog|baboy/i.test(p);
+const isSwineProject = (p: string) => /swine|hog|baboy|pig/i.test(p);
 const isCattleProject = (p: string) => /cattle|baka/i.test(p);
 const isPoultryProject = (p: string) => /poultry|rtl|manok|chicken|egg|layer/i.test(p);
+const isLivestockProject = (p: string) =>
+  isSwineProject(p) ||
+  isCattleProject(p) ||
+  isPoultryProject(p) ||
+  /goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish/i.test(p);
 
 const getProjectDisplayTitle = (p: string) => {
-  if (isSwineProject(p)) return 'Swine / Baboy';
-  if (isCattleProject(p)) return 'Cattle / Baka';
-  if (isPoultryProject(p)) return 'Poultry / Manok';
+  if (isSwineProject(p)) return 'Swine';
+  if (isCattleProject(p)) return 'Cattle';
+  if (isPoultryProject(p)) return 'Poultry';
   return p.replace(/[\p{Extended_Pictographic}\u2600-\u27BF]/gu, '').trim() || p;
 };
 
@@ -117,11 +128,13 @@ export default function LivestockMonitor({
   onCloseDecemberBook,
   onSubmitEggHarvest,
   onUpdateEggHarvestStatus,
+  onAddMortality,
+  onAddHandler,
+  onToggleHandlerStatus,
+  onDeleteHandler,
   isAuditor = false,
   isPresident = false,
-  canSignEggHarvests = false,
 }: LivestockMonitorProps) {
-  const maySignEggHarvests = isPresident || canSignEggHarvests;
   // ---------- Projects (no hardcoded defaults — every IGP is addable and deletable) ----------
   const rawProduces = Array.isArray(state.produces) ? state.produces : [];
   const produces = useMemo(
@@ -161,6 +174,7 @@ export default function LivestockMonitor({
   const isSwine = Boolean(selected) && isSwineProject(selected);
   const isCattle = Boolean(selected) && isCattleProject(selected);
   const isPoultry = Boolean(selected) && isPoultryProject(selected);
+  const isLivestock = Boolean(selected) && isLivestockProject(selected);
 
   // Selected-project records (used for the ledger, finance cards and reports).
   const expenses = useMemo(
@@ -173,11 +187,69 @@ export default function LivestockMonitor({
   );
 
   const livestockInventory = state.livestockInventory || [];
+  const mortalityLogs = state.mortalityLogs || [];
   const inventoryFor = (produce: string) => (produce ? livestockInventory.find((item) => item.produce === produce) : undefined);
   const currentStageCount = (produce: string, stages: string[]) =>
-    produce ? getIgpInventoryStageCount(produce, stages, livestockInventory, state.expenses, state.sales, produces[0]) : 0;
+    produce ? getIgpInventoryStageCount(produce, stages, livestockInventory, state.expenses, state.sales, produces[0], mortalityLogs) : 0;
   const currentInventoryTotal = (produce: string) =>
-    produce ? getIgpInventoryTotal(produce, livestockInventory, state.expenses, state.sales, produces[0]) : 0;
+    produce ? getIgpInventoryTotal(produce, livestockInventory, state.expenses, state.sales, produces[0], mortalityLogs) : 0;
+  const projectMortalities = useMemo(
+    () => mortalityLogs.filter((m) => (m.produce || produces[0]) === selected).sort((a, b) => b.date.localeCompare(a.date)),
+    [mortalityLogs, selected, produces]
+  );
+  const totalProjectMortalities = useMemo(
+    () => (selected ? getIgpMortalityCount(selected, mortalityLogs, undefined, produces[0]) : 0),
+    [selected, mortalityLogs, produces]
+  );
+  const allProjectHandlers = state.projectHandlers || [];
+  const selectedProjectHandlers = useMemo(
+    () =>
+      allProjectHandlers.filter(
+        (h) => h.produce.trim().toLowerCase() === (selected || '').trim().toLowerCase()
+      ),
+    [allProjectHandlers, selected]
+  );
+  const activeProjectHandlers = useMemo(
+    () => selectedProjectHandlers.filter((h) => h.status !== 'Inactive'),
+    [selectedProjectHandlers]
+  );
+  const [handlerMemberId, setHandlerMemberId] = useState('');
+  const [handlerRoleLabel, setHandlerRoleLabel] = useState('Lead Handler');
+  const [handlerNotes, setHandlerNotes] = useState('');
+  const [handlerFormError, setHandlerFormError] = useState('');
+  const assignableMembers = useMemo(
+    () =>
+      [...members]
+        .filter((m) => m && m.id && m.name)
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))),
+    [members]
+  );
+  const submitAssignHandler = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isTreasurer || !onAddHandler || !selected) return;
+    const chosen = assignableMembers.find((m) => m.id === handlerMemberId);
+    if (!chosen) {
+      setHandlerFormError('Please select a member to assign as handler.');
+      return;
+    }
+    const alreadyActive = activeProjectHandlers.some((h) => h.memberId === chosen.id);
+    if (alreadyActive) {
+      setHandlerFormError(`${chosen.name} is already an active handler for ${selected}.`);
+      return;
+    }
+    onAddHandler({
+      produce: selected,
+      memberId: chosen.id,
+      memberName: chosen.name,
+      roleLabel: handlerRoleLabel.trim() || 'Handler',
+      assignedDate: today(),
+      status: 'Active',
+      notes: handlerNotes.trim() || undefined,
+    });
+    setHandlerMemberId('');
+    setHandlerNotes('');
+    setHandlerFormError('');
+  };
   const swineProduce = produces.find(isSwineProject) || '';
   const cattleProduce = produces.find(isCattleProject) || '';
   const poultryProduce = produces.find(isPoultryProject) || '';
@@ -205,6 +277,7 @@ export default function LivestockMonitor({
           'Large': 0,
           'Extra Large (XL)': 0,
           'Jumbo': 0,
+          'Cracked / Slightly Broken': 0,
         } as Record<EggSize, number>,
         unsegregated: 0,
         total: 0,
@@ -256,7 +329,7 @@ export default function LivestockMonitor({
     }),
   ].sort((a, b) => b.date.localeCompare(a.date)), [expenses, sales, selected, STANDARD_SALE_STAGES]);
 
-  const [view, setView] = useState<'ledger' | 'report'>('ledger');
+  const [view, setView] = useState<'ledger' | 'report' | 'handlers'>('ledger');
   const [reportYear, setReportYear] = useState<number>(new Date().getFullYear());
   const yearOptions = useMemo(() => {
     const years = new Set<number>([new Date().getFullYear()]);
@@ -274,12 +347,11 @@ export default function LivestockMonitor({
   const yearTotals = quarters.reduce((t, q) => ({ exp: t.exp + q.exp, rev: t.rev + q.rev, units: t.units + q.units }), { exp: 0, rev: 0, units: 0 });
   const isYearClosed = closedYears.includes(reportYear);
 
-  const printReport = () => {
-    const w = window.open('', '_blank');
-    if (!w) return;
+  const printReport = (downloadPdf = false) => {
     const rows = quarters.map((q) => `<tr><td>${q.name} (${q.label})</td><td>${q.units}</td><td>${peso(q.rev)}</td><td>${peso(q.exp)}</td><td>${peso(q.net)}</td></tr>`).join('');
     const safeProject = esc(selected);
-    w.document.write(`<!doctype html><html><head><title>${safeProject} – ${reportYear} Report</title>
+    const projectSlug = String(selected || 'IGP').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'IGP';
+    const html = `<!doctype html><html><head><title>${safeProject} – ${reportYear} Report</title>
       <style>body{font-family:Arial,sans-serif;padding:32px;color:#1B4332}h1{font-size:18px;margin:0}p{margin:4px 0 16px;font-size:12px;color:#555}
       table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #ccc;padding:8px;text-align:left}th{background:#EAF4EC}
       tfoot td{font-weight:bold;background:#f7f7f7}</style></head><body>
@@ -287,9 +359,16 @@ export default function LivestockMonitor({
       <p>Quarterly IGP Report • ${reportYear}${isYearClosed ? ' • BOOK CLOSED' : ''}</p>
       <table><thead><tr><th>Quarter</th><th>Units Sold</th><th>Revenue</th><th>Expenses</th><th>Net</th></tr></thead><tbody>${rows}</tbody>
       <tfoot><tr><td>Total</td><td>${yearTotals.units}</td><td>${peso(yearTotals.rev)}</td><td>${peso(yearTotals.exp)}</td><td>${peso(yearTotals.rev - yearTotals.exp)}</td></tr></tfoot></table>
-      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p>
-      <script>window.onload=function(){window.print()}</script></body></html>`);
-    w.document.close();
+      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p></body></html>`;
+    const filename = `AFA-IGP-${projectSlug}-${reportYear}-Report`;
+    if (downloadPdf) {
+      downloadHtmlAsPdf(html, filename, {
+        orientation: 'portrait',
+        title: `AFA ${selected} – ${reportYear} Quarterly IGP Report`,
+      });
+      return;
+    }
+    openPrintDocument(html, { documentTitle: filename });
   };
 
   // ---------- Modals State (Create & Edit) ----------
@@ -311,6 +390,7 @@ export default function LivestockMonitor({
   const [expAmount, setExpAmount] = useState('');
   const [expDate, setExpDate] = useState(today());
   const [expFundSource, setExpFundSource] = useState('');
+  const [expFundChannel, setExpFundChannel] = useState<FundChannel>('cash');
 
   // Sale Form Fields
   const [saleStage, setSaleStage] = useState<IgpStage>('Fattening');
@@ -321,6 +401,7 @@ export default function LivestockMonitor({
   const [saleDate, setSaleDate] = useState(today());
   const [saleNotes, setSaleNotes] = useState('');
   const [saleFundSource, setSaleFundSource] = useState('');
+  const [saleFundChannel, setSaleFundChannel] = useState<FundChannel>('cash');
 
   useEffect(() => {
     if (!funds.some(fund => fundSourceValue(fund) === expFundSource)) {
@@ -338,6 +419,7 @@ export default function LivestockMonitor({
     'Large': '',
     'Extra Large (XL)': '',
     'Jumbo': '',
+    'Cracked / Slightly Broken': '',
   };
   const [showEggModal, setShowEggModal] = useState(false);
   const [eggSizeInputs, setEggSizeInputs] = useState<Record<EggSize, string>>(EMPTY_EGG_SIZE_INPUTS);
@@ -345,6 +427,48 @@ export default function LivestockMonitor({
   const [eggDate, setEggDate] = useState(today());
   const [eggNotes, setEggNotes] = useState('');
   const [approvalRemarks, setApprovalRemarks] = useState('');
+
+  // Livestock / Chicken Mortality Form Fields (immediately deducts from live headcount)
+  const [showMortalityModal, setShowMortalityModal] = useState(false);
+  const [mortStage, setMortStage] = useState<IgpStage>('RTL');
+  const [mortQty, setMortQty] = useState('1');
+  const [mortDate, setMortDate] = useState(today());
+  const [mortCause, setMortCause] = useState('Illness / Disease');
+  const [mortNotes, setMortNotes] = useState('');
+
+  const openAddMortality = () => {
+    setMortStage(isPoultry ? 'RTL' : isSwine ? 'Fattening' : isCattle ? 'Fattening' : 'General');
+    setMortQty('1');
+    setMortDate(today());
+    setMortCause('Illness / Disease');
+    setMortNotes('');
+    setFormError('');
+    setShowMortalityModal(true);
+  };
+
+  const submitMortality = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddMortality) return;
+    const qty = Math.floor(Number(mortQty) || 0);
+    if (qty < 1) {
+      setFormError('Enter at least 1 head/bird for mortality.');
+      return;
+    }
+    const closed = closedMsg(mortDate);
+    if (closed) {
+      setFormError(closed);
+      return;
+    }
+    onAddMortality({
+      produce: selected,
+      stage: mortStage || (isPoultry ? 'RTL' : 'General'),
+      date: mortDate,
+      quantity: qty,
+      cause: mortCause,
+      notes: mortNotes.trim() || undefined,
+    });
+    setShowMortalityModal(false);
+  };
 
   const segregatedEggSum = useMemo(
     () => EGG_SIZES.reduce((sum, size) => sum + Math.max(0, Math.floor(Number(eggSizeInputs[size]) || 0)), 0),
@@ -406,6 +530,7 @@ export default function LivestockMonitor({
     setExpAmount('');
     setExpDate(today());
     setExpFundSource(funds[0] ? fundSourceValue(funds[0]) : '');
+    setExpFundChannel('cash');
     setFormError('');
     setShowExpenseModal(true);
   };
@@ -426,6 +551,7 @@ export default function LivestockMonitor({
     setExpAmount(String(expense.amount));
     setExpDate(expense.date);
     setExpFundSource(expense.fundSource || (funds[0] ? fundSourceValue(funds[0]) : ''));
+    setExpFundChannel(expense.fundChannel || 'cash');
     setFormError('');
     setShowExpenseModal(true);
   };
@@ -440,6 +566,7 @@ export default function LivestockMonitor({
     setSaleNotes('');
     setSaleDate(today());
     setSaleFundSource(funds[0] ? fundSourceValue(funds[0]) : '');
+    setSaleFundChannel('cash');
     setFormError('');
     setShowSaleModal(true);
   };
@@ -475,6 +602,7 @@ export default function LivestockMonitor({
     setSaleNotes(sale.notes || '');
     setSaleDate(sale.date);
     setSaleFundSource(sale.fundSource || (funds[0] ? fundSourceValue(funds[0]) : ''));
+    setSaleFundChannel(sale.fundChannel || 'cash');
     setFormError('');
     setShowSaleModal(true);
   };
@@ -513,6 +641,7 @@ export default function LivestockMonitor({
         amount,
         date: expDate,
         fundSource: expFundSource,
+        fundChannel: expFundChannel,
       });
     } else {
       onAddExpense({
@@ -524,6 +653,7 @@ export default function LivestockMonitor({
         amount,
         date: expDate,
         fundSource: expFundSource,
+        fundChannel: expFundChannel,
       });
     }
     setShowExpenseModal(false);
@@ -585,6 +715,7 @@ export default function LivestockMonitor({
         revenue,
         notes: saleNotes.trim() || undefined,
         fundSource: saleFundSource,
+        fundChannel: saleFundChannel,
       });
     } else {
       onAddSale({
@@ -596,6 +727,7 @@ export default function LivestockMonitor({
         revenue,
         notes: saleNotes.trim() || undefined,
         fundSource: saleFundSource,
+        fundChannel: saleFundChannel,
       });
     }
     setShowSaleModal(false);
@@ -640,7 +772,7 @@ export default function LivestockMonitor({
             <p className="text-xs text-[#4A5F57]">
               {canManageProjects
                 ? 'Click "Add New IGP" above to add an association livelihood project (such as RTL Chickens, Swine Raising, or Chairs Rental). Egg harvest tracking automatically appears when an RTL Chicken / Poultry IGP is added.'
-                : 'Association officers have not registered any active IGP projects yet.'}
+                : 'The Treasurer has not registered any active IGP projects yet.'}
             </p>
           </div>
         ) : (
@@ -731,11 +863,11 @@ export default function LivestockMonitor({
                 }`}
               >
                 <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="min-w-0 text-xs font-black uppercase tracking-wider leading-snug break-words text-[#1B4332]">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <span className="text-xs font-black uppercase tracking-wide leading-snug text-[#1B4332]">
                       {displayTitle}
                     </span>
-                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 bg-emerald-100 text-[#1B4332]">
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap bg-emerald-100 text-[#1B4332]">
                       {badgeText}
                     </span>
                   </div>
@@ -833,66 +965,142 @@ export default function LivestockMonitor({
           )}
         </div>
 
-        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isPoultry ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
-          {/* Headcount Card */}
-          <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70">
-            <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
-              {isSwine ? 'Total Swine Heads' : isCattle ? 'Total Cattle Heads' : isPoultry ? 'Total RTL Birds' : 'Inventory / Units'}
-            </span>
-            <div className="text-2xl font-black text-[#1B4332] font-mono mt-1">
-              {isSwine ? `${totalSwine} heads` : isCattle ? `${totalCattle} heads` : isPoultry ? `${currentRtl} birds` : selectedInventory || selectedInventoryTotal > 0 ? `${selectedInventoryTotal} units` : 'Active'}
-            </div>
-
-          </div>
-
-          {isPoultry && (
-            <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70">
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-800 block">Eggs Available for Sale</span>
-              <div className="text-2xl font-black text-[#1B4332] font-mono mt-1">{currentEggInventory} eggs</div>
-              <div className="mt-2 flex flex-wrap gap-1">
-                {EGG_SIZES.map((size) => (
-                  <span
-                    key={size}
-                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
-                      currentEggStock.bySize[size] > 0
-                        ? 'bg-white text-[#1B4332] border-amber-300'
-                        : 'bg-amber-100/50 text-amber-800/70 border-amber-200'
-                    }`}
-                    title={`${size}: ${currentEggStock.bySize[size]} available`}
+        {isPoultry ? (
+          <div className="space-y-3">
+            {/* Operational Row: Flock Headcount & Egg Stock */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Headcount Card */}
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
+                    Total RTL Birds
+                  </span>
+                  <div className="text-2xl font-black text-[#1B4332] font-mono tabular-nums mt-1">
+                    {currentRtl} birds
+                  </div>
+                  {totalProjectMortalities > 0 && (
+                    <p className="mt-1 text-xs font-bold text-rose-800">
+                      Mortality deducted: -{totalProjectMortalities} bird(s)
+                    </p>
+                  )}
+                </div>
+                {onAddMortality && (
+                  <button
+                    type="button"
+                    onClick={openAddMortality}
+                    className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {EGG_SIZE_SHORT_LABELS[size]}: {currentEggStock.bySize[size]}
-                  </span>
-                ))}
-                {currentEggStock.unsegregated > 0 && (
-                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border bg-white text-amber-900 border-amber-300">
-                    Unclassified: {currentEggStock.unsegregated}
-                  </span>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Log Dead Chickens</span>
+                  </button>
                 )}
               </div>
-              <p className="mt-1.5 text-[10px] font-semibold text-amber-900">Segregated by size • Approved harvests minus eggs sold</p>
+
+              {/* Eggs Available Card */}
+              <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70 min-w-0">
+                <span className="text-[11px] font-black uppercase tracking-wider text-amber-800 block">Eggs Available for Sale</span>
+                <div className="text-2xl font-black text-[#1B4332] font-mono tabular-nums mt-1">{currentEggInventory} eggs</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {EGG_SIZES.map((size) => (
+                    <span
+                      key={size}
+                      className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded border whitespace-nowrap ${
+                        size === 'Cracked / Slightly Broken'
+                          ? currentEggStock.bySize[size] > 0
+                            ? 'bg-amber-100 text-amber-950 border-amber-400'
+                            : 'bg-amber-100/50 text-amber-800/70 border-amber-200'
+                          : currentEggStock.bySize[size] > 0
+                            ? 'bg-white text-[#1B4332] border-amber-300'
+                            : 'bg-amber-100/50 text-amber-800/70 border-amber-200'
+                      }`}
+                      title={`${size}: ${currentEggStock.bySize[size]} available`}
+                    >
+                      {EGG_SIZE_SHORT_LABELS[size]}: {currentEggStock.bySize[size]}
+                    </span>
+                  ))}
+                  {currentEggStock.unsegregated > 0 && (
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-white text-amber-900 border-amber-300 whitespace-nowrap">
+                      Unclassified: {currentEggStock.unsegregated}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] font-semibold text-amber-900">Segregated by size • Approved harvests minus eggs sold</p>
+              </div>
             </div>
-          )}
 
-          {/* Revenue Card */}
-          <div className="p-4 rounded-2xl border border-emerald-200 bg-white">
-            <span className="text-sm font-bold uppercase tracking-wide text-slate-700 block">Gross Revenue</span>
-            <div className="text-2xl font-black text-emerald-700 font-mono mt-1">{peso(totalRevenue)}</div>
-          </div>
+            {/* Financial Summary Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Revenue Card */}
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-white min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Gross Revenue</span>
+                <div className="text-xl lg:text-2xl font-black text-emerald-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalRevenue)}</div>
+              </div>
 
-          {/* Expenses Card */}
-          <div className="p-4 rounded-2xl border border-rose-200 bg-white">
-            <span className="text-sm font-bold uppercase tracking-wide text-slate-700 block">Total Expenses</span>
-            <div className="text-2xl font-black text-rose-700 font-mono mt-1">{peso(totalExpenses)}</div>
-          </div>
+              {/* Expenses Card */}
+              <div className="p-4 rounded-2xl border border-rose-200 bg-white min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Total Expenses</span>
+                <div className="text-xl lg:text-2xl font-black text-rose-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalExpenses)}</div>
+              </div>
 
-          {/* Net Margin Card */}
-          <div className="p-4 rounded-2xl border border-[#D5CFC1] bg-white">
-            <span className="text-sm font-bold uppercase tracking-wide text-slate-700 block">Net Proceeds</span>
-            <div className={`text-2xl font-black font-mono mt-1 ${net >= 0 ? 'text-[#1B4332]' : 'text-rose-700'}`}>
-              {peso(net)}
+              {/* Net Margin Card */}
+              <div className="p-4 rounded-2xl border border-[#D5CFC1] bg-white min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Net Proceeds</span>
+                <div className={`text-xl lg:text-2xl font-black font-mono tabular-nums whitespace-nowrap mt-1 ${net >= 0 ? 'text-[#1B4332]' : 'text-rose-700'}`}>
+                  {peso(net)}
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {/* Headcount Card */}
+            <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex flex-col justify-between min-w-0">
+              <div>
+                <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 block">
+                  {isSwine ? 'Total Swine Heads' : isCattle ? 'Total Cattle Heads' : 'Inventory / Units'}
+                </span>
+                <div className="text-xl 2xl:text-2xl font-black text-[#1B4332] font-mono tabular-nums mt-1">
+                  {isSwine ? `${totalSwine} heads` : isCattle ? `${totalCattle} heads` : selectedInventory || selectedInventoryTotal > 0 ? `${selectedInventoryTotal} units` : 'Active'}
+                </div>
+                {isLivestock && totalProjectMortalities > 0 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-rose-800">
+                    Mortality deducted: -{totalProjectMortalities} head(s)
+                  </p>
+                )}
+              </div>
+              {isLivestock && onAddMortality && (
+                <button
+                  type="button"
+                  onClick={openAddMortality}
+                  className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Log Mortality / Loss</span>
+                </button>
+              )}
+            </div>
+
+            {/* Revenue Card */}
+            <div className="p-4 rounded-2xl border border-emerald-200 bg-white min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Gross Revenue</span>
+              <div className="text-xl 2xl:text-2xl font-black text-emerald-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalRevenue)}</div>
+            </div>
+
+            {/* Expenses Card */}
+            <div className="p-4 rounded-2xl border border-rose-200 bg-white min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Total Expenses</span>
+              <div className="text-xl 2xl:text-2xl font-black text-rose-700 font-mono tabular-nums whitespace-nowrap mt-1">{peso(totalExpenses)}</div>
+            </div>
+
+            {/* Net Margin Card */}
+            <div className="p-4 rounded-2xl border border-[#D5CFC1] bg-white min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-700 block">Net Proceeds</span>
+              <div className={`text-xl 2xl:text-2xl font-black font-mono tabular-nums whitespace-nowrap mt-1 ${net >= 0 ? 'text-[#1B4332]' : 'text-rose-700'}`}>
+                {peso(net)}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* ========================================================================= */}
@@ -920,6 +1128,24 @@ export default function LivestockMonitor({
               }`}
             >
               Quarterly Report
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'handlers'}
+              onClick={() => setView('handlers')}
+              className={`min-h-11 px-4 py-2 text-sm font-bold cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-300 ${
+                view === 'handlers' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] hover:bg-[#EAF4EC]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Handlers</span>
+              <span
+                className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded-full ${
+                  view === 'handlers' ? 'bg-white/20 text-white' : 'bg-[#EAF4EC] text-[#1B4332]'
+                }`}
+              >
+                {activeProjectHandlers.length}
+              </span>
             </button>
           </div>
 
@@ -1067,7 +1293,7 @@ export default function LivestockMonitor({
               </table>
             </div>
           )
-        ) : (
+        ) : view === 'report' ? (
           /* VIEW 2: QUARTERLY FINANCIAL REPORT */
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -1091,7 +1317,14 @@ export default function LivestockMonitor({
               <div className="ml-auto flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={printReport}
+                  onClick={() => printReport(true)}
+                  className="px-3.5 py-2 text-xs font-black rounded-xl bg-[#1B4332] text-white hover:bg-[#143326] cursor-pointer flex items-center gap-1"
+                >
+                  <FileText className="w-3.5 h-3.5" /> Export PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printReport(false)}
                   className="px-3.5 py-2 text-xs font-black rounded-xl border border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC] cursor-pointer flex items-center gap-1"
                 >
                   <Printer className="w-3.5 h-3.5" /> Print Report
@@ -1157,8 +1390,290 @@ export default function LivestockMonitor({
               </table>
             </div>
           </div>
-        )}
+        ) : null}
+
+        {/* VIEW 3: PROJECT HANDLERS (30% CUT ASSIGNMENT — TREASURER MANAGED) */}
+        {view === 'handlers' && (() => {
+          const projectNet = Math.max(0, net);
+          const handlersPool = projectNet * HANDLERS_SHARE_RATE;
+          const estPerHandler = activeProjectHandlers.length > 0 ? handlersPool / activeProjectHandlers.length : 0;
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-2xl border border-[#D5CFC1] bg-[#FAF8F5] p-3.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+                    {selected} Net Income
+                  </div>
+                  <div className="text-lg font-black font-mono tabular-nums text-[#1B4332] mt-0.5">
+                    {peso(projectNet)}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900">
+                    30% Handlers Cut Pool
+                  </div>
+                  <div className="text-lg font-black font-mono tabular-nums text-emerald-800 mt-0.5">
+                    {peso(handlersPool)}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-black uppercase tracking-wider text-amber-900">
+                      Est. Share / Active Handler ({activeProjectHandlers.length})
+                    </div>
+                    <div className="text-lg font-black font-mono tabular-nums text-amber-900 mt-0.5">
+                      {activeProjectHandlers.length > 0 ? peso(estPerHandler) : 'Unassigned'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowDividends(true)}
+                    className="px-2.5 py-1.5 text-[11px] font-black rounded-xl bg-[#1B4332] text-white hover:bg-[#143326] cursor-pointer flex items-center gap-1 shrink-0"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>Calculator</span>
+                  </button>
+                </div>
+              </div>
+
+              {isTreasurer && onAddHandler ? (
+                <form
+                  onSubmit={submitAssignHandler}
+                  className="rounded-2xl border border-[#B7CDBB] bg-[#FAF8F5] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-[#1B4332] flex items-center gap-1.5">
+                      <UserPlus className="w-4 h-4 text-emerald-700" />
+                      <span>Assign Handler to {selected}</span>
+                    </h4>
+                    <span className="text-[10px] font-bold text-slate-600">
+                      Equal split of 30% net income across active handlers
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                    <div className="md:col-span-5">
+                      <label className="block text-[10px] font-black uppercase text-[#1B4332] mb-1">
+                        Association Member
+                      </label>
+                      <select
+                        value={handlerMemberId}
+                        onChange={(e) => {
+                          setHandlerMemberId(e.target.value);
+                          setHandlerFormError('');
+                        }}
+                        className="w-full form-input px-3 py-2 text-xs font-semibold text-[#163327]"
+                        required
+                      >
+                        <option value="">Select member...</option>
+                        {assignableMembers.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}{m.farmLocation ? ` — ${m.farmLocation}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className="block text-[10px] font-black uppercase text-[#1B4332] mb-1">
+                        Handler Duty / Role
+                      </label>
+                      <select
+                        value={handlerRoleLabel}
+                        onChange={(e) => setHandlerRoleLabel(e.target.value)}
+                        className="w-full form-input px-3 py-2 text-xs font-semibold text-[#163327]"
+                      >
+                        <option value="Lead Handler">Lead Handler</option>
+                        <option value="Co-Handler">Co-Handler</option>
+                        <option value="Caretaker">Caretaker</option>
+                        <option value="Project Handler">Project Handler</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-4">
+                      <label className="block text-[10px] font-black uppercase text-[#1B4332] mb-1">
+                        Notes (Optional)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={handlerNotes}
+                          onChange={(e) => setHandlerNotes(e.target.value)}
+                          placeholder="e.g. Daily feeding & coop care"
+                          className="w-full form-input px-3 py-2 text-xs font-semibold text-[#163327]"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3.5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black cursor-pointer shrink-0"
+                        >
+                          Assign
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {handlerFormError && (
+                    <p className="text-xs font-bold text-rose-700">{handlerFormError}</p>
+                  )}
+                </form>
+              ) : (
+                <div className="rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] px-3.5 py-2.5 text-xs text-slate-600 font-semibold">
+                  Project handler assignments are managed exclusively by the Treasurer or Assistant Treasurer.
+                </div>
+              )}
+
+              {selectedProjectHandlers.length === 0 ? (
+                <div className="text-center py-10 bg-[#FAF8F5] rounded-2xl border border-dashed border-[#D5CFC1] space-y-1.5">
+                  <Users className="w-8 h-8 text-[#2D6A4F]/60 mx-auto" />
+                  <p className="text-sm font-bold text-[#1B4332]">No handlers assigned to {selected} yet</p>
+                  <p className="text-xs text-slate-600">
+                    Assign one or more association members above so their 30% handlers cut is calculated automatically in the Dividends Calculator.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50 border-b border-slate-200">
+                        <th className="py-2.5 px-3 font-black">Handler Name</th>
+                        <th className="py-2.5 px-3 font-black">Duty / Role</th>
+                        <th className="py-2.5 px-3 font-black">Assigned Date</th>
+                        <th className="py-2.5 px-3 font-black">Status</th>
+                        <th className="py-2.5 px-3 text-right font-black">Est. 30% Share</th>
+                        {isTreasurer && <th className="py-2.5 px-3 text-center font-black">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedProjectHandlers.map((h) => {
+                        const isActiveHandler = h.status !== 'Inactive';
+                        const linkedMember = members.find((m) => m.id === h.memberId);
+                        return (
+                          <tr key={h.id} className={!isActiveHandler ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50'}>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-[#1B4332]">{h.memberName}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {linkedMember?.farmLocation || 'Association Member'}
+                                {h.notes ? ` • ${h.notes}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-700">{h.roleLabel || 'Handler'}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-600">{h.assignedDate || '—'}</td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                  isActiveHandler
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {isActiveHandler ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
+                                {isActiveHandler ? 'Active' : 'Inactive'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800">
+                              {isActiveHandler ? peso(estPerHandler) : '₱0.00'}
+                            </td>
+                            {isTreasurer && (
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center justify-center gap-1.5">
+                                  {onToggleHandlerStatus && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onToggleHandlerStatus(h.id)}
+                                      className="px-2 py-1 text-[10px] font-bold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                                    >
+                                      {isActiveHandler ? 'Deactivate' : 'Reactivate'}
+                                    </button>
+                                  )}
+                                  {onDeleteHandler && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (window.confirm(`Remove ${h.memberName} as handler for ${selected}?`)) {
+                                          onDeleteHandler(h.id);
+                                        }
+                                      }}
+                                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      title="Remove handler"
+                                      aria-label={`Remove ${h.memberName}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </section>
+
+      {/* ========================================================================= */}
+      {/* 4b. LIVESTOCK / POULTRY MORTALITY LOG (AUTO-DEDUCTED FROM LIVE HEADCOUNT) */}
+      {/* ========================================================================= */}
+      {isLivestock && (projectMortalities.length > 0 || onAddMortality) && (
+        <section className="rounded-3xl border border-rose-200/80 bg-white p-5 space-y-3 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-rose-100 pb-3">
+            <div>
+              <h3 className="text-sm font-black uppercase tracking-wider text-rose-900 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>{isPoultry ? 'Poultry Mortality Log' : 'Livestock Mortality / Loss Log'}</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Deaths noted here automatically deduct from the active headcount ({totalProjectMortalities} {isPoultry ? 'bird(s)' : 'head(s)'} total). Once recorded, mortality entries are finalized and cannot be deleted.
+              </p>
+            </div>
+            {onAddMortality && (
+              <button
+                type="button"
+                onClick={openAddMortality}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Record {isPoultry ? 'Chicken' : 'Livestock'} Mortality</span>
+              </button>
+            )}
+          </div>
+
+          {projectMortalities.length === 0 ? (
+            <p className="text-xs text-slate-500 italic py-2">
+              No mortalities recorded for {getProjectDisplayTitle(selected)}.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                    <th className="py-2 pr-3 font-black">Date</th>
+                    <th className="py-2 pr-3 font-black">Stage</th>
+                    <th className="py-2 pr-3 font-black text-right">Deducted</th>
+                    <th className="py-2 pr-3 font-black">Cause</th>
+                    <th className="py-2 pr-3 font-black">Notes</th>
+                    <th className="py-2 pr-3 font-black">Recorded By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {projectMortalities.map((m) => (
+                    <tr key={m.id} className="hover:bg-rose-50/40">
+                      <td className="py-2.5 pr-3 font-mono text-slate-700 whitespace-nowrap">{m.date}</td>
+                      <td className="py-2.5 pr-3 font-bold text-[#1B4332]">{m.stage || 'General'}</td>
+                      <td className="py-2.5 pr-3 text-right font-mono font-black text-rose-700 whitespace-nowrap">
+                        -{m.quantity} {isPoultry ? 'bird(s)' : 'head(s)'}
+                      </td>
+                      <td className="py-2.5 pr-3 font-semibold text-slate-800">{m.cause || 'Unspecified'}</td>
+                      <td className="py-2.5 pr-3 text-slate-600">{m.notes || '—'}</td>
+                      <td className="py-2.5 pr-3 text-slate-600 whitespace-nowrap">{m.recordedBy}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
       </>
       )}
 
@@ -1318,6 +1833,22 @@ export default function LivestockMonitor({
                 ))}
               </select>
               {!funds.length && <p className="mt-1 text-sm text-rose-800">Register a budget source in the Treasurer dashboard first.</p>}
+            </div>
+
+            <div>
+              <label className={labelCls} htmlFor="livestock-expense-channel">
+                Custody Channel
+              </label>
+              <select
+                id="livestock-expense-channel"
+                value={expFundChannel}
+                onChange={(e) => setExpFundChannel(e.target.value as FundChannel)}
+                className={inputCls}
+              >
+                <option value="cash">Cash on Hand</option>
+                <option value="fcct">Savings Deposit (FCCT)</option>
+                <option value="collectibles">Collectibles</option>
+              </select>
             </div>
 
             <div>
@@ -1540,6 +2071,22 @@ export default function LivestockMonitor({
             </div>
 
             <div>
+              <label className={labelCls} htmlFor="livestock-sale-channel">
+                Custody Channel
+              </label>
+              <select
+                id="livestock-sale-channel"
+                value={saleFundChannel}
+                onChange={(e) => setSaleFundChannel(e.target.value as FundChannel)}
+                className={inputCls}
+              >
+                <option value="cash">Cash on Hand</option>
+                <option value="fcct">Savings Deposit (FCCT)</option>
+                <option value="collectibles">Collectibles (Unpaid / Receivable)</option>
+              </select>
+            </div>
+
+            <div>
               <label className={labelCls}>Buyer / Transaction Notes</label>
               <input
                 type="text"
@@ -1566,9 +2113,9 @@ export default function LivestockMonitor({
         <Modal title="Submit Daily Egg Harvest (Segregated by Size)" onClose={() => setShowEggModal(false)}>
           <form onSubmit={submitEggHarvest} className="space-y-3.5 text-left">
             <div className="p-2 bg-amber-50 rounded-lg border border-amber-200 text-xs font-bold text-[#8A4B08]">
-              I-segregate ang na-ani nga itlog base sa gidak-on (Small, Medium, Large, Extra Large, Jumbo). Ang Auditor unang mag-verify ug ang President maoy mopirma.
+              Segregate harvested eggs by size (Small, Medium, Large, Extra Large, Jumbo) plus any Cracked / Slightly Broken eggs that can still be sold at a discounted price. Once the Auditor verifies the count, the eggs immediately enter sellable stock.
               <span className="block mt-1 text-[10px] font-semibold text-[#4A5F57]">
-                (Enter the count per egg size below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.)
+                Enter the count per egg grade below; the total eggs harvested is computed automatically. You may also enter a single total if unsegregated.
               </span>
             </div>
 
@@ -1637,6 +2184,119 @@ export default function LivestockMonitor({
       )}
 
       {/* ========================================================================= */}
+      {/* 8a. MODAL: RECORD LIVESTOCK / CHICKEN MORTALITY                           */}
+      {/* ========================================================================= */}
+      {showMortalityModal && isLivestock && (
+        <Modal
+          title={`Log ${isPoultry ? 'Chicken' : 'Livestock'} Mortality — ${getProjectDisplayTitle(selected)}`}
+          onClose={() => setShowMortalityModal(false)}
+        >
+          <form onSubmit={submitMortality} className="space-y-3.5 text-left">
+            <div className="p-2.5 bg-rose-50 rounded-xl border border-rose-200 text-xs font-semibold text-rose-900">
+              Any deaths recorded here will immediately deduct from the live headcount for <strong>{getProjectDisplayTitle(selected)}</strong>. Please verify the count carefully — once submitted, mortality records are finalized and cannot be deleted.
+            </div>
+
+            {isSwine && (
+              <div>
+                <label className={labelCls}>Swine Stage</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['Fattening', 'Breeding', 'Dispersal'] as IgpStage[]).map((stg) => (
+                    <button
+                      key={stg}
+                      type="button"
+                      onClick={() => setMortStage(stg)}
+                      className={`min-h-10 py-1.5 text-xs font-bold rounded-lg border cursor-pointer ${
+                        mortStage === stg ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-[#1B4332] border-[#D5CFC1]'
+                      }`}
+                    >
+                      {stg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {isCattle && (
+              <div>
+                <label className={labelCls}>Cattle Stage</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['Fattening', 'Dispersal'] as IgpStage[]).map((stg) => (
+                    <button
+                      key={stg}
+                      type="button"
+                      onClick={() => setMortStage(stg)}
+                      className={`min-h-10 py-1.5 text-xs font-bold rounded-lg border cursor-pointer ${
+                        mortStage === stg ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-[#1B4332] border-[#D5CFC1]'
+                      }`}
+                    >
+                      {stg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>
+                  Number of {isPoultry ? 'Chickens' : 'Heads'} Died
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  required
+                  value={mortQty}
+                  onChange={(e) => setMortQty(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Date Noted</label>
+                <input
+                  type="date"
+                  required
+                  value={mortDate}
+                  onChange={(e) => setMortDate(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className={labelCls}>Cause of Death</label>
+              <select
+                value={mortCause}
+                onChange={(e) => setMortCause(e.target.value)}
+                className={inputCls}
+              >
+                <option value="Illness / Disease">Illness / Disease</option>
+                <option value="Heat Stress">Heat Stress</option>
+                <option value="Predator">Predator</option>
+                <option value="Injury / Accident">Injury / Accident</option>
+                <option value="Age / Weak">Age / Weak</option>
+                <option value="Other / Unknown">Other / Unknown</option>
+              </select>
+            </div>
+
+            <div>
+              <label className={labelCls}>Notes / Remarks (Optional)</label>
+              <input
+                type="text"
+                value={mortNotes}
+                onChange={(e) => setMortNotes(e.target.value)}
+                placeholder="e.g. Found in Coop 2 during morning check"
+                className={inputCls}
+              />
+            </div>
+
+            {formError && <p className="text-xs font-bold text-rose-700">{formError}</p>}
+            <ModalActions onCancel={() => setShowMortalityModal(false)} submitLabel="Record & Deduct Headcount" />
+          </form>
+        </Modal>
+      )}
+
+      {/* ========================================================================= */}
       {/* 8b. MODAL: ADD IGP PROJECT                                                */}
       {/* ========================================================================= */}
       {showAddProject && canManageProjects && (
@@ -1690,7 +2350,7 @@ export default function LivestockMonitor({
 
       {/* ========================================================================= */}
       {/* 9. EGG HARVEST APPROVAL WORKFLOW                                          */}
-      {/*     Member submits -> Auditor verifies the amount -> President signs last */}
+      {/*     Member submits -> Auditor verifies -> Immediately enters egg stock    */}
       {/* ========================================================================= */}
       {(onUpdateEggHarvestStatus || onSubmitEggHarvest) && isPoultry && (
         <section className="bg-[#FDFBF4] text-slate-900 rounded-2xl border border-amber-200 p-4 sm:p-5 shadow-sm space-y-4 min-w-0">
@@ -1704,25 +2364,21 @@ export default function LivestockMonitor({
                 <span className="min-w-0 break-words [overflow-wrap:anywhere] leading-tight">Chicken Egg Harvest Submissions</span>
               </h2>
               <p className="text-xs text-[#4A5F57] mt-1">
-                Workflow: Member submits the day's egg count → Auditor verifies the amount → President signs last.
+                Workflow: Member submits the day's egg count → Auditor verifies the count → Verified eggs immediately enter sellable stock.
               </p>
             </div>
           </div>
 
-          {(isAuditor || maySignEggHarvests) && (
+          {isAuditor && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs font-bold text-[#8A4B08]">
-              {isAuditor
-                ? 'As Auditor, check that each submitted amount is accurate, then verify it. Only verified records can be signed by the President.'
-                : isPresident
-                  ? 'As President, you are the last signatory: only records already verified by the Auditor can be signed.'
-                  : 'As an approved delegate, you may sign records verified by the Auditor during your authorized period.'}
+              As Auditor, check that each submitted egg count is accurate, then verify it to release the batch into available market stock.
               <div className="mt-2">
                 <input
                   type="text"
                   value={approvalRemarks}
                   onChange={(e) => setApprovalRemarks(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg font-semibold text-[#1B4332]"
-                  placeholder={isAuditor ? 'Verification remarks (optional)…' : 'Signing remarks (optional)…'}
+                  placeholder="Verification remarks (optional)…"
                 />
               </div>
             </div>
@@ -1738,15 +2394,16 @@ export default function LivestockMonitor({
                   <th className="py-2.5 pr-3 font-black">Size Segregation</th>
                   <th className="py-2.5 pr-3 font-black">Notes</th>
                   <th className="py-2.5 pr-3 font-black">Status</th>
-                  {(isAuditor || maySignEggHarvests) && <th className="py-2.5 text-center font-black">Actions</th>}
+                  {isAuditor && <th className="py-2.5 text-center font-black">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {(state.eggHarvests || []).length === 0 ? (
-                  <tr><td colSpan={isAuditor || maySignEggHarvests ? 7 : 6} className="py-6 text-center text-slate-500">No egg harvest submitted yet.</td></tr>
+                  <tr><td colSpan={isAuditor ? 7 : 6} className="py-6 text-center text-slate-500">No egg harvest submitted yet.</td></tr>
                 ) : null}
                 {(state.eggHarvests || []).map((h) => {
                   const formattedSizes = formatEggSizeBreakdown(h.sizeBreakdown);
+                  const isVerified = h.status === 'Audited' || h.status === 'Signed';
                   return (
                   <tr key={h.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-2.5 pr-3 font-mono text-slate-600 whitespace-nowrap">{h.date} {h.time}</td>
@@ -1765,28 +2422,24 @@ export default function LivestockMonitor({
                     <td className="py-2.5 pr-3 whitespace-nowrap">
                       <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${
                         h.status === 'Pending Audit' ? 'bg-amber-100 text-amber-800' :
-                        h.status === 'Audited' ? 'bg-emerald-100 text-emerald-800' :
-                        h.status === 'Signed' ? 'bg-[#1B4332] text-white' :
+                        isVerified ? 'bg-[#1B4332] text-white' :
                         'bg-rose-100 text-rose-800'
                       }`}>
-                        {h.status}{h.status === 'Audited' && h.auditRemarks ? ` — ${h.auditRemarks}` : h.status === 'Signed' && h.signatureRemarks ? ` — ${h.signatureRemarks}` : h.status === 'Returned' && h.auditRemarks ? ` — ${h.auditRemarks}` : ''}
+                        {isVerified ? 'Verified (Audited)' : h.status}{isVerified && (h.auditRemarks || h.signatureRemarks) ? ` — ${h.auditRemarks || h.signatureRemarks}` : h.status === 'Returned' && h.auditRemarks ? ` — ${h.auditRemarks}` : ''}
                       </span>
-                      {h.auditedBy && h.status !== 'Signed' && (
+                      {h.auditedBy && (
                         <span className="block mt-1 text-[10px] text-slate-500">Verified by {h.auditedBy}{h.auditedDate ? ` on ${h.auditedDate}` : ''}</span>
                       )}
-                      {h.signedBy && (
-                        <span className="block mt-1 text-[10px] text-slate-500">Signed by {h.signedBy}{h.signedDate ? ` on ${h.signedDate}` : ''}</span>
-                      )}
                     </td>
-                    {(isAuditor || maySignEggHarvests) && (
+                    {isAuditor && (
                       <td className="py-2.5 text-center whitespace-nowrap">
-                        {isAuditor && h.status === 'Pending Audit' && (
+                        {h.status === 'Pending Audit' ? (
                           <div className="flex items-center justify-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => onUpdateEggHarvestStatus?.(h.id, 'audit', approvalRemarks.trim() || undefined)}
                               className="px-2 py-1 text-[10px] font-bold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
-                              title="The amount was checked and is accurate"
+                              title="Verify count and release eggs into available stock"
                             >
                               Verify
                             </button>
@@ -1799,19 +2452,10 @@ export default function LivestockMonitor({
                               Return
                             </button>
                           </div>
-                        )}
-                        {maySignEggHarvests && h.status === 'Audited' && (
-                          <button
-                            type="button"
-                            onClick={() => onUpdateEggHarvestStatus?.(h.id, 'sign', approvalRemarks.trim() || undefined)}
-                            className="px-2 py-1 text-[10px] font-bold rounded-lg bg-[#1B4332] text-white hover:bg-[#143326] cursor-pointer"
-                            title={isPresident ? 'Sign off the verified record (President signs last)' : 'Sign off the verified record under delegated authority'}
-                          >
-                            Sign Off
-                          </button>
-                        )}
-                        {!(isAuditor && h.status === 'Pending Audit') && !(maySignEggHarvests && h.status === 'Audited') && (
-                          <span className="text-[10px] font-bold text-slate-400">{h.status === 'Signed' ? 'Complete' : h.status === 'Returned' ? 'Awaiting resubmission' : 'Awaiting next step'}</span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-slate-400">
+                            {isVerified ? 'Verified' : 'Awaiting resubmission'}
+                          </span>
                         )}
                       </td>
                     )}

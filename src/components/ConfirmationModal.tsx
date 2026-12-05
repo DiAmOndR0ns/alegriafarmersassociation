@@ -19,8 +19,8 @@ export default function ConfirmationModal({
   description,
   notice,
   icon,
-  cancelLabel = 'Kanselahon',
-  confirmLabel = 'Ipadayon',
+  cancelLabel = 'Cancel',
+  confirmLabel = 'Continue',
   confirmVariant = 'primary',
   onCancel,
   onConfirm

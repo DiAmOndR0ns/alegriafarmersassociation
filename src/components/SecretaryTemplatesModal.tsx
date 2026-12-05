@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Member, Resolution, User, OfficerRole } from '../types';
 import { resolveOfficerName } from '../utils/officers';
-import { escapeHtml, triggerPrintWindow } from '../utils/htmlEscape';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { 
   FileText, Printer, CheckCircle, Copy, Download, 
   Send, Sparkles, X, ChevronRight, Building, Award, ShieldCheck
@@ -84,9 +84,6 @@ export default function SecretaryTemplatesModal({
   };
 
   const handlePrint = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     let contentHtml = '';
 
     if (selectedTemplate === 'loi') {
@@ -257,7 +254,7 @@ export default function SecretaryTemplatesModal({
       `;
     }
 
-    printWindow.document.write(`
+    openPrintDocument(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -276,8 +273,6 @@ export default function SecretaryTemplatesModal({
         </body>
       </html>
     `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow);
   };
 
   return (
@@ -338,12 +333,12 @@ export default function SecretaryTemplatesModal({
             <div className="space-y-4">
               <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 text-emerald-900 leading-relaxed">
                 <span className="font-bold block text-sm mb-1">Letter of Intent (LOI) Generator:</span>
-                Kini nga opisyal nga sulat gigamit sa Secretary para sa pag-apply og tabang o livelihood programs ngadto sa mga ahensya sa gobyerno sama sa <strong>Department of Agriculture (DA)</strong>, <strong>DOLE</strong>, o <strong>DSWD-SLP</strong>.
+                This official letter is used by the Secretary to apply for assistance or livelihood programs from government agencies such as the <strong>Department of Agriculture (DA)</strong>, <strong>DOLE</strong>, or <strong>DSWD-SLP</strong>.
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Ahensya (Target Agency / Department):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Target Agency / Department:</label>
                   <input 
                     type="text" 
                     value={loiTargetAgency}
@@ -352,7 +347,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Pangalan sa Opisyal (Addressed Official):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed Official:</label>
                   <input 
                     type="text" 
                     value={loiOfficerName}
@@ -361,7 +356,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Posisyon sa Opisyal (Designation / Position):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Official Designation / Position:</label>
                   <input 
                     type="text" 
                     value={loiOfficerPosition}
@@ -370,7 +365,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Ulohan sa Proyekto (Project Proposal Title):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Project Proposal Title:</label>
                   <input 
                     type="text" 
                     value={loiProjectTitle}
@@ -379,7 +374,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Gibanabanang Gasto (Estimated Cost PHP):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Estimated Cost (PHP):</label>
                   <input 
                     type="text" 
                     value={loiEstimatedCost}
@@ -388,7 +383,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Gidaghanon sa Beneficiaries (Farmers Count):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Beneficiaries (Farmers Count):</label>
                   <input 
                     type="text" 
                     value={loiBeneficiariesCount}
@@ -404,8 +399,8 @@ export default function SecretaryTemplatesModal({
           {selectedTemplate === 'resolution' && (
             <div className="space-y-4">
               <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 leading-relaxed">
-                <span className="font-bold block text-sm mb-1">Board Resolution Template & Numbering:</span>
-                Kini nag-format sa pormal nga <strong>Resolution</strong> nga adunay operative clauses (Whereas & Resolved That), sponsors, ug botasyon.
+                <span className="font-bold block text-sm mb-1">Board Resolution Template &amp; Numbering:</span>
+                Formats a formal <strong>Resolution</strong> with operative clauses (Whereas &amp; Resolved That), sponsors, and voting record.
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -513,7 +508,7 @@ export default function SecretaryTemplatesModal({
                   className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs cursor-pointer flex items-center gap-1.5 shadow-sm"
                 >
                   <CheckCircle className="w-4 h-4" />
-                  <span>I-save sa System Database (Archive Resolution)</span>
+                  <span>Save to System Database (Archive Resolution)</span>
                 </button>
               )}
             </div>
@@ -524,12 +519,12 @@ export default function SecretaryTemplatesModal({
             <div className="space-y-4">
               <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 text-blue-900 leading-relaxed">
                 <span className="font-bold block text-sm mb-1">Project / Farm Inputs Letter Request Template:</span>
-                Gigamit para sa pagpangayo og abono, liso sa mais, bakuna sa baboy, o gamit sa umahan gikan sa <strong>Municipal Agriculture Office (MAO)</strong> o <strong>Mayor's Office</strong>.
+                Used to request fertilizer, corn seeds, swine vaccines, or farm tools from the <strong>Municipal Agriculture Office (MAO)</strong> or <strong>Mayor&apos;s Office</strong>.
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed To (Pangalan sa Mayor / Punong Lungsod):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed To (Municipal Mayor / Official):</label>
                   <input 
                     type="text" 
                     value={reqRecipient}
@@ -538,7 +533,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Opisina / Departamento (Office):</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Office / Department:</label>
                   <input 
                     type="text" 
                     value={reqOffice}
@@ -547,7 +542,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Subject / Tumong sa Hangyo:</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Subject / Request Purpose:</label>
                   <input 
                     type="text" 
                     value={reqSubject}
@@ -556,7 +551,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Mga Pangayoon nga Gamit / Items Requested:</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Items Requested:</label>
                   <textarea 
                     rows={4} 
                     value={reqItems}
@@ -565,7 +560,7 @@ export default function SecretaryTemplatesModal({
                   />
                 </div>
                 <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Rason / Justification:</label>
+                  <label className="font-bold text-slate-700 uppercase text-[10px]">Justification:</label>
                   <textarea 
                     rows={2} 
                     value={reqJustification}
@@ -590,14 +585,14 @@ export default function SecretaryTemplatesModal({
               onClick={onClose}
               className="px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
             >
-              I-close
+              Close
             </button>
             <button
               onClick={handlePrint}
               className="px-5 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
             >
               <Printer className="w-4 h-4" />
-              <span>I-print ang Pormal nga Dokumento</span>
+              <span>Print Formal Document</span>
             </button>
           </div>
         </div>

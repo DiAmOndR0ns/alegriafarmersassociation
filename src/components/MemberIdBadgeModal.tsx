@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Member } from '../types';
-import { escapeHtml, safePrintImageUrl, triggerPrintWindow } from '../utils/htmlEscape';
+import { escapeHtml, openPrintDocument, safePrintImageUrl } from '../utils/htmlEscape';
 import { hasAssignedMemberId, PENDING_MEMBER_ID_LABEL } from '../utils/membership';
 import { 
   Printer, X, ShieldCheck, CheckCircle2, AlertCircle, 
@@ -26,12 +26,9 @@ export default function MemberIdBadgeModal({
   if (!isOpen || !member) return null;
 
   const handlePrint = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     const membersToPrint = printMode === 'all' && allMembers.length > 0 ? allMembers : [member];
 
-    printWindow.document.write(`
+    openPrintDocument(`
       <!DOCTYPE html>
       <html>
         <head>
@@ -41,7 +38,7 @@ export default function MemberIdBadgeModal({
             body { font-family: 'Inter', system-ui, sans-serif; background: #fff; color: #111; padding: 10px; margin: 0; }
             .grid-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
             .id-card, .id-card * { box-sizing: border-box; }
-            @media print { .grid-cards { gap: 10mm; } .id-card { break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            @media print { .grid-cards { gap: 10mm; } .id-card { break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
             .id-card { 
               border: 2px solid #1B4332; 
               border-radius: 12px; 
@@ -131,15 +128,15 @@ export default function MemberIdBadgeModal({
                     </div>
                     <div class="field-row">
                       <span class="field-label">Sitio Address:</span> 
-                      <span class="field-val">${escapeHtml(m.farmLocation)}</span>
+                      <span class="field-val">${escapeHtml(m.farmLocation || 'Unassigned')}</span>
                     </div>
                     <div class="field-row">
                       <span class="field-label">Contact No:</span> 
-                      <span class="field-val">${escapeHtml(m.contactNumber)}</span>
+                      <span class="field-val">${escapeHtml(m.contactNumber || 'N/A')}</span>
                     </div>
                     <div class="field-row">
                       <span class="field-label">Primary Crops / IGP:</span> 
-                      <span class="field-val">${escapeHtml(m.primaryCrops.join(', '))}</span>
+                      <span class="field-val">${escapeHtml((Array.isArray(m.primaryCrops) ? m.primaryCrops : []).join(', ') || 'None specified')}</span>
                     </div>
                     <div>
                       <span class="rsbsa-badge">
@@ -167,9 +164,7 @@ export default function MemberIdBadgeModal({
           </div>
         </body>
       </html>
-    `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow, true);
+    `, { waitForImages: true });
   };
 
   return (

@@ -62,7 +62,7 @@ function PresetPills({ selectedNames, onAdd }: PresetPillsProps) {
                 ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 opacity-60 cursor-not-allowed'
                 : 'bg-white hover:bg-[#D8F3DC] text-[#1B4332] border border-[#D5CFC1] hover:border-[#1B4332]'
                 }`}
-              title={isSelected ? 'Na-add na kini' : `Idugang ang ${preset.name}`}
+              title={isSelected ? 'Already added' : `Add ${preset.name}`}
             >
               <span>{preset.icon}</span>
               <span>{preset.name}</span>
@@ -127,7 +127,7 @@ function AffiliationRow({ aff, index, disabled, onChange, onRemove }: Affiliatio
           type="button"
           onClick={() => onRemove(aff.id)}
           className="p-1.5 text-rose-600 hover:text-white hover:bg-rose-600 rounded-lg border border-rose-200 transition-colors cursor-pointer shrink-0 self-end sm:self-center"
-          title="Tangtanga kini nga ID / organisasyon"
+          title="Remove this ID / organization"
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>
@@ -187,7 +187,7 @@ export default function AffiliationManager({
       <div className="border-b border-[#D5CFC1] pb-2">
         <label className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5">
           <Award className="w-4 h-4 text-[#2D6A4F]" />
-          <span>Ubang mga ID ug Organisasyon</span>
+          <span>Other IDs &amp; Organizations</span>
         </label>
       </div>
 

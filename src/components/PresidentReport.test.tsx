@@ -141,6 +141,8 @@ describe("PresidentReport rendering", () => {
       // Segregation of duties: raw transaction peso amounts must never appear
       expect(out).not.toContain("99,999");
       expect(out).not.toContain("99999");
+      // Compatible with strict CSP (script-src 'self'): no inline <script> tags
+      expect(out).not.toContain("<script");
     }
   });
 

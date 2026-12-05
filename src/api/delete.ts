@@ -6,16 +6,31 @@ const KNOWN_DELETE_ERROR_MESSAGES = new Set([
   'The active account cannot be deleted.',
   'President accounts cannot be deleted through this endpoint.',
   'Only the President may delete officer accounts.',
-  'President access is required for deletion.'
+  'President access is required for deletion.',
+  'Recorded mortality entries are finalized and cannot be deleted.',
+  'Audit logs and delegation records are immutable and cannot be deleted.'
 ]);
 
 function assertEntityDeletePermission(actorRole: string, table: string | undefined) {
   if (!table) return;
+  if (table === 'afa_igp_mortalities') {
+    throw new Error('Recorded mortality entries are finalized and cannot be deleted.');
+  }
+  if (table === 'system_logs' || table === 'delegation_requests') {
+    throw new Error('Audit logs and delegation records are immutable and cannot be deleted.');
+  }
   if (isPresidentRole(actorRole)) return;
+  const normalizedRole = actorRole.trim().toLowerCase().replace(/\s+/g, '_');
   if (isSecretaryRole(actorRole) && ['members', 'pending_members', 'users', 'meetings', 'resolutions'].includes(table)) {
     return;
   }
-  if (isTreasurerRole(actorRole) && ['members', 'pending_members'].includes(table)) {
+  if (isTreasurerRole(actorRole) && ['organization_funds', 'members', 'pending_members', 'igp_project_handlers'].includes(table)) {
+    return;
+  }
+  if (normalizedRole === 'pio' && ['announcements', 'activities', 'achievements', 'products'].includes(table)) {
+    return;
+  }
+  if (normalizedRole === 'auditor' && ['inventory'].includes(table)) {
     return;
   }
   throw new Error('President access is required for deletion.');
@@ -37,7 +52,14 @@ export default async function handler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return sendResponse(res, 403, { success: false, message: 'Cross-origin requests are not allowed.' });
   const user = await requireAuthenticated(req, res);
   if (!user) return;
-  if (!isPresidentRole(user.role) && !isSecretaryRole(user.role) && !isTreasurerRole(user.role)) {
+  const normalizedRole = user.role.trim().toLowerCase().replace(/\s+/g, '_');
+  const canDeleteAnyScopedEntity =
+    isPresidentRole(user.role) ||
+    isSecretaryRole(user.role) ||
+    isTreasurerRole(user.role) ||
+    normalizedRole === 'pio' ||
+    normalizedRole === 'auditor';
+  if (!canDeleteAnyScopedEntity) {
     return sendResponse(res, 403, { success: false, message: 'President access is required for deletion.' });
   }
   if (!isDatabaseConfigured()) return sendResponse(res, 503, { success: false, message: 'Database is not configured.' });

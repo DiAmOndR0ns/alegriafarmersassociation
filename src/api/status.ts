@@ -1,41 +1,8 @@
 import pg from 'pg';
 import { sendResponse } from './helper';
-import { cleanDatabaseUrl, getDatabaseSslOptions, isLoopbackDatabaseUrl } from './db';
+import { getPool, isLoopbackDatabaseUrl } from './db';
 import { getAuthenticatedUser, isMemberRole } from './auth';
 // Public health check endpoint
-
-// Bulletproof Pool resolution across CJS, ESM, and bundled Vercel serverless environments
-const PgPool = (pg as any)?.Pool || (pg as any)?.default?.Pool || (pg as any)?.default || pg;
-
-let poolInstance: any = null;
-let lastUsedConnectionString: string | null = null;
-
-function getStatusPool(): pg.Pool {
-  const rawDbUrl = process.env.DATABASE_URL;
-  if (!rawDbUrl) throw new Error('DATABASE_URL is not set for the hosted Supabase project');
-  if (isLoopbackDatabaseUrl(rawDbUrl)) {
-    throw new Error('DATABASE_URL points at a local database; the hosted Supabase connection string is required');
-  }
-  const { connectionString } = cleanDatabaseUrl(rawDbUrl);
-  if (!poolInstance || lastUsedConnectionString !== connectionString) {
-    if (poolInstance) {
-      poolInstance.end().catch(() => { });
-    }
-    // Supabase's pooler may present a self-signed chain; keep this scoped to
-    // the database connection rather than changing Node's global TLS settings.
-    poolInstance = new PgPool({
-      connectionString,
-      ssl: getDatabaseSslOptions(),
-      connectionTimeoutMillis: 5000,
-      max: 5,
-    });
-    lastUsedConnectionString = connectionString;
-  }
-  if (!poolInstance) {
-    throw new Error('Failed to initialize PostgreSQL pool');
-  }
-  return poolInstance;
-}
 
 const APP_TABLES = [
   'users',
@@ -50,6 +17,7 @@ const APP_TABLES = [
   'afa_igp_expenses',
   'afa_igp_harvests',
   'afa_igp_sales',
+  'afa_igp_mortalities',
   'products',
   'inventory',
   'activities',
@@ -61,39 +29,35 @@ const APP_TABLES = [
 ];
 
 async function getLiveTableStats(pool: pg.Pool) {
-  const client = await pool.connect();
   const tableCounts: Record<string, number> = {};
   let totalRecords = 0;
 
+  const selectClause = APP_TABLES.map(t => `(SELECT count(*) FROM ${t}) as ${t}`).join(', ');
   try {
-    const selectClause = APP_TABLES.map(t => `(SELECT count(*) FROM ${t}) as ${t}`).join(', ');
-    try {
-      const res = await client.query(`SELECT ${selectClause}`);
-      const row = res.rows[0] || {};
-      for (const table of APP_TABLES) {
-        const count = Number(row[table] || 0);
-        tableCounts[table] = count;
-        totalRecords += count;
-      }
-      return { tableCounts, totalRecords };
-    } catch {
-      // Fallback if any table has not been created yet
-      await Promise.all(
-        APP_TABLES.map(async (table) => {
-          try {
-            const res = await client.query(`SELECT count(*) as count FROM ${table}`);
-            const count = Number(res.rows[0]?.count || 0);
-            tableCounts[table] = count;
-            totalRecords += count;
-          } catch {
-            tableCounts[table] = 0;
-          }
-        })
-      );
-      return { tableCounts, totalRecords };
+    const res = await pool.query(`SELECT ${selectClause}`);
+    const row = res.rows[0] || {};
+    for (const table of APP_TABLES) {
+      const count = Number(row[table] || 0);
+      tableCounts[table] = count;
+      totalRecords += count;
     }
-  } finally {
-    client.release();
+    return { tableCounts, totalRecords };
+  } catch {
+    // Fallback if any table has not been created yet — use pool.query so pg-pool
+    // distributes queries across pooled connections without concurrent client.query calls.
+    await Promise.all(
+      APP_TABLES.map(async (table) => {
+        try {
+          const res = await pool.query(`SELECT count(*) as count FROM ${table}`);
+          const count = Number(res.rows[0]?.count || 0);
+          tableCounts[table] = count;
+          totalRecords += count;
+        } catch {
+          tableCounts[table] = 0;
+        }
+      })
+    );
+    return { tableCounts, totalRecords };
   }
 }
 
@@ -160,7 +124,7 @@ export default async function handler(req: any, res: any) {
     // Only a successful connection reports Supabase; every failure below reports Local.
     const provider = 'Supabase';
 
-    const pool = getStatusPool();
+    const pool = getPool();
     const actor = await getAuthenticatedUser(req).catch(() => null);
     const showDetailedStats = Boolean(actor && !isMemberRole(actor.role));
     const queryPromise = pool.query('SELECT NOW() as current_time, current_database() as db_name');

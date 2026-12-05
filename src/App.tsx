@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import {
   OfficerRole, Member, PendingMember, Meeting, Resolution,
   FinancialTransaction, Announcement, SyncQueueItem, SystemLog, User, LivestockIgpState,
-  IgpExpense, IgpSale, EggHarvestLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
+  IgpExpense, IgpSale, IgpProjectHandler, EggHarvestLog, LivestockMortalityLog, Product, PublicProduct, AssociationActivity, AssociationAchievement, OrganizationFund, DatabaseStatus, InventoryItem,
   PasswordResetResult, DelegationRequest, DelegationScope,
-  MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot, DeletedRecordArchive
+  MembershipPayment, MembershipPaymentMethod, MembershipYearSnapshot
 } from './types';
 import type { PublicSummary } from './components/GuestPortal';
 import {
@@ -27,6 +27,7 @@ const SyncQueuePanel = lazy(() => import('./components/SyncQueuePanel'));
 const AuthScreen = lazy(() => import('./components/AuthScreen'));
 const MemberDashboard = lazy(() => import('./components/MemberDashboard'));
 const GuestPortal = lazy(() => import('./components/GuestPortal'));
+const About = lazy(() => import('./components/About'));
 const PrivacyPolicy = lazy(() => import('./components/PrivacyPolicy'));
 const OfficerReportModal = lazy(() => import('./components/OfficerReportModal'));
 const PresidentReport = lazy(() => import('./components/PresidentReport'));
@@ -43,17 +44,20 @@ import {
   computeLiquidationDeadline,
   computeReceiptFingerprint,
   deriveAuditStage,
-  getLocalIsoDate
+  getLocalIsoDate,
+  getTransactionReceiptUrls,
+  isTransactionReadyForBatchAudit
 } from './utils/financialAudit';
 import type { FinancialAuditChecklist } from './types';
 import { generateInitialPassword, getPasswordExpiryStatus, hashPassword as hashPolicyPassword, isLegacyPasswordHash, validatePasswordPolicy } from './utils/passwordPolicy';
-import { LanguageToggle } from './i18n/LanguageContext';
+
 import { clearSecureItems, getSecureItem, migrateSecureItems, removeSecureItem, setSecureItem } from './utils/secureStorage';
 import { runNightlyBackupCheck } from './utils/backupSystem';
 import { computeFundBalances, getInitialFund } from './utils/fundBalance';
 import { deriveIgpLivestockInventory } from './utils/igpInventory';
 import { getAvailableInventoryQuantity, getRentalStockStatus } from './utils/inventory';
 import { getActiveDelegationScopes } from './utils/delegation';
+import { downloadBlobFile } from './utils/htmlEscape';
 import {
   ANNUAL_MEMBERSHIP_FEE,
   ANNUAL_SINKING_FUND,
@@ -140,7 +144,7 @@ const SYNC_ENTITY_KEYS = [
 
 export function buildSyncPayload(params: {
   overrides?: Record<string, any>;
-  options?: { scope?: 'eggHarvests' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' };
+  options?: { scope?: 'eggHarvests' | 'mortalityLogs' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' };
   snapshot: { livestockIgp: any; transactions: unknown; funds: unknown } & Record<string, any>;
   deletedIds: StoredDeletedIds | Record<string, unknown>;
   canWriteFinancials: boolean;
@@ -161,6 +165,12 @@ export function buildSyncPayload(params: {
   if (scope === 'eggHarvests') {
     return {
       eggHarvests: overrides?.eggHarvests || snapshot.livestockIgp.eggHarvests || [],
+      ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
+    };
+  }
+  if (scope === 'mortalityLogs') {
+    return {
+      mortalityLogs: overrides?.mortalityLogs || snapshot.livestockIgp.mortalityLogs || [],
       ...(overrides?.systemLogs !== undefined ? { systemLogs: overrides.systemLogs } : {})
     };
   }
@@ -294,9 +304,13 @@ export default function App() {
   const sessionRefreshAbortRef = useRef<AbortController | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [guestMode, setGuestMode] = useState<boolean>(true);
-  const [showPrivacyPage, setShowPrivacyPage] = useState<boolean>(
-    () => typeof window !== 'undefined' && (window.location.pathname === '/privacy' || window.location.pathname === '/privacy/')
-  );
+  const [staticPage, setStaticPage] = useState<'about' | 'privacy' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const path = window.location.pathname;
+    if (path === '/privacy' || path === '/privacy/') return 'privacy';
+    if (path === '/about' || path === '/about/') return 'about';
+    return null;
+  });
   const [cachedPublicSummary, setCachedPublicSummary] = useState<PublicSummary | null>(null);
   const [cachedPublicAchievements, setCachedPublicAchievements] = useState<AssociationAchievement[] | null>(null);
   const [cachedPublicProducts, setCachedPublicProducts] = useState<PublicProduct[] | null>(null);
@@ -306,22 +320,24 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       const path = window.location.pathname;
-      setShowPrivacyPage(path === '/privacy' || path === '/privacy/');
+      if (path === '/privacy' || path === '/privacy/') setStaticPage('privacy');
+      else if (path === '/about' || path === '/about/') setStaticPage('about');
+      else setStaticPage(null);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const openPrivacyInApp = () => {
-    setShowPrivacyPage(true);
+  const openStaticPage = (page: 'about' | 'privacy') => {
+    setStaticPage(page);
     if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
-      window.history.pushState({ view: 'privacy' }, '', '/privacy');
+      window.history.pushState({ view: page }, '', `/${page}`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
-  const closePrivacyInApp = () => {
-    setShowPrivacyPage(false);
+  const closeStaticPage = () => {
+    setStaticPage(null);
     if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
       window.history.pushState({ view: 'portal' }, '', '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -372,7 +388,6 @@ export default function App() {
   const [membershipPayments, setMembershipPayments] = useState<MembershipPayment[]>([]);
   const [membershipYearSnapshots, setMembershipYearSnapshots] = useState<MembershipYearSnapshot[]>([]);
   const [duesAmount, setDuesAmount] = useState<number>(DEFAULT_MEMBERSHIP_DUES);
-  const [deletedArchive, setDeletedArchive] = useState<DeletedRecordArchive[]>([]);
   const [delegationRequests, setDelegationRequests] = useState<DelegationRequest[]>([]);
   const [isRefreshingDelegations, setIsRefreshingDelegations] = useState(false);
   const activeDelegationScopes = getActiveDelegationScopes(delegationRequests, currentUser?.id || '');
@@ -381,17 +396,34 @@ export default function App() {
   const hasDelegatedContentPosting = currentRole === 'Vice_President' && activeDelegationScopes.has('announcements_activities');
   const canManageIgpProjects =
     currentRole === 'Treasurer' ||
-    currentRole === 'Assistant_Treasurer' ||
-    currentRole === 'President' ||
-    (currentRole === 'Vice_President' && activeDelegationScopes.size > 0);
+    currentRole === 'Assistant_Treasurer';
   const [isHydrating, setIsHydrating] = useState(true);
   const [hasPendingCloudSync, setHasPendingCloudSync] = useState(false);
 
   // Ref to prevent overlapping push requests and track synchronization status
   const isSyncingRef = useRef<boolean>(false);
+  const hasPendingCloudSyncRef = useRef<boolean>(false);
+  // Monotonic counter incremented on every local mutation/push so slow background
+  // pulls that started before an edit can never overwrite fresher local state.
+  const localMutationEpochRef = useRef<number>(0);
+  const pendingScopedRetriesRef = useRef<Array<{
+    overrides: Record<string, any> | undefined;
+    options: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'mortalityLogs' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' } | undefined;
+  }>>([]);
   const syncQueueRef = useRef<SyncQueueItem[]>([]);
   const deletedIdsRef = useRef<StoredDeletedIds>({});
-  const pendingSyncsRef = useRef<Array<{ run: () => Promise<boolean>; resolve: (synced: boolean) => void }>>([]);
+  const pendingSyncsRef = useRef<Array<{
+    run: () => Promise<boolean>;
+    resolve: (synced: boolean) => void;
+    isFullSync?: boolean;
+    waiters?: Array<(synced: boolean) => void>;
+  }>>([]);
+  const lastFocusSyncAtRef = useRef<number>(0);
+
+  const updatePendingCloudSync = (pending: boolean) => {
+    hasPendingCloudSyncRef.current = pending;
+    setHasPendingCloudSync(pending);
+  };
   const appDataRef = useRef({
     users: [] as User[],
     members: [] as Member[],
@@ -450,11 +482,11 @@ export default function App() {
     let cancelled = false;
     const loadLocalData = async () => {
       try {
-        const storageKeys = ['bafa_members', 'bafa_pending_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_afa_igp', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_membership_payments', 'bafa_membership_year_snapshots', 'bafa_membership_dues_amount', 'bafa_deleted_archive', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync', 'bafa_logs', 'bafa_users', 'bafa_current_user', 'bafa_read_announcements', 'bafa_closed_log_years', 'bafa_treasurer_categories'];
-        clearSecureItems(['bafa_hog_raising']);
+        const storageKeys = ['bafa_members', 'bafa_pending_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_afa_igp', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_membership_payments', 'bafa_membership_year_snapshots', 'bafa_membership_dues_amount', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync', 'bafa_logs', 'bafa_users', 'bafa_current_user', 'bafa_read_announcements', 'bafa_closed_log_years', 'bafa_treasurer_categories'];
+        clearSecureItems(['bafa_hog_raising', 'bafa_deleted_archive']);
         await migrateSecureItems(storageKeys);
         if (cancelled) return;
-        const [storedMembers, storedPendingMembers, storedMeetings, storedResolutions, storedTransactions, storedAnnouncements, storedLivestockIgp, storedProducts, storedActivities, storedAchievements, storedFunds, storedInventory, storedQueue, storedLogs, storedUsers, storedPendingCloudSync, storedDeletedIds, storedDelegationRequests, storedMembershipPayments, storedMembershipYearSnapshots, storedDuesAmount, storedDeletedArchive] = await Promise.all([
+        const [storedMembers, storedPendingMembers, storedMeetings, storedResolutions, storedTransactions, storedAnnouncements, storedLivestockIgp, storedProducts, storedActivities, storedAchievements, storedFunds, storedInventory, storedQueue, storedLogs, storedUsers, storedPendingCloudSync, storedDeletedIds, storedDelegationRequests, storedMembershipPayments, storedMembershipYearSnapshots, storedDuesAmount] = await Promise.all([
           getSecureItem<Member[]>('bafa_members'),
           getSecureItem<PendingMember[]>('bafa_pending_members'),
           getSecureItem<Meeting[]>('bafa_meetings'),
@@ -475,12 +507,11 @@ export default function App() {
           getSecureItem<DelegationRequest[]>('bafa_delegation_requests'),
           getSecureItem<MembershipPayment[]>('bafa_membership_payments'),
           getSecureItem<MembershipYearSnapshot[]>('bafa_membership_year_snapshots'),
-          getSecureItem<number>('bafa_membership_dues_amount'),
-          getSecureItem<DeletedRecordArchive[]>('bafa_deleted_archive')
+          getSecureItem<number>('bafa_membership_dues_amount')
         ]);
         deletedIdsRef.current = storedDeletedIds || {};
         const hasStoredDeletions = Object.values(deletedIdsRef.current).some(ids => Array.isArray(ids) && ids.length > 0);
-        setHasPendingCloudSync(Boolean(storedPendingCloudSync) || Boolean(storedQueue?.length) || hasStoredDeletions);
+        updatePendingCloudSync(Boolean(storedPendingCloudSync) || Boolean(storedQueue?.length) || hasStoredDeletions);
 
         // Detect and clear legacy dummy seed data from previous versions (e.g. Roberto Cañete / m-001)
         const storedMembersText = JSON.stringify(storedMembers || []);
@@ -530,7 +561,6 @@ export default function App() {
         }
         setMembershipPayments(Array.isArray(storedMembershipPayments) ? storedMembershipPayments : []);
         setMembershipYearSnapshots(Array.isArray(storedMembershipYearSnapshots) ? storedMembershipYearSnapshots : []);
-        setDeletedArchive(Array.isArray(storedDeletedArchive) ? storedDeletedArchive : []);
         const storedDues = Number(storedDuesAmount);
         // Migrate legacy default of PHP 100 to the updated PHP 145 annual collection (PHP 25 membership + PHP 120 sinking fund).
         const resolvedDues = Number.isFinite(storedDues) && storedDues > 0 && storedDues !== 100
@@ -695,6 +725,7 @@ export default function App() {
         void runNightlyBackupCheck();
 
         // Attempt pulling fresh data from PostgreSQL Cloud Database if online
+        const bootPullEpoch = localMutationEpochRef.current;
         fetch('/api/sync/pull')
           .then(async res => {
             const text = await res.text();
@@ -705,7 +736,26 @@ export default function App() {
             }
           })
           .then(res => {
+            if (cancelled) return;
             if (res?.success && res.data) {
+              // If the user made any local edit or started a push while this slow
+              // cold-start boot pull was in flight, do NOT overwrite live state with
+              // the stale pre-edit snapshot from Postgres.
+              if (
+                localMutationEpochRef.current !== bootPullEpoch ||
+                isSyncingRef.current ||
+                pendingSyncsRef.current.length > 0 ||
+                pendingScopedRetriesRef.current.length > 0
+              ) {
+                console.log('[Cloud DB] Skipping stale boot pull because local changes occurred while pull was in flight.');
+                setDbStatus(prev => ({
+                  ...prev,
+                  connected: true,
+                  configured: true,
+                  checking: false,
+                }));
+                return;
+              }
               // Pending deletes are derived from the encrypted sync queue.
               let bootDeletedIds: StoredDeletedIds = {};
               try {
@@ -783,7 +833,7 @@ export default function App() {
               const syncedMembershipYearSnapshots: MembershipYearSnapshot[] = Array.isArray(res.data.membershipYearSnapshots)
                 ? res.data.membershipYearSnapshots as MembershipYearSnapshot[]
                 : (storedMembershipYearSnapshots || []);
-              const hasPendingLivestockChanges = storedPendingCloudSync || hasQueuedEntity('livestock_expense', 'livestock_sale', 'livestock_harvest', 'egg_harvest');
+              const hasPendingLivestockChanges = storedPendingCloudSync || hasQueuedEntity('livestock_expense', 'livestock_sale', 'livestock_harvest', 'egg_harvest', 'livestock_mortality', 'igp_project_handler');
               const syncedLivestockIgp = hasPendingLivestockChanges && storedLivestockIgp
                 ? storedLivestockIgp
                 : res.data.livestockIgp || storedLivestockIgp || INITIAL_LIVESTOCK_IGP;
@@ -940,7 +990,7 @@ export default function App() {
     } catch (error) {
       console.error(`Unable to encrypt local storage item ${key}:`, error);
       if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-        showToastMessage('Puno na ang local browser storage. Palihug gamit og mas gamay nga hulagway o limpyohi ang cache.', 'warning');
+        showToastMessage('Local browser storage is full. Please use a smaller image or clear the cache.', 'warning');
       }
     }
   };
@@ -1038,7 +1088,8 @@ export default function App() {
     }
     deletedIdsRef.current = current;
     void updateStorage('bafa_deleted_ids', current);
-    setHasPendingCloudSync(true);
+    localMutationEpochRef.current += 1;
+    updatePendingCloudSync(true);
     return current;
   };
 
@@ -1094,6 +1145,10 @@ export default function App() {
       activities: 'activities',
       fund: 'funds',
       funds: 'funds',
+      organizationFund: 'funds',
+      organizationFunds: 'funds',
+      organization_fund: 'funds',
+      organization_funds: 'funds',
       inventory: 'inventory',
       achievement: 'achievements',
       achievements: 'achievements',
@@ -1111,6 +1166,7 @@ export default function App() {
       const res = await fetch('/api/db/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({ entity, ids })
       }).catch(() => null);
 
@@ -1130,6 +1186,7 @@ export default function App() {
         const pushRes = await fetch('/api/sync/push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
           body: JSON.stringify({
             deleteItem: { entity, id: ids[0] },
             deletedIds: { [mappedKey]: ids }
@@ -1191,7 +1248,8 @@ export default function App() {
     syncQueueRef.current = updatedQueue;
     setSyncQueue(updatedQueue);
     updateStorage('bafa_sync_queue', updatedQueue);
-    setHasPendingCloudSync(true);
+    localMutationEpochRef.current += 1;
+    updatePendingCloudSync(true);
 
     // Also record a pending log
     logAction(
@@ -1219,6 +1277,7 @@ export default function App() {
       achievements?: AssociationAchievement[];
       livestockIgp?: LivestockIgpState;
       eggHarvests?: EggHarvestLog[];
+      mortalityLogs?: LivestockMortalityLog[];
       funds?: OrganizationFund[];
       inventory?: InventoryItem[];
       membershipPayments?: MembershipPayment[];
@@ -1228,9 +1287,9 @@ export default function App() {
       roleUpdate?: { userId: string; role: OfficerRole | 'Member' };
       presidentApprovalOnly?: boolean;
     },
-    options?: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' }
+    options?: { silent?: boolean; source?: string; scope?: 'eggHarvests' | 'mortalityLogs' | 'roleUpdate' | 'presidentApproval' | 'auditorReview' }
   ): Promise<boolean> => {
-    const scopedWrite = options?.scope === 'eggHarvests' || options?.scope === 'roleUpdate' || options?.scope === 'presidentApproval' || options?.scope === 'auditorReview';
+    const scopedWrite = options?.scope === 'eggHarvests' || options?.scope === 'mortalityLogs' || options?.scope === 'roleUpdate' || options?.scope === 'presidentApproval' || options?.scope === 'auditorReview';
     // A push that carries an explicit entity override is a PARTIAL write and must
     // stay that way. Filling the untouched entities from the app snapshot made a
     // Secretary's member save ship `financialTransactions`/`funds`/`livestockIgp`
@@ -1254,28 +1313,48 @@ export default function App() {
     const canWriteInventory = canWriteFinancials || senderRole === 'auditor' || senderRole === 'president';
     const markFullSyncPending = async () => {
       if (!tracksFullSnapshot) return;
-      setHasPendingCloudSync(true);
+      updatePendingCloudSync(true);
       await updateStorage('bafa_pending_cloud_sync', true);
     };
+    const queueScopedRetryIfNeeded = () => {
+      if (!scopedWrite) return;
+      pendingScopedRetriesRef.current.push({ overrides, options });
+    };
+
+    if (overrides !== undefined || scopedWrite) {
+      localMutationEpochRef.current += 1;
+    }
 
     if (!currentUser) {
       return false;
     }
     if (!navigator.onLine) {
       await markFullSyncPending();
+      queueScopedRetryIfNeeded();
       return false;
     }
-    if (await refreshDatabaseConfiguration() !== true) {
-      await markFullSyncPending();
-      return false;
-    }
+    // Acquire the sync mutex synchronously BEFORE any `await` so two pushes fired
+    // in the same event tick (e.g., rapid sequential actions) NEVER overlap on the
+    // server and deadlock on shared tables such as `system_logs`.
     if (isSyncingRef.current) {
       await markFullSyncPending();
+      const isFullSync = overrides === undefined && !scopedWrite;
+      if (isFullSync) {
+        const existingFullSync = pendingSyncsRef.current.find(item => item.isFullSync);
+        if (existingFullSync) {
+          return new Promise((resolve) => {
+            existingFullSync.waiters = existingFullSync.waiters || [];
+            existingFullSync.waiters.push(resolve);
+          });
+        }
+      }
       console.log('[Auto-Sync]: Synchronization already in-flight; queueing this update.');
       return new Promise((resolve) => {
         pendingSyncsRef.current.push({
           run: () => pushAllDataToCloud(overrides, options),
-          resolve
+          resolve,
+          isFullSync,
+          waiters: []
         });
       });
     }
@@ -1287,6 +1366,11 @@ export default function App() {
     const pendingLogIdsAtStart = new Set(currentLogsSnapshot.filter(log => log.syncStatus === 'pending').map(log => log.id));
 
     try {
+      if (await refreshDatabaseConfiguration() !== true) {
+        await markFullSyncPending();
+        queueScopedRetryIfNeeded();
+        return false;
+      }
       await markFullSyncPending();
       // A retried transient action (see `overridesAtDispatch`) already wrote its
       // entity through the full-sync path this retry waits on; re-sending the
@@ -1304,8 +1388,22 @@ export default function App() {
       const overrideHasEntries = overrides !== undefined
         && Object.keys(overrides).some(key => (overrides as Record<string, unknown>)[key] !== undefined);
       const canWriteSystemLogs = senderRole !== '' && senderRole !== 'member';
+      const recentSystemLogs = (() => {
+        const allLogs = appDataRef.current.logs || [];
+        const pendingLogs = allLogs.filter(l => l.syncStatus === 'pending');
+        const headLogs = allLogs.slice(0, 5);
+        const seen = new Set<string>();
+        const combined: SystemLog[] = [];
+        for (const item of [...pendingLogs, ...headLogs]) {
+          if (item?.id && !seen.has(item.id)) {
+            seen.add(item.id);
+            combined.push(item);
+          }
+        }
+        return combined;
+      })();
       const effectiveOverrides = overrideHasEntries && canWriteSystemLogs && overrides?.systemLogs === undefined
-        ? { ...overrides, systemLogs: appDataRef.current.logs }
+        ? { ...overrides, systemLogs: recentSystemLogs }
         : overrides;
       const snap = overrideHasEntries
         ? {
@@ -1338,25 +1436,93 @@ export default function App() {
         role: currentUser?.role
       });
 
-      const res = await fetch('/api/sync/push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload)
-      });
+      // Split oversized sync payloads (e.g. full snapshots carrying many base64 photos)
+      // into sequential under-limit chunks so /api/sync/push never hits HTTP 413.
+      const MAX_PUSH_BYTES = 2_500_000;
+      const utf8ByteLength = (text: string) =>
+        typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(text).length : text.length * 2;
+      const buildPushChunks = (fullPayload: Record<string, unknown>): Record<string, unknown>[] => {
+        const serialized = JSON.stringify(fullPayload);
+        if (utf8ByteLength(serialized) <= MAX_PUSH_BYTES) return [fullPayload];
 
-      if (res.status === 401) {
-        handleSessionExpired();
-        return false;
+        const chunks: Record<string, unknown>[] = [];
+        const baseFlags: Record<string, unknown> = {};
+        for (const flagKey of ['presidentApprovalOnly', 'auditorReviewOnly', 'appendEggHarvests', 'appendMortalityLogs']) {
+          if (flagKey in fullPayload) baseFlags[flagKey] = fullPayload[flagKey];
+        }
+        let currentChunk: Record<string, unknown> = { ...baseFlags };
+        let currentSize = utf8ByteLength(JSON.stringify(currentChunk));
+
+        const flushChunk = () => {
+          if (Object.keys(currentChunk).length > Object.keys(baseFlags).length) {
+            chunks.push(currentChunk);
+            currentChunk = { ...baseFlags };
+            currentSize = utf8ByteLength(JSON.stringify(currentChunk));
+          }
+        };
+
+        for (const [key, value] of Object.entries(fullPayload)) {
+          if (key in baseFlags || value === undefined) continue;
+          const entryChunk = { ...baseFlags, [key]: value };
+          const entrySize = utf8ByteLength(JSON.stringify(entryChunk));
+
+          if (entrySize <= MAX_PUSH_BYTES) {
+            if (currentSize + entrySize > MAX_PUSH_BYTES) {
+              flushChunk();
+            }
+            currentChunk[key] = value;
+            currentSize = utf8ByteLength(JSON.stringify(currentChunk));
+          } else if (Array.isArray(value)) {
+            flushChunk();
+            let slice: unknown[] = [];
+            for (const item of value) {
+              const candidate = [...slice, item];
+              const candidateSize = utf8ByteLength(JSON.stringify({ ...baseFlags, [key]: candidate }));
+              if (slice.length > 0 && candidateSize > MAX_PUSH_BYTES) {
+                chunks.push({ ...baseFlags, [key]: slice });
+                slice = [item];
+              } else {
+                slice = candidate;
+              }
+            }
+            if (slice.length > 0) {
+              chunks.push({ ...baseFlags, [key]: slice });
+            }
+          } else {
+            flushChunk();
+            chunks.push(entryChunk);
+          }
+        }
+        flushChunk();
+        return chunks.length > 0 ? chunks : [fullPayload];
+      };
+
+      const pushChunks = buildPushChunks(payload);
+      let res: Response | null = null;
+      let result: any = null;
+      for (const chunk of pushChunks) {
+        res = await fetch('/api/sync/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(chunk)
+        });
+        if (res.status === 401) {
+          handleSessionExpired();
+          return false;
+        }
+        result = await res.json().catch(() => ({ success: false, message: `Sync failed (${res?.status || 'network'}).` }));
+        if (!res.ok || !result?.success || result?.offlineMode) {
+          break;
+        }
       }
-      const result = await res.json();
-      if (res.ok && result?.success && !result?.offlineMode) {
+      if (res && res.ok && result?.success && !result?.offlineMode) {
         if (!tracksFullSnapshot) {
           // Scoped pushes (auditorReview / presidentApproval / eggHarvests / roleUpdate)
           // still represent a completed write. Recompute the pending flag from the
           // real sources instead of leaving it stuck at `true` forever.
-          const stillPending = syncQueueRef.current.length > 0 || hasPendingDeletions();
-          setHasPendingCloudSync(stillPending);
+          const stillPending = syncQueueRef.current.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0 || pendingSyncsRef.current.length > 0;
+          updatePendingCloudSync(stillPending);
           await updateStorage('bafa_pending_cloud_sync', stillPending);
         } else if (partialWrite) {
           const remainingQueue = syncQueueRef.current.filter(item => !queuedIdsAtStart.has(item.id));
@@ -1374,8 +1540,8 @@ export default function App() {
             updateStorage('bafa_logs', updated);
             return updated;
           });
-          const pending = remainingQueue.length > 0 || hasPendingDeletions();
-          setHasPendingCloudSync(pending);
+          const pending = remainingQueue.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0 || pendingSyncsRef.current.length > 0;
+          updatePendingCloudSync(pending);
           await updateStorage('bafa_pending_cloud_sync', pending);
         } else {
           const remainingQueue = syncQueueRef.current.filter(item => !queuedIdsAtStart.has(item.id));
@@ -1394,8 +1560,8 @@ export default function App() {
             updateStorage('bafa_logs', updated);
             return updated;
           });
-          const pending = remainingQueue.length > 0;
-          setHasPendingCloudSync(pending);
+          const pending = remainingQueue.length > 0 || pendingScopedRetriesRef.current.length > 0 || pendingSyncsRef.current.length > 0;
+          updatePendingCloudSync(pending);
           await updateStorage('bafa_pending_cloud_sync', pending);
         }
 
@@ -1410,24 +1576,34 @@ export default function App() {
         }
         return true;
       }
-      if (!res.ok) {
+      if (res && !res.ok) {
         console.warn(`[Cloud DB Sync Rejected] ${res.status}: ${result?.message || 'Unable to sync state.'}`);
-        if (options?.scope === 'eggHarvests') {
-          showToastMessage(result?.message || 'Egg harvest could not be synced. It remains saved locally.', 'error');
+        // Retry transient server errors (5xx/429) for scoped writes instead of dropping them silently.
+        if (res.status >= 500 || res.status === 429) {
+          queueScopedRetryIfNeeded();
+          showToastMessage('Temporary cloud sync error — your changes are saved locally and will retry automatically.', 'warning');
+        } else {
+          showToastMessage(result?.message || 'Changes could not be saved to the cloud database.', 'error');
         }
       }
       return false;
     } catch (err: any) {
       console.warn('[Cloud DB Sync Warning]:', err?.message || err);
+      queueScopedRetryIfNeeded();
+      showToastMessage('Cloud sync interrupted — your changes are saved locally and will retry automatically.', 'warning');
       return false;
     } finally {
       isSyncingRef.current = false;
       setIsSyncing(false);
       const nextSync = pendingSyncsRef.current.shift();
       if (nextSync) {
-        void nextSync.run().then(nextSync.resolve).catch((error) => {
+        const settleAll = (synced: boolean) => {
+          nextSync.resolve(synced);
+          nextSync.waiters?.forEach(waiter => waiter(synced));
+        };
+        void nextSync.run().then(settleAll).catch((error) => {
           console.error('[Auto-Sync]: Queued update failed unexpectedly.', error);
-          nextSync.resolve(false);
+          settleAll(false);
         });
       }
     }
@@ -1463,8 +1639,9 @@ export default function App() {
     clearSecureItems(['bafa_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_hog_raising', 'bafa_logs', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync']);
     syncQueueRef.current = [];
     deletedIdsRef.current = {};
+    pendingScopedRetriesRef.current = [];
     setSyncQueue([]);
-    setHasPendingCloudSync(false);
+    updatePendingCloudSync(false);
     showToastMessage('Local browser cache cleared! Operating in Zero-Residual Cloud Database mode.', 'success');
   };
 
@@ -1487,11 +1664,32 @@ export default function App() {
   // Automatically detects internet connection recovery or offline queue presence,
   // syncs all offline changes directly to the database without requiring officers to click any button.
   useEffect(() => {
+    const flushPendingSyncWork = (source: string, silent = true) => {
+      if (!navigator.onLine || isSyncingRef.current) return;
+      if (pendingScopedRetriesRef.current.length > 0) {
+        const nextScoped = pendingScopedRetriesRef.current.shift()!;
+        void pushAllDataToCloud(nextScoped.overrides, { ...nextScoped.options, silent, source });
+        return;
+      }
+      const hasWork =
+        hasPendingCloudSyncRef.current ||
+        syncQueueRef.current.length > 0 ||
+        hasPendingDeletions() ||
+        appDataRef.current.logs.some(l => l.syncStatus === 'pending');
+      if (hasWork) {
+        void pushAllDataToCloud(undefined, { silent, source });
+      }
+    };
+
     const handleOnline = () => {
       setIsOnline(true);
       checkDatabaseConnection();
       console.log('[Auto-Sync]: Connection online. Syncing all offline changes to database...');
-      pushAllDataToCloud(undefined, { silent: false, source: 'Auto-Sync (Reconnected)' });
+      if (pendingScopedRetriesRef.current.length > 0) {
+        flushPendingSyncWork('Auto-Sync (Reconnected)', false);
+      } else {
+        void pushAllDataToCloud(undefined, { silent: false, source: 'Auto-Sync (Reconnected)' });
+      }
     };
 
     const handleOffline = () => {
@@ -1499,9 +1697,19 @@ export default function App() {
     };
 
     const handleWindowFocus = () => {
-      if (navigator.onLine && !isSyncingRef.current && (syncQueueRef.current.length > 0 || hasPendingDeletions())) {
+      const now = Date.now();
+      if (now - lastFocusSyncAtRef.current < 3000) return;
+      if (
+        navigator.onLine &&
+        !isSyncingRef.current &&
+        (hasPendingCloudSyncRef.current ||
+          syncQueueRef.current.length > 0 ||
+          hasPendingDeletions() ||
+          pendingScopedRetriesRef.current.length > 0)
+      ) {
+        lastFocusSyncAtRef.current = now;
         console.log('[Auto-Sync]: Window focused with pending items. Triggering auto-sync...');
-        pushAllDataToCloud(undefined, { silent: true, source: 'Auto-Sync (Focus)' });
+        flushPendingSyncWork('Auto-Sync (Focus)', true);
       }
     };
 
@@ -1512,25 +1720,19 @@ export default function App() {
     // Fast reactive sync: If online and there are pending items or deletions, trigger auto-sync after ultra-fast debounce.
     // Reads the ref (not the closed-over state) so it stays correct without re-running this effect.
     let reactiveTimer: any = null;
-    if (isOnline && (syncQueueRef.current.length > 0 || hasPendingDeletions())) {
+    if (isOnline && (syncQueueRef.current.length > 0 || hasPendingDeletions() || pendingScopedRetriesRef.current.length > 0)) {
       reactiveTimer = setTimeout(() => {
         if (isSyncingRef.current) return;
         console.log('[Auto-Sync Reactive]: Detected pending queue while online. Automatically syncing to database...');
-        pushAllDataToCloud(undefined, { silent: true, source: 'Auto-Sync (Reactive)' });
+        flushPendingSyncWork('Auto-Sync (Reactive)', true);
       }, 150);
     }
 
     // Periodic auto-sync heartbeat: ensures officers never have to push a button.
-    // Only fires when there is real unsynced work, and never while a push is in flight.
+    // Retries any failed online pushes (including scoped writes) and offline queues.
     const intervalId = setInterval(() => {
       if (!currentUser || !navigator.onLine || isSyncingRef.current) return;
-      const hasWork = syncQueueRef.current.length > 0
-        || hasPendingDeletions()
-        || logs.some(l => l.syncStatus === 'pending');
-      if (hasWork) {
-        console.log('[Auto-Sync Heartbeat]: Automatically synchronizing pending items to database...');
-        pushAllDataToCloud(undefined, { silent: true, source: 'Auto-Sync (Heartbeat)' });
-      }
+      flushPendingSyncWork('Auto-Sync (Heartbeat)', true);
     }, 15000);
 
     return () => {
@@ -1998,6 +2200,7 @@ export default function App() {
       : assignNextMemberId(members, year);
     const wasJustIssuedId = !hasAssignedMemberId(member.memberIdNumber) || Boolean(pendingApplicant);
 
+    const verified = options?.verifyImmediately !== false;
     const newPayment: MembershipPayment = {
       id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       memberId: member.id,
@@ -2008,11 +2211,11 @@ export default function App() {
       datePaid: input.datePaid,
       method: input.method,
       referenceNo: input.referenceNo?.trim() || undefined,
-      status: options?.verifyImmediately ? 'Verified' : 'Pending',
+      status: verified ? 'Verified' : 'Pending',
       recordedBy: currentUser?.name || 'Treasurer',
       recordedAt: now,
-      verifiedBy: options?.verifyImmediately ? (currentUser?.name || undefined) : undefined,
-      verifiedDate: options?.verifyImmediately ? now.split('T')[0] : undefined,
+      verifiedBy: verified ? (currentUser?.name || 'Treasurer') : undefined,
+      verifiedDate: verified ? now.split('T')[0] : undefined,
       notes: input.notes?.trim() || undefined
     };
     const updatedPayments = [newPayment, ...membershipPayments];
@@ -2084,6 +2287,7 @@ export default function App() {
         description: label,
         purpose: `Annual January collection for ${year} (PHP ${ANNUAL_MEMBERSHIP_FEE} Annual Membership + PHP ${ANNUAL_SINKING_FUND} Sinking Fund @ PHP ${MONTHLY_SINKING_FUND}/month)`,
         fundSource: `${duesFund.code} (${duesFund.name})`,
+        fundChannel: /bank|fcct|transfer/i.test(input.method || '') ? 'fcct' : 'cash',
         recordedBy: currentUser?.name || 'Treasurer'
       });
     }
@@ -2220,30 +2424,6 @@ export default function App() {
     logAction('Set Annual Dues', `Annual membership dues set to PHP ${next.toLocaleString()}.`);
   };
 
-  const recordDeletedArchive = (
-    entityType: DeletedRecordArchive['entityType'],
-    entityId: string,
-    title: string,
-    details: string,
-    snapshot?: Record<string, unknown>
-  ) => {
-    const entry: DeletedRecordArchive = {
-      id: `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      entityType,
-      entityId,
-      title,
-      details,
-      deletedBy: `${currentRole.replace('_', ' ')} (${currentUser?.name || getOfficerName(currentRole)})`,
-      deletedAt: new Date().toISOString(),
-      snapshot
-    };
-    setDeletedArchive(prev => {
-      const next = [entry, ...prev];
-      updateStorage('bafa_deleted_archive', next);
-      return next;
-    });
-  };
-
   const handleApproveMemberRegistration = async (memberId: string) => {
     const targetPending = pendingMembers.find(pm => pm.id === memberId);
     const targetMember = members.find(m => m.id === memberId);
@@ -2312,15 +2492,6 @@ export default function App() {
   const handleDeletePendingMember = async (id: string) => {
     const targetPending = pendingMembers.find(pm => pm.id === id);
     const mName = targetPending ? targetPending.name : 'Pending Applicant';
-    if (targetPending) {
-      recordDeletedArchive(
-        'Pending Registration',
-        id,
-        `${targetPending.name} (Pending Registration)`,
-        `Sitio: ${targetPending.farmLocation} • Contact: ${targetPending.contactNumber || 'None'} • Status: ${targetPending.registrationStatus}`,
-        targetPending as unknown as Record<string, unknown>
-      );
-    }
 
     const updatedPending = pendingMembers.filter(pm => pm.id !== id);
     setPendingMembers(updatedPending);
@@ -2357,15 +2528,6 @@ export default function App() {
   const handleDeleteMember = async (id: string) => {
     const targetMember = members.find(m => m.id === id);
     const mName = targetMember ? targetMember.name : 'Farmer';
-    if (targetMember) {
-      recordDeletedArchive(
-        'Member',
-        id,
-        `${targetMember.name} (${targetMember.memberIdNumber || 'No ID'})`,
-        `Sitio: ${targetMember.farmLocation} • Contact: ${targetMember.contactNumber || 'None'} • Crops: ${(targetMember.primaryCrops || []).join(', ')}`,
-        targetMember as unknown as Record<string, unknown>
-      );
-    }
 
     // 1. Immediately remove from local state and storage
     const updated = members.filter(m => m.id !== id);
@@ -2431,15 +2593,6 @@ export default function App() {
   const handleDeleteMeeting = (id: string) => {
     const targetMeeting = meetings.find(m => m.id === id);
     const title = targetMeeting ? targetMeeting.title : 'Assembly Record';
-    if (targetMeeting) {
-      recordDeletedArchive(
-        'Meeting',
-        id,
-        targetMeeting.title,
-        `Date: ${targetMeeting.date} • Location: ${targetMeeting.location} • Present: ${targetMeeting.attendanceCount}`,
-        targetMeeting as unknown as Record<string, unknown>
-      );
-    }
     const updated = meetings.filter(m => m.id !== id);
     setMeetings(updated);
     updateStorage('bafa_meetings', updated);
@@ -2462,15 +2615,6 @@ export default function App() {
   const handleDeleteResolution = (id: string) => {
     const targetRes = resolutions.find(r => r.id === id);
     const title = targetRes ? `${targetRes.resolutionNumber}: ${targetRes.title}` : 'Resolution';
-    if (targetRes) {
-      recordDeletedArchive(
-        'Resolution',
-        id,
-        `${targetRes.resolutionNumber}: ${targetRes.title}`,
-        `Date Agreed: ${targetRes.dateAgreed} • Status: ${targetRes.status}`,
-        targetRes as unknown as Record<string, unknown>
-      );
-    }
     const updated = resolutions.filter(r => r.id !== id);
     setResolutions(updated);
     updateStorage('bafa_resolutions', updated);
@@ -2498,15 +2642,6 @@ export default function App() {
     }
     const targetTx = transactions.find(t => t.id === id);
     const desc = targetTx ? `${targetTx.description} (PHP ${targetTx.amount.toLocaleString()})` : 'Transaction';
-    if (targetTx) {
-      recordDeletedArchive(
-        'Transaction',
-        id,
-        `${targetTx.category} — PHP ${targetTx.amount.toLocaleString()}`,
-        `${targetTx.type.toUpperCase()} on ${targetTx.date}: ${targetTx.description} (Fund: ${targetTx.fundSource || 'General'})`,
-        targetTx as unknown as Record<string, unknown>
-      );
-    }
     const updated = transactions.filter(t => t.id !== id);
     setTransactions(updated);
     updateStorage('bafa_transactions', updated);
@@ -2583,7 +2718,16 @@ export default function App() {
   // ADVISER RULE: Only the Treasurer or Assistant Treasurer may record income or expenses.
   const isTreasurerAuthorized = (role: string | undefined) =>
     role === 'Treasurer' || role === 'Assistant_Treasurer';
-  const handleAddTransaction = (txData: Omit<FinancialTransaction, 'id' | 'auditedStatus'>) => {
+  const handleAddTransaction = (
+    txData: Omit<FinancialTransaction, 'id' | 'auditedStatus'>,
+    txOptions?: { skipCloudPush?: boolean }
+  ): {
+    transaction: FinancialTransaction;
+    transactions: FinancialTransaction[];
+    funds?: OrganizationFund[];
+    inventory?: InventoryItem[];
+    products?: Product[];
+  } | undefined => {
     if (!isTreasurerAuthorized(currentUser?.role)) {
       showToastMessage('Only the Treasurer or Assistant Treasurer may record income or expenses.', 'error');
       return;
@@ -2629,6 +2773,7 @@ export default function App() {
         : undefined;
     const newTx: FinancialTransaction = {
       ...cleanTxData,
+      fundChannel: cleanTxData.fundChannel || 'cash',
       id: txId,
       ...(isExpense
         ? {
@@ -2663,6 +2808,7 @@ export default function App() {
     };
     const updated = [newTx, ...transactions];
     setTransactions(updated);
+    appDataRef.current.transactions = updated;
     updateStorage('bafa_transactions', updated);
 
     // If this expense is an association asset purchase, automatically create or restock
@@ -2738,7 +2884,21 @@ export default function App() {
     if (newTx.fundSource) {
       updatedFunds = computeFundBalances(funds, updated);
       setFunds(updatedFunds);
+      appDataRef.current.funds = updatedFunds;
       updateStorage('bafa_funds', updatedFunds);
+    }
+
+    if (txOptions?.skipCloudPush) {
+      if (!isOnline) {
+        addToSyncQueue('create', 'transaction', newTx);
+      }
+      return {
+        transaction: newTx,
+        transactions: updated,
+        ...(updatedFunds ? { funds: updatedFunds } : {}),
+        ...(updatedInventory ? { inventory: updatedInventory } : {}),
+        ...(updatedProducts ? { products: updatedProducts } : {})
+      };
     }
 
     if (isOnline) {
@@ -2751,7 +2911,7 @@ export default function App() {
       );
       pushAllDataToCloud(
         {
-          financialTransactions: updated,
+          financialTransactions: [newTx],
           ...(updatedFunds ? { funds: updatedFunds } : {}),
           ...(updatedInventory ? { inventory: updatedInventory } : {}),
           ...(updatedProducts ? { products: updatedProducts } : {})
@@ -2761,6 +2921,13 @@ export default function App() {
     } else {
       addToSyncQueue('create', 'transaction', newTx);
     }
+    return {
+      transaction: newTx,
+      transactions: updated,
+      ...(updatedFunds ? { funds: updatedFunds } : {}),
+      ...(updatedInventory ? { inventory: updatedInventory } : {}),
+      ...(updatedProducts ? { products: updatedProducts } : {})
+    };
   };
 
   const handleAddFund = (fundData: Omit<OrganizationFund, 'id' | 'lastUpdated'>) => {
@@ -2777,36 +2944,67 @@ export default function App() {
 
     if (isOnline) {
       logAction('Added Fund Source', `Registered new fund account "${newFund.name}" (${newFund.code})`);
-      showToastMessage(`Tinubdan sa pundo "${newFund.name}" malampusong narehistro.`, 'success');
+      showToastMessage(`Fund source "${newFund.name}" registered successfully.`, 'success');
       pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Source Added' });
     } else {
       addToSyncQueue('create', 'fund', newFund);
-      showToastMessage(`Pundo "${newFund.name}" na-save sa offline storage.`, 'info');
+      showToastMessage(`Fund source "${newFund.name}" saved to offline storage.`, 'info');
     }
   };
 
-  const handleDeleteFund = (id: string) => {
-    const target = funds.find(f => f.id === id);
-    if (target) {
-      recordDeletedArchive(
-        'Fund',
-        id,
-        `${target.code} — ${target.name}`,
-        `Balance: PHP ${target.currentBalance.toLocaleString()} • Custodian: ${target.custodian}`,
-        target as unknown as Record<string, unknown>
-      );
+  const handleUpdateFund = (updatedFund: OrganizationFund, auditDetail?: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may update fund breakdowns or transfers.', 'error');
+      return;
     }
-    const updated = funds.filter(f => f.id !== id);
+    const stampedFund: OrganizationFund = {
+      ...updatedFund,
+      lastUpdated: new Date().toISOString().split('T')[0]
+    };
+    const updated = computeFundBalances(
+      funds.map(f => (f.id === stampedFund.id ? stampedFund : f)),
+      transactions
+    );
     setFunds(updated);
     updateStorage('bafa_funds', updated);
 
+    const details = auditDetail || `Updated Savings Deposit (FCCT), Cash on Hand, and Collectibles breakdown for "${stampedFund.name}" (${stampedFund.code}).`;
+    if (isOnline) {
+      logAction('Updated Fund Breakdown', details);
+      showToastMessage(`Fund breakdown for "${stampedFund.name}" updated.`, 'success');
+      pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Breakdown Updated' });
+    } else {
+      addToSyncQueue('update', 'fund', stampedFund);
+      showToastMessage(`Fund breakdown for "${stampedFund.name}" saved to offline storage.`, 'info');
+    }
+  };
+
+  const handleDeleteFund = async (id: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may remove fund sources.', 'error');
+      return;
+    }
+    const target = funds.find(f => f.id === id);
+    const updated = funds.filter(f => f.id !== id);
+    setFunds(updated);
+    appDataRef.current.funds = updated;
+    updateStorage('bafa_funds', updated);
+    storeDeletedId('funds', id);
+
+    // Immediately and permanently remove from PostgreSQL Cloud Database (with offline tombstone persistence)
+    await deleteFromDatabase('fund', id);
+
     if (isOnline) {
       logAction('Removed Fund Source', `Deleted fund source "${target?.name || id}"`);
-      showToastMessage(`Tinubdan sa pundo natangtang na.`, 'info');
-      pushAllDataToCloud({ funds: updated }, { silent: false, source: 'Fund Source Removed' });
+      showToastMessage(`Fund source "${target?.name || id}" permanently removed.`, 'info');
+      const allDeleted = getStoredDeletedIds();
+      pushAllDataToCloud(
+        { funds: updated, deletedIds: allDeleted },
+        { silent: false, source: 'Fund Source Removed' }
+      );
     } else {
       addToSyncQueue('delete', 'fund', { id });
-      showToastMessage(`Pundo natangtang na sa offline storage.`, 'info');
+      showToastMessage('Fund source removed offline. Will permanently delete on reconnection.', 'info');
     }
   };
 
@@ -3012,6 +3210,124 @@ export default function App() {
     }
   };
 
+  const handleAuditTransactionsBatch = (
+    ids: string[],
+    notes: string,
+    options?: {
+      groupLabel?: string;
+      checklist?: FinancialAuditChecklist;
+    }
+  ) => {
+    const requestedIds = new Set(ids.filter(Boolean));
+    if (requestedIds.size === 0) return;
+
+    const targetTxs = transactions.filter(
+      t => requestedIds.has(t.id) && isTransactionReadyForBatchAudit(t)
+    );
+    if (targetTxs.length === 0) return;
+
+    if (targetTxs.length === 1) {
+      const single = targetTxs[0];
+      const urls = getTransactionReceiptUrls(single);
+      handleAuditTransaction(
+        single.id,
+        'Audited',
+        notes,
+        single.type === 'expense'
+          ? {
+            receiptNumber: single.receiptNumber,
+            receiptImageUrl: urls[0],
+            additionalReceiptUrls: urls.slice(1),
+            liquidatedAmount: single.liquidatedAmount ?? single.amount,
+            checklist: options?.checklist
+          }
+          : undefined
+      );
+      return;
+    }
+
+    const auditedIdSet = new Set(targetTxs.map(t => t.id));
+    const auditorLabel = `Auditor (${getOfficerName('Auditor')})`;
+    const todayStr = getLocalIsoDate();
+
+    const updated = transactions.map(t => {
+      if (!auditedIdSet.has(t.id)) return t;
+      const urls = getTransactionReceiptUrls(t);
+      const baseApproved = Number(t.approvedAmount ?? t.amount ?? 0);
+      const rawLiquidated = t.type === 'expense' ? (t.liquidatedAmount ?? t.amount) : undefined;
+      const variance =
+        rawLiquidated !== undefined ? computeBudgetVariance(baseApproved, rawLiquidated) : null;
+      const receiptHash =
+        urls.length > 0
+          ? t.receiptHash || computeReceiptFingerprint({
+            receiptUrls: urls,
+            receiptNumber: t.receiptNumber,
+            liquidatedAmount: variance ? variance.liquidatedAmount : baseApproved,
+            transactionId: t.id
+          })
+          : t.receiptHash;
+
+      const nextTx: FinancialTransaction = {
+        ...t,
+        auditId: t.auditId || `audit-${t.id}`,
+        auditorId: currentUser?.id || t.auditorId,
+        auditedStatus: 'Audited',
+        auditedBy: auditorLabel,
+        auditedDate: todayStr,
+        auditNotes: notes,
+        liquidationOpenedDate: t.liquidationOpenedDate || t.date,
+        liquidationDeadline: t.liquidationDeadline || computeLiquidationDeadline(t.date),
+        ...(urls.length > 0
+          ? {
+            receiptImageUrl: urls[0],
+            additionalReceiptUrls: urls.slice(1),
+            receiptHash,
+            receiptSubmittedBy: t.receiptSubmittedBy || auditorLabel,
+            receiptSubmittedDate: t.receiptSubmittedDate || todayStr
+          }
+          : {}),
+        ...(variance
+          ? {
+            approvedAmount: variance.approvedAmount,
+            liquidatedAmount: variance.liquidatedAmount,
+            varianceAmount: variance.varianceAmount
+          }
+          : {}),
+        ...(t.type === 'expense' && options?.checklist ? { auditChecklist: options.checklist } : {})
+      };
+      nextTx.auditStage = deriveAuditStage(nextTx);
+      return nextTx;
+    });
+
+    setTransactions(updated);
+    updateStorage('bafa_transactions', updated);
+
+    const totalAmount = targetTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const labelStr = options?.groupLabel ? `${options.groupLabel} ` : '';
+
+    if (isOnline) {
+      logAction(
+        'Audited & Verified (Compiled)',
+        `Verified ${targetTxs.length} unaudited ${labelStr}records totaling PHP ${totalAmount.toLocaleString()}. Comments: "${notes}"`
+      );
+      showToastMessage(`Audit submitted: ${targetTxs.length} records marked as Audited.`, 'success');
+      pushAllDataToCloud(
+        { financialTransactions: updated.filter(t => auditedIdSet.has(t.id)) },
+        { silent: true, scope: 'auditorReview' }
+      );
+    } else {
+      for (const tx of targetTxs) {
+        addToSyncQueue('update', 'transaction', {
+          id: tx.id,
+          status: 'Audited',
+          notes,
+          desc: `PHP ${tx.amount.toLocaleString()} (${tx.category})`
+        });
+      }
+      showToastMessage(`${targetTxs.length} records audited offline and queued for sync.`, 'success');
+    }
+  };
+
   // AFA IGP HANDLERS
   const handleAddPigExpense = (expData: Omit<IgpExpense, 'id' | 'recordedBy'>) => {
     if (!funds.some(fund => expData.fundSource === `${fund.code} (${fund.name})`)) {
@@ -3028,28 +3344,34 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     const projectLabel = expData.produce || 'AFA IGP';
     const stageLabel = expData.stage && expData.stage !== 'General' ? ` • ${expData.stage}` : '';
-    // Also register in general ledger for complete co-op records!
-    handleAddTransaction({
+    // Register linked general ledger entry and push both atomically in a single cloud transaction
+    const txSync = handleAddTransaction({
       type: 'expense',
       category: `${projectLabel} Project`,
       amount: expData.amount,
       date: expData.date,
       description: `[${projectLabel} IGP${stageLabel}] ${expData.category}${expData.quantity ? ` (${expData.quantity})` : ''}: ${expData.description}`,
       fundSource: expData.fundSource,
+      fundChannel: expData.fundChannel || 'cash',
       recordedBy: officerLabel
-    });
+    }, { skipCloudPush: true });
 
     if (isOnline) {
       logAction('Recorded IGP Expense', `Logged PHP ${newExp.amount.toLocaleString()} expense for ${projectLabel} ("${newExp.category}"${stageLabel})`);
       showToastMessage(`${projectLabel} expense recorded and linked to general ledger.`);
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'IGP Expense' });
+      pushAllDataToCloud({
+        livestockIgp: updatedState,
+        ...(txSync ? { financialTransactions: [txSync.transaction] } : {}),
+        ...(txSync?.funds ? { funds: txSync.funds } : {})
+      }, { silent: false, source: 'IGP Expense' });
     } else {
       addToSyncQueue('create', 'livestock_expense', newExp);
     }
@@ -3070,28 +3392,34 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     const projectLabel = saleData.produce || 'AFA IGP';
     const stageLabel = saleData.stage && saleData.stage !== 'General' ? ` (${saleData.stage})` : '';
-    // Also register in general ledger for complete co-op records!
-    handleAddTransaction({
+    // Register linked general ledger entry and push both atomically in a single cloud transaction
+    const txSync = handleAddTransaction({
       type: 'income',
       category: `${projectLabel} Project`,
       amount: saleData.revenue,
       date: saleData.date,
       description: `[${projectLabel} IGP] Revenue (${saleData.quantity} unit/head${stageLabel}): ${saleData.notes || `${projectLabel} sale/rental income.`}`,
       fundSource: saleData.fundSource,
+      fundChannel: saleData.fundChannel || 'cash',
       recordedBy: officerLabel
-    });
+    }, { skipCloudPush: true });
 
     if (isOnline) {
       logAction('Recorded IGP Revenue', `Recorded PHP ${newSale.revenue.toLocaleString()} revenue for ${projectLabel}${stageLabel}`);
       showToastMessage(`${projectLabel} revenue of PHP ${newSale.revenue.toLocaleString()} recorded and linked to general ledger.`);
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'IGP Revenue' });
+      pushAllDataToCloud({
+        livestockIgp: updatedState,
+        ...(txSync ? { financialTransactions: [txSync.transaction] } : {}),
+        ...(txSync?.funds ? { funds: txSync.funds } : {})
+      }, { silent: false, source: 'IGP Revenue' });
     } else {
       addToSyncQueue('create', 'livestock_sale', newSale);
     }
@@ -3102,9 +3430,10 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3118,22 +3447,14 @@ export default function App() {
 
   const handleDeletePigExpense = (expenseId: string) => {
     const target = (livestockIgp.expenses || []).find((e) => e.id === expenseId);
-    if (target) {
-      recordDeletedArchive(
-        'IGP Expense',
-        expenseId,
-        `${target.produce || 'IGP'} — ${target.category} (PHP ${target.amount.toLocaleString()})`,
-        `Date: ${target.date} • ${target.description}`,
-        target as unknown as Record<string, unknown>
-      );
-    }
     const updatedExpenses = (livestockIgp.expenses || []).filter((e) => e.id !== expenseId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3150,9 +3471,10 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3166,22 +3488,14 @@ export default function App() {
 
   const handleDeleteHogSale = (saleId: string) => {
     const target = (livestockIgp.sales || []).find((s) => s.id === saleId);
-    if (target) {
-      recordDeletedArchive(
-        'IGP Sale',
-        saleId,
-        `${target.produce || 'IGP'} Sale — PHP ${target.revenue.toLocaleString()}`,
-        `Date: ${target.date} • Qty: ${target.quantity} • Stage: ${target.stage || 'General'}`,
-        target as unknown as Record<string, unknown>
-      );
-    }
     const updatedSales = (livestockIgp.sales || []).filter((s) => s.id !== saleId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0])
+      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
@@ -3204,7 +3518,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Added Product', `Registered new product: "${product.name}" (PHP ${product.price}/${product.unit})`);
-      showToastMessage(`Gi-dugang ang bag-ong produkto "${product.name}"!`, 'success');
+      showToastMessage(`Added new product "${product.name}"!`, 'success');
       pushAllDataToCloud({ products: updated }, { silent: true });
     } else {
       addToSyncQueue('create', 'product', product);
@@ -3218,7 +3532,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Updated Product', `Updated product details for "${updatedProd.name}"`);
-      showToastMessage(`Gi-update ang produkto "${updatedProd.name}"!`, 'success');
+      showToastMessage(`Updated product "${updatedProd.name}"!`, 'success');
       pushAllDataToCloud({ products: updated }, { silent: true });
     } else {
       addToSyncQueue('update', 'product', updatedProd);
@@ -3244,7 +3558,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Deleted Product', `Removed product: "${target?.name || id}"`);
-      showToastMessage('Gipapas ang produkto!', 'info');
+      showToastMessage('Product deleted!', 'info');
       pushAllDataToCloud({
         products: updated,
         ...(updatedInventory.some((item, index) => item.catalogProductId !== inventory[index]?.catalogProductId)
@@ -3302,8 +3616,8 @@ export default function App() {
 
     if (isOnline) {
       logAction('Scheduled Activity', `Created association activity & announcement: "${activity.title}" scheduled for ${activity.scheduledDate || activity.dateScheduled}`);
-      showToastMessage(`Gipasa ang bag-ong kalihokan ug pahibalo "${activity.title}"!`, 'success');
-      pushAllDataToCloud({ activities: updated, announcements: updatedAnnouncements }, { silent: true });
+      showToastMessage(`Published new activity and announcement "${activity.title}"!`, 'success');
+      pushAllDataToCloud({ activities: [activity], announcements: [linkedAnnouncement] }, { silent: false, source: 'Activity Scheduled' });
     } else {
       addToSyncQueue('create', 'activity', activity);
       addToSyncQueue('create', 'announcement', linkedAnnouncement);
@@ -3313,6 +3627,7 @@ export default function App() {
   const handleUpdateActivity = (updatedAct: AssociationActivity) => {
     const updated = activities.map(a => a.id === updatedAct.id ? updatedAct : a);
     setActivities(updated);
+    appDataRef.current.activities = updated;
     updateStorage('bafa_activities', updated);
 
     const linkedAnnId = `ann-act-${updatedAct.id}`;
@@ -3322,12 +3637,13 @@ export default function App() {
       ? announcements.map(a => a.id === linkedAnnId ? syncedAnnouncement : a)
       : [syncedAnnouncement, ...announcements];
     setAnnouncements(updatedAnnouncements);
+    appDataRef.current.announcements = updatedAnnouncements;
     updateStorage('bafa_announcements', updatedAnnouncements);
 
     if (isOnline) {
       logAction('Updated Activity', `Updated activity & announcement for "${updatedAct.title}"`);
-      showToastMessage(`Gi-update ang kalihokan ug pahibalo "${updatedAct.title}"!`, 'success');
-      pushAllDataToCloud({ activities: updated, announcements: updatedAnnouncements }, { silent: true });
+      showToastMessage(`Updated activity and announcement "${updatedAct.title}"!`, 'success');
+      pushAllDataToCloud({ activities: [updatedAct], announcements: [syncedAnnouncement] }, { silent: false, source: 'Activity Updated' });
     } else {
       addToSyncQueue('update', 'activity', updatedAct);
       addToSyncQueue(existingAnn ? 'update' : 'create', 'announcement', syncedAnnouncement);
@@ -3358,7 +3674,7 @@ export default function App() {
 
     if (isOnline) {
       logAction('Deleted Activity', `Removed activity: "${target?.title || id}"`);
-      showToastMessage('Gipapas ang kalihokan!', 'info');
+      showToastMessage('Activity deleted!', 'info');
       pushAllDataToCloud({
         activities: updated,
         ...(hasLinkedAnn ? { announcements: updatedAnnouncements } : {})
@@ -3392,7 +3708,7 @@ export default function App() {
     }
   };
 
-  const handleDeleteAchievement = (id: string) => {
+  const handleDeleteAchievement = async (id: string) => {
     if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
       showToastMessage('Only the PIO or President may manage association achievements.', 'error');
       return;
@@ -3401,12 +3717,16 @@ export default function App() {
     const target = achievements.find(achievement => achievement.id === id);
     const updated = achievements.filter(achievement => achievement.id !== id);
     setAchievements(updated);
+    appDataRef.current.achievements = updated;
     updateStorage('bafa_achievements', updated);
+    storeDeletedId('achievements', id);
+
+    await deleteFromDatabase('achievement', id);
 
     if (isOnline) {
       logAction('Deleted Association Achievement', `Removed "${target?.title || id}"`);
       pushAllDataToCloud(
-        { achievements: updated, deletedIds: { achievements: [id] } },
+        { achievements: updated, deletedIds: getStoredDeletedIds() },
         { silent: true, source: 'Achievement Deleted' }
       );
     } else {
@@ -3592,7 +3912,8 @@ export default function App() {
     }
   };
 
-  const handleUpdateEggHarvestStatus = (harvestId: string, action: 'audit' | 'sign' | 'return', remarks?: string) => {
+  const handleUpdateEggHarvestStatus = (harvestId: string, action: 'audit' | 'return', remarks?: string) => {
+    if (currentRole !== 'Auditor') return;
     const updatedHarvests = (livestockIgp.eggHarvests || []).map((h) => {
       if (h.id !== harvestId) return h;
       if (action === 'audit') {
@@ -3602,15 +3923,6 @@ export default function App() {
           auditedBy: currentUser?.name || 'Auditor',
           auditedDate: new Date().toISOString().split('T')[0],
           auditRemarks: remarks
-        };
-      }
-      if (action === 'sign') {
-        return {
-          ...h,
-          status: 'Signed' as const,
-          signedBy: currentUser?.name || 'President',
-          signedDate: new Date().toISOString().split('T')[0],
-          signatureRemarks: remarks
         };
       }
       return {
@@ -3625,7 +3937,7 @@ export default function App() {
 
     const target = updatedHarvests.find((h) => h.id === harvestId);
     const detail = target ? ` (harvest of ${target.date}, ${target.eggCount} eggs by ${target.collectedBy})` : '';
-    const actionLabel = action === 'audit' ? 'Verified Egg Harvest' : action === 'sign' ? 'Signed Off Egg Harvest' : 'Returned Egg Harvest';
+    const actionLabel = action === 'audit' ? 'Verified Egg Harvest' : 'Returned Egg Harvest';
 
     if (isOnline) {
       logAction(actionLabel, `${currentUser?.name || 'Officer'} ${action === 'audit' ? 'verified' : action === 'sign' ? 'signed off' : 'returned'} an egg harvest record.${detail}`);
@@ -3633,6 +3945,53 @@ export default function App() {
       pushAllDataToCloud({ eggHarvests: updatedState.eggHarvests }, { silent: true, scope: 'eggHarvests' });
     } else {
       addToSyncQueue('update', 'egg_harvest', { id: harvestId, action, remarks, ...target });
+    }
+  };
+
+  // Chicken / Livestock mortality tracking: deducts immediately from live headcount
+  const handleAddLivestockMortality = (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => {
+    const qty = Math.max(0, Math.floor(Number(entry.quantity) || 0));
+    if (qty <= 0 || !entry.produce?.trim()) return;
+    const actorLabel = currentUser
+      ? (currentUser.role === 'Member' ? currentUser.name : `${currentUser.role.replace('_', ' ')} (${currentUser.name})`)
+      : 'Caretaker';
+    const newEntry: LivestockMortalityLog = {
+      ...entry,
+      id: `mort-${Date.now()}`,
+      produce: entry.produce.trim(),
+      stage: entry.stage?.trim() || 'General',
+      quantity: qty,
+      recordedBy: actorLabel
+    };
+    const updatedMortalities = [newEntry, ...(livestockIgp.mortalityLogs || [])];
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      mortalityLogs: updatedMortalities,
+      livestockInventory: deriveIgpLivestockInventory(
+        livestockIgp.expenses || [],
+        livestockIgp.sales || [],
+        livestockIgp.produces?.[0],
+        updatedMortalities
+      )
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    const causeText = newEntry.cause ? ` (${newEntry.cause})` : '';
+    if (isOnline) {
+      if (currentUser?.role !== 'Member') {
+        logAction('Recorded Livestock Mortality', `Logged ${qty} head(s) died in ${newEntry.produce} [${newEntry.stage}]${causeText}; automatically deducted from live headcount.`);
+      }
+      showToastMessage(`Recorded ${qty} head(s) mortality in ${newEntry.produce}. Live headcount updated automatically.`, 'warning');
+      if (isTreasurerAuthorized(currentUser?.role)) {
+        pushAllDataToCloud({ livestockIgp: updatedState }, { silent: false, source: 'Livestock Mortality' });
+      } else {
+        pushAllDataToCloud({ mortalityLogs: updatedMortalities }, { silent: false, scope: 'mortalityLogs', source: 'Livestock Mortality' });
+      }
+    } else {
+      addToSyncQueue('create', 'livestock_mortality', newEntry);
+      showToastMessage(`Recorded ${qty} head(s) mortality offline. Will sync on reconnection.`, 'warning');
     }
   };
 
@@ -3645,12 +4004,13 @@ export default function App() {
       produces: Array.from(new Set([...(livestockIgp.produces || []), cleanName]))
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
       logAction('Added AFA IGP Project', `Added current IGP project: "${cleanName}"`);
       showToastMessage(`Successfully added IGP project: "${cleanName}"`, 'success');
-      pushAllDataToCloud({ livestockIgp: { produces: updatedState.produces } as unknown as LivestockIgpState }, { silent: true, source: 'Added AFA IGP Project' });
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Added AFA IGP Project' });
     }
   };
 
@@ -3658,15 +4018,120 @@ export default function App() {
     if (!canManageIgpProjects) return;
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
-      produces: (livestockIgp.produces || []).filter(p => p !== produceName)
+      produces: (livestockIgp.produces || []).filter(p => p !== produceName),
+      projectHandlers: (livestockIgp.projectHandlers || []).filter(
+        h => h.produce.trim().toLowerCase() !== produceName.trim().toLowerCase()
+      )
     };
     setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
     if (isOnline) {
       logAction('Removed AFA IGP Project', `Removed IGP project from active list: "${produceName}"`);
       showToastMessage(`Removed IGP project: "${produceName}"`, 'info');
-      pushAllDataToCloud({ livestockIgp: { produces: updatedState.produces } as unknown as LivestockIgpState }, { silent: true, source: 'Removed AFA IGP Project' });
+      pushAllDataToCloud({ livestockIgp: { produces: updatedState.produces, projectHandlers: updatedState.projectHandlers } as unknown as LivestockIgpState }, { silent: true, source: 'Removed AFA IGP Project' });
+    }
+  };
+
+  const handleAddProjectHandler = (entry: Omit<IgpProjectHandler, 'id' | 'assignedBy'>) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may assign IGP project handlers.', 'error');
+      return;
+    }
+    const cleanProduce = entry.produce.trim();
+    const cleanMemberId = entry.memberId.trim();
+    if (!cleanProduce || !cleanMemberId) return;
+    const existing = livestockIgp.projectHandlers || [];
+    const duplicate = existing.some(
+      h =>
+        h.produce.trim().toLowerCase() === cleanProduce.toLowerCase() &&
+        h.memberId === cleanMemberId &&
+        h.status !== 'Inactive'
+    );
+    if (duplicate) {
+      showToastMessage(`${entry.memberName} is already an active handler for ${cleanProduce}.`, 'warning');
+      return;
+    }
+    const newHandler: IgpProjectHandler = {
+      ...entry,
+      id: `igph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      produce: cleanProduce,
+      memberId: cleanMemberId,
+      memberName: entry.memberName.trim(),
+      roleLabel: entry.roleLabel?.trim() || 'Handler',
+      assignedDate: entry.assignedDate || new Date().toISOString().split('T')[0],
+      status: entry.status === 'Inactive' ? 'Inactive' : 'Active',
+      assignedBy: currentUser ? `${currentUser.role.replace(/_/g, ' ')} (${currentUser.name})` : 'Treasurer',
+    };
+    const updatedHandlers = [...existing, newHandler];
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      projectHandlers: updatedHandlers,
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Assigned IGP Handler', `Assigned ${newHandler.memberName} (${newHandler.roleLabel}) as handler for "${cleanProduce}".`);
+      showToastMessage(`Assigned ${newHandler.memberName} as handler for ${cleanProduce}.`, 'success');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Assigned IGP Handler' });
+    } else {
+      addToSyncQueue('create', 'igp_project_handler', newHandler);
+      showToastMessage(`Assigned ${newHandler.memberName} offline. Will sync on reconnection.`, 'info');
+    }
+  };
+
+  const handleToggleProjectHandlerStatus = (handlerId: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may update IGP project handlers.', 'error');
+      return;
+    }
+    const existing = livestockIgp.projectHandlers || [];
+    const target = existing.find(h => h.id === handlerId);
+    if (!target) return;
+    const nextStatus: 'Active' | 'Inactive' = target.status === 'Inactive' ? 'Active' : 'Inactive';
+    const updatedHandlers = existing.map(h => (h.id === handlerId ? { ...h, status: nextStatus } : h));
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      projectHandlers: updatedHandlers,
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Updated IGP Handler Status', `Marked ${target.memberName} (${target.produce}) as ${nextStatus}.`);
+      showToastMessage(`${target.memberName} marked ${nextStatus} for ${target.produce}.`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Updated IGP Handler Status' });
+    } else {
+      addToSyncQueue('update', 'igp_project_handler', { ...target, status: nextStatus });
+    }
+  };
+
+  const handleDeleteProjectHandler = (handlerId: string) => {
+    if (!isTreasurerAuthorized(currentUser?.role)) {
+      showToastMessage('Only the Treasurer or Assistant Treasurer may remove IGP project handlers.', 'error');
+      return;
+    }
+    const existing = livestockIgp.projectHandlers || [];
+    const target = existing.find(h => h.id === handlerId);
+    const updatedHandlers = existing.filter(h => h.id !== handlerId);
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      projectHandlers: updatedHandlers,
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+
+    if (isOnline) {
+      logAction('Removed IGP Handler', `Removed ${target?.memberName || 'handler'} from "${target?.produce || 'IGP'}".`);
+      showToastMessage(`Removed ${target?.memberName || 'handler'} from ${target?.produce || 'IGP'}.`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Removed IGP Handler' });
+    } else {
+      addToSyncQueue('delete', 'igp_project_handler', { id: handlerId });
     }
   };
 
@@ -3706,6 +4171,48 @@ export default function App() {
       pushAllDataToCloud({ announcements: updated }, { silent: true });
     } else {
       addToSyncQueue('create', 'announcement', newAnn);
+    }
+  };
+
+  const handleToggleArchiveAnnouncement = (id: string, archive: boolean) => {
+    if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
+      showToastMessage('Only the PIO or President may archive or restore announcements.', 'error');
+      return;
+    }
+    const targetAnn = announcements.find(a => a.id === id);
+    if (!targetAnn) return;
+
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = `${currentUser.role.replace('_', ' ')} (${currentUser.name})`;
+    const updatedAnn: Announcement = archive
+      ? { ...targetAnn, isArchived: true, archivedDate: today, archivedBy: actorLabel }
+      : { ...targetAnn, isArchived: false, archivedDate: undefined, archivedBy: undefined };
+
+    const updated = announcements.map(a => (a.id === id ? updatedAnn : a));
+    setAnnouncements(updated);
+    appDataRef.current.announcements = updated;
+    updateStorage('bafa_announcements', updated);
+
+    if (isOnline) {
+      logAction(
+        archive ? 'Archived Announcement' : 'Restored Announcement',
+        `${archive ? 'Archived' : 'Restored to active board'}: "${targetAnn.title}"`
+      );
+      showToastMessage(
+        archive
+          ? `Archived "${targetAnn.title}". It is hidden from public and member boards.`
+          : `Restored "${targetAnn.title}" to the active announcements board.`,
+        'info'
+      );
+      pushAllDataToCloud({ announcements: updated }, { silent: true, source: archive ? 'Announcement Archived' : 'Announcement Restored' });
+    } else {
+      addToSyncQueue('update', 'announcement', updatedAnn);
+      showToastMessage(
+        archive
+          ? `Archived "${targetAnn.title}" offline. Will sync on reconnection.`
+          : `Restored "${targetAnn.title}" offline. Will sync on reconnection.`,
+        'info'
+      );
     }
   };
 
@@ -3840,6 +4347,74 @@ export default function App() {
       );
     } else {
       addToSyncQueue('update', 'transaction', { id, presidentApprovalStatus: 'Approved', remarks });
+    }
+  };
+
+  const handlePresidentApproveTransactionsBatch = (ids: string[], remarks?: string, groupLabel?: string) => {
+    if (currentRole !== 'President' && !hasDelegatedRecordApproval) {
+      showToastMessage('An active record-approval delegation from the President is required to approve financial records.', 'error');
+      return;
+    }
+    const requestedIds = new Set(ids.filter(Boolean));
+    if (requestedIds.size === 0) return;
+
+    const targetTxs = transactions.filter(
+      t =>
+        requestedIds.has(t.id) &&
+        t.auditedStatus === 'Audited' &&
+        t.presidentApprovalStatus !== 'Approved' &&
+        t.presidentApprovalStatus !== 'Returned'
+    );
+    if (targetTxs.length === 0) return;
+
+    if (targetTxs.length === 1) {
+      handlePresidentApproveTransaction(targetTxs[0].id, remarks);
+      return;
+    }
+
+    const approvedIdSet = new Set(targetTxs.map(t => t.id));
+    const approvingOfficer = currentRole === 'Vice_President' ? 'Vice President' : 'President';
+    const approvedBy = `${approvingOfficer} (${currentUser?.name || getOfficerName(currentRole)})`;
+    const approvedDate = new Date().toISOString().split('T')[0];
+
+    const updated = transactions.map(t =>
+      approvedIdSet.has(t.id)
+        ? {
+          ...t,
+          presidentApprovalStatus: 'Approved' as const,
+          presidentApprovedBy: approvedBy,
+          presidentApprovedDate: approvedDate,
+          presidentApprovalRemarks: remarks
+        }
+        : t
+    );
+    setTransactions(updated);
+    updateStorage('bafa_transactions', updated);
+
+    const totalAmount = targetTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const labelStr = groupLabel ? `${groupLabel} ` : '';
+
+    if (isOnline) {
+      logAction(
+        `${approvingOfficer} Approved Compiled Financial Records`,
+        `${approvingOfficer} approved ${targetTxs.length} audited ${labelStr}records totaling PHP ${totalAmount.toLocaleString()}${remarks ? `. Remarks: "${remarks}"` : ''}`
+      );
+      showToastMessage(
+        `${targetTxs.length} financial records approved by the ${approvingOfficer}.`,
+        'success'
+      );
+      pushAllDataToCloud(
+        { financialTransactions: updated.filter(t => approvedIdSet.has(t.id)), presidentApprovalOnly: true },
+        { silent: true, scope: 'presidentApproval' }
+      );
+    } else {
+      for (const tx of targetTxs) {
+        addToSyncQueue('update', 'transaction', { id: tx.id, presidentApprovalStatus: 'Approved', remarks });
+      }
+      showToastMessage(
+        `${targetTxs.length} financial records approved offline and queued for sync.`,
+        'success'
+      );
     }
   };
 
@@ -3989,6 +4564,7 @@ export default function App() {
 
   // USER AUTHENTICATION & MANAGEMENT ACTIONS
   const refreshCloudDataAfterLogin = async () => {
+    const loginPullEpoch = localMutationEpochRef.current;
     try {
       const response = await fetch('/api/sync/pull', { credentials: 'same-origin' });
       const text = await response.text();
@@ -4006,10 +4582,21 @@ export default function App() {
         return;
       }
 
+      if (
+        localMutationEpochRef.current !== loginPullEpoch ||
+        isSyncingRef.current ||
+        pendingSyncsRef.current.length > 0 ||
+        pendingScopedRetriesRef.current.length > 0
+      ) {
+        console.log('[Cloud DB Pull After Login]: Skipping stale pull because local mutations occurred while pull was in flight.');
+        return;
+      }
+
       const data = result.data;
       const local = appDataRef.current;
       const pendingDeletes = deletedIdsRef.current;
       const hasPendingLocalChanges =
+        hasPendingCloudSyncRef.current ||
         hasPendingCloudSync ||
         syncQueueRef.current.length > 0 ||
         Object.values(pendingDeletes).some(ids => Array.isArray(ids) && ids.length > 0);
@@ -4139,7 +4726,7 @@ export default function App() {
       if (cleanUser.role !== 'Member') {
         setCurrentRole(cleanUser.role as OfficerRole);
       }
-      showToastMessage(`Maayong adlaw, ${cleanUser.name}! Successful login.`, 'success');
+      showToastMessage(`Successful login.`, 'success');
       if (isOnline) void refreshCloudDataAfterLogin();
       return;
     }
@@ -4168,7 +4755,7 @@ export default function App() {
     if (user.role !== 'Member') {
       setCurrentRole(user.role as OfficerRole);
     }
-    showToastMessage(`Maayong adlaw, ${user.name}! Successful login.`, 'success');
+    showToastMessage(`Successful login.`, 'success');
   };
 
   const handleChangeOwnPassword = async (newPassword: string) => {
@@ -4357,11 +4944,11 @@ export default function App() {
         });
         const result = await response.json().catch(() => null);
         if (!response.ok) {
-          showToastMessage(result?.message || 'Palihug sulayi pag-usab ang hangyo sa pag-reset.', 'error');
+          showToastMessage(result?.message || 'Please try your password reset request again.', 'error');
           return;
         }
         showToastMessage(
-          'Kung adunay account nga motakdo, na-queue na ang imong hangyo sa mga opisyales sa AFA. (If an account matches, your reset request has been queued.)',
+          'If an account matches, your reset request has been queued for AFA officers.',
           'success'
         );
         return;
@@ -4373,7 +4960,7 @@ export default function App() {
     const matchedUser = users.find(u => u.username.toLowerCase() === username.toLowerCase());
     if (!matchedUser) {
       showToastMessage(
-        'Kung adunay account nga motakdo, na-queue na ang imong hangyo sa mga opisyales sa AFA. (If an account matches, your reset request has been queued.)',
+        'If an account matches, your reset request has been queued for AFA officers.',
         'success'
       );
       return;
@@ -4389,7 +4976,7 @@ export default function App() {
       addToSyncQueue('update', 'user', { id: matchedUser.id, resetRequested: true });
     }
     showToastMessage(
-      'Kung adunay account nga motakdo, na-queue na ang imong hangyo sa mga opisyales sa AFA. (If an account matches, your reset request has been queued.)',
+      'If an account matches, your reset request has been queued for AFA officers.',
       'success'
     );
   };
@@ -4490,7 +5077,7 @@ export default function App() {
       return { success: false, message: msg };
     }
     if (targetUser.role === 'President') {
-      showToastMessage('Dili ma-reset ang password sa Presidente. (The President\'s password cannot be reset.)', 'error');
+      showToastMessage('The President\'s password cannot be reset.', 'error');
       return { success: false, message: 'The President\'s password cannot be reset.' };
     }
 
@@ -4563,7 +5150,7 @@ export default function App() {
     } else {
       addToSyncQueue('update', 'user', { id: userId, resetRequested: false });
     }
-    showToastMessage(`Malampusong na-reset ang password ni ${targetUser.name}!`, 'success');
+    showToastMessage(`Successfully reset password for ${targetUser.name}!`, 'success');
     return { success: true };
   };
 
@@ -4573,7 +5160,7 @@ export default function App() {
 
     // Authority guard: only the President (system admin) may delete users/officers.
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Wala kay katungod sa pagtangtang og account. Ang Presidente lamang ang makahimo niini. (Only the President may delete accounts.)', 'error');
+      showToastMessage('Only the President may delete accounts.', 'error');
       return;
     }
 
@@ -4629,7 +5216,7 @@ export default function App() {
 
     // Authority guard: only the President (system admin) may appoint or reassign officers.
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Wala kay katungod sa pag-appoint o pag-usab og role. Ang Presidente lamang ang makahimo niini. (Only the President may appoint or reassign officers.)', 'error');
+      showToastMessage('Only the President may appoint or reassign officers.', 'error');
       return;
     }
 
@@ -4704,7 +5291,7 @@ export default function App() {
 
   const handleAddOfficer = async (officerData: { name: string; username: string; password: string; role: OfficerRole }): Promise<boolean> => {
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Wala kay katungod sa pagdugang og opisyal. Ang Presidente/Admin lamang ang makahimo niini.', 'error');
+      showToastMessage('Only the President/Admin may add officers.', 'error');
       return false;
     }
     if (officerData.role === 'President') {
@@ -4724,12 +5311,12 @@ export default function App() {
     const rawPassword = officerData.password.trim();
 
     if (!cleanName || !cleanUsername || !rawPassword) {
-      showToastMessage('Palihug kompletoha ang Ngalan, Username, ug Password sa opisyal.', 'error');
+      showToastMessage('Please complete the officer\'s Name, Username, and Password.', 'error');
       return false;
     }
 
     if (users.some(u => u.username.toLowerCase() === cleanUsername)) {
-      showToastMessage('Kini nga username gigamit na sa laing account (Username already in use).', 'error');
+      showToastMessage('Username is already in use by another account.', 'error');
       return false;
     }
 
@@ -5154,25 +5741,30 @@ export default function App() {
     };
 
     const jsonString = JSON.stringify(backupData, null, 2);
-    const blob = new Blob([jsonString], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const dateStr = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `AFA_System_Backup_${dateStr}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadBlobFile(jsonString, `AFA_System_Backup_${dateStr}.json`, 'application/json;charset=utf-8');
 
     showToastMessage('System Backup downloaded successfully as a formatted JSON file!', 'success');
   };
 
-  const isPrivacyPage = showPrivacyPage || (typeof window !== 'undefined' && (window.location.pathname === '/privacy' || window.location.pathname === '/privacy/'));
-  if (isPrivacyPage) {
+  const currentStaticPage = staticPage || (typeof window !== 'undefined'
+    ? window.location.pathname === '/about' || window.location.pathname === '/about/'
+      ? 'about'
+      : window.location.pathname === '/privacy' || window.location.pathname === '/privacy/'
+        ? 'privacy'
+        : null
+    : null);
+  if (currentStaticPage === 'about') {
     return (
       <Suspense fallback={<DashboardSkeleton variant="app" />}>
-        <PrivacyPolicy onBack={closePrivacyInApp} />
+        <About onBack={closeStaticPage} />
+      </Suspense>
+    );
+  }
+  if (currentStaticPage === 'privacy') {
+    return (
+      <Suspense fallback={<DashboardSkeleton variant="app" />}>
+        <PrivacyPolicy onBack={closeStaticPage} />
       </Suspense>
     );
   }
@@ -5191,7 +5783,8 @@ export default function App() {
         <Suspense fallback={<DashboardSkeleton variant="guest" />}>
           <GuestPortal
             onEnterLogin={() => setGuestMode(false)}
-            onOpenPrivacy={openPrivacyInApp}
+            onOpenAbout={() => openStaticPage('about')}
+            onOpenPrivacy={() => openStaticPage('privacy')}
             members={members}
             livestockIgp={livestockIgp}
             products={products}
@@ -5271,22 +5864,21 @@ export default function App() {
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               <button
-                id="header-member-approved-ledger-btn"
-                type="button"
-                onClick={() => setShowApprovedLedgerModal(true)}
-                className="bg-[#2D6A4F] hover:bg-[#40916C] text-[#FFF0C2] border border-[#7EC79F]/40 px-2.5 sm:px-3 py-2 rounded-xl font-extrabold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 transition-colors"
-                title="View Auditor-Verified & President-Approved Financial Transactions"
-              >
-                <Coins className="w-4 h-4 shrink-0 text-[#F4C76D]" aria-hidden="true" />
-                <span className="hidden md:inline">Approved Ledger</span>
-                <span className="text-[10px] font-mono bg-[#0F2D24] text-[#D6EFD9] px-1.5 py-0.5 rounded-full">
-                  {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
-                </span>
-              </button>
+              id="header-member-approved-ledger-btn"
+              type="button"
+              onClick={() => setShowApprovedLedgerModal(true)}
+              className="bg-[#1E4D38] hover:bg-[#2D6A4F] text-white border border-[#95D5B2]/50 px-2.5 sm:px-3 py-2 rounded-xl font-bold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm transition-colors"
+              title="View Auditor-Verified & President-Approved Financial Transactions"
+            >
+              <Coins className="w-4 h-4 shrink-0 text-[#FFD166]" aria-hidden="true" />
+              <span className="hidden md:inline tracking-wide">Approved Ledger</span>
+              <span className="text-[11px] font-semibold font-mono bg-[#0B2219] text-[#E9F5EE] border border-[#95D5B2]/30 px-1.5 py-0.5 rounded-full">
+                {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
+              </span>
+            </button>
               <div className="hidden md:block">
                 <OfflineIndicator dbStatus={dbStatus} />
               </div>
-              <LanguageToggle onDark />
               <div className="hidden sm:flex items-center gap-2 bg-[#0F2D24]/80 px-2.5 py-1 rounded-xl border border-[#7EC79F]/30">
                 <div className="w-7 h-7 rounded-lg bg-[#FFF0C2] text-[#163327] font-mono font-extrabold flex items-center justify-center text-xs shrink-0 uppercase overflow-hidden">
                   {currentUser?.avatarUrl ? (
@@ -5343,6 +5935,7 @@ export default function App() {
               members={members}
               onSubmitEggHarvest={handleSubmitEggHarvest}
               onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
+              onAddMortality={handleAddLivestockMortality}
               products={products}
               activities={activities}
               users={users}
@@ -5434,9 +6027,6 @@ export default function App() {
                 <h1 className="text-[13px] sm:text-base md:text-lg font-extrabold tracking-tight text-white uppercase font-display leading-tight truncate">
                   Alegria Farmers Association
                 </h1>
-                <span className="hidden sm:inline-flex text-[10px] bg-[#2D6A4F] text-[#FFF0C2] px-2 py-0.5 rounded-full border border-[#7EC79F]/30 font-extrabold font-mono shrink-0">
-                  FAMS Suite
-                </span>
               </div>
               <p className="brand-subtitle text-xs text-[#D6EFD9] font-medium truncate">
                 {getPrimaryRoleDashboardLabel(currentRole)} • Barangay Alegria, Tuburan
@@ -5461,7 +6051,6 @@ export default function App() {
             <div className="hidden sm:block">
               <OfflineIndicator dbStatus={dbStatus} />
             </div>
-            <LanguageToggle onDark />
             {/* Active officer chip */}
             <div className="hidden md:flex items-center gap-2 bg-[#0F2D24]/80 px-2.5 py-1 rounded-xl border border-[#7EC79F]/30 shrink-0">
               <div className="w-7 h-7 rounded-lg bg-[#FFF0C2] text-[#163327] font-mono font-extrabold flex items-center justify-center text-xs shrink-0 uppercase overflow-hidden">
@@ -5549,33 +6138,7 @@ export default function App() {
             })}
 
             <p className="px-3 pt-4 pb-1 text-[11px] font-extrabold uppercase tracking-wider text-[#95D5B2]">System</p>
-            <button
-              id="sidebar-nav-approved-ledger"
-              type="button"
-              onClick={() => setShowApprovedLedgerModal(true)}
-              className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-bold text-left bg-transparent text-[#D6EFD9] border border-transparent hover:bg-white/10 hover:text-white transition-all cursor-pointer"
-              title="View transactions verified by the Auditor and approved by the President"
-            >
-              <Coins className="w-4.5 h-4.5 shrink-0 text-[#F4C76D]" />
-              <span className="truncate">Approved Ledger</span>
-              <span className="ml-auto min-w-6 text-center bg-[#2D6A4F] text-[#FFF0C2] border border-[#7EC79F]/40 text-[11px] font-extrabold px-1.5 py-0.5 rounded-full font-mono">
-                {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
-              </span>
-            </button>
-            <button
-              id="sidebar-nav-sync"
-              type="button"
-              onClick={() => jumpToDashboardSection('sync-queue-panel-window')}
-              className="w-full flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-bold text-left bg-transparent text-[#D6EFD9] border border-transparent hover:bg-white/10 hover:text-white transition-all cursor-pointer"
-            >
-              <Layers className="w-4.5 h-4.5 shrink-0 text-[#95D5B2]" />
-              <span className="truncate">Sync Queue</span>
-              {(syncQueue.length > 0 || hasPendingCloudSync) && (
-                <span className="ml-auto min-w-6 text-center bg-[#F4C76D] text-[#163327] text-[11px] font-extrabold px-1.5 py-0.5 rounded-full">
-                  {syncQueue.length || 1}
-                </span>
-              )}
-            </button>
+            
 
             <button
               id="sidebar-nav-logout"
@@ -5678,6 +6241,7 @@ export default function App() {
                     onReturnMeetingMinutes={currentRole === 'President' || hasDelegatedRecordApproval ? handleReturnMeetingMinutes : undefined}
                     onPresidentReturnTransaction={currentRole === 'President' || hasDelegatedRecordApproval ? handlePresidentReturnTransaction : undefined}
                     onPresidentApproveTransaction={currentRole === 'President' || hasDelegatedRecordApproval ? handlePresidentApproveTransaction : undefined}
+                    onPresidentApproveTransactionsBatch={currentRole === 'President' || hasDelegatedRecordApproval ? handlePresidentApproveTransactionsBatch : undefined}
                     delegationRequests={delegationRequests}
                     isOnline={isOnline}
                     isRefreshingDelegations={isRefreshingDelegations}
@@ -5744,7 +6308,6 @@ export default function App() {
                     onDeleteMember={handleDeleteMember}
                     onDeletePendingMember={handleDeletePendingMember}
                     onApproveMemberRegistration={handleApproveMemberRegistration}
-                    deletedArchive={deletedArchive}
                     onManageMemberLogin={handleManageMemberLogin}
                     onResetMemberPassword={handleResetPassword}
                     meetings={meetings}
@@ -5771,6 +6334,7 @@ export default function App() {
                     onSubmitReceipt={handleSubmitTransactionReceipt}
                     onDeleteTransaction={handleDeleteTransaction}
                     onAddFund={handleAddFund}
+                    onUpdateFund={handleUpdateFund}
                     onDeleteFund={handleDeleteFund}
                     onOpenReportModal={() => setShowReportModal(true)}
                     users={users}
@@ -5785,7 +6349,6 @@ export default function App() {
                     onVoidMembershipPayment={handleVoidMembershipPayment}
                     onCloseMembershipYear={handleCloseMembershipYear}
                     onUpdateDuesAmount={handleUpdateDuesAmount}
-                    deletedArchive={deletedArchive}
                   />
                 )}
 
@@ -5796,6 +6359,7 @@ export default function App() {
                     meetings={meetings}
                     livestockIgp={livestockIgp}
                     onAuditTransaction={handleAuditTransaction}
+                    onAuditTransactionsBatch={handleAuditTransactionsBatch}
                     onSubmitReceipt={handleSubmitTransactionReceipt}
                     onOpenReportModal={() => setShowReportModal(true)}
                     inventory={inventory}
@@ -5814,6 +6378,7 @@ export default function App() {
                     activities={activities}
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
+                    onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
                     onDeleteAnnouncement={handleDeleteAnnouncement}
                     onAddAchievement={handleAddAchievement}
                     onDeleteAchievement={handleDeleteAchievement}
@@ -5844,9 +6409,12 @@ export default function App() {
                   onDeleteSale={handleDeleteHogSale}
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
+                  onAddMortality={handleAddLivestockMortality}
+                  onAddHandler={handleAddProjectHandler}
+                  onToggleHandlerStatus={handleToggleProjectHandlerStatus}
+                  onDeleteHandler={handleDeleteProjectHandler}
                   isAuditor={currentRole === 'Auditor'}
                   isPresident={currentRole === 'President'}
-                  canSignEggHarvests={hasDelegatedRecordApproval}
                   onAddProduce={handleAddProduce}
                   onDeleteProduce={handleDeleteProduce}
                   isTreasurerOrOfficer={['Auditor', 'Treasurer', 'Assistant_Treasurer', 'President', 'Vice_President'].includes(currentRole || '')}
@@ -5871,6 +6439,9 @@ export default function App() {
                   onDeleteProduct={handleDeleteProduct}
                   onClose={() => setOfficerTab('tasks')}
                   users={users}
+                  members={members}
+                  membershipPayments={membershipPayments}
+                  membershipYear={currentMembershipYear}
                 />
               </div>
             )}
@@ -5884,6 +6455,7 @@ export default function App() {
                     activities={activities}
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
+                    onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
                     onDeleteAnnouncement={handleDeleteAnnouncement}
                     onAddAchievement={handleAddAchievement}
                     onDeleteAchievement={handleDeleteAchievement}
@@ -5935,7 +6507,7 @@ export default function App() {
                     className="btn-bevel-forest px-4 py-2 text-xs font-extrabold rounded-xl flex items-center gap-1.5 cursor-pointer"
                   >
                     <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-6 h-6 object-contain rounded-full bg-white shrink-0" />
-                    <span>Back to Officer Suite</span>
+                    <span>Back to Dashboard</span>
                   </button>
                 </div>
 
@@ -5949,6 +6521,7 @@ export default function App() {
                   members={members}
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
+                  onAddMortality={handleAddLivestockMortality}
                   products={products}
                   activities={activities}
                   users={users}
@@ -5979,17 +6552,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* LOWER FOOTER */}
-      <footer className="bg-[#FAF8F5] border-t border-[#D5CFC1] py-4 px-6 text-center text-xs text-[#455C50] font-semibold shrink-0">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-center gap-2">
-          <span>© 2026 Alegria Farmers Association (AFA) • Tuburan, Cebu</span>
-          <span className="flex items-center gap-1.5 text-[#1B4332]">
-            <span className="w-2 h-2 rounded-full bg-emerald-600" />
-            Offline-First Progressive Web App (PWA) Standard Certified
-          </span>
-        </div>
-      </footer>
-
       {/* OFFICER REPORT & EXPORT MODAL */}
       {showReportModal && (
         <Suspense fallback={null}>
@@ -6019,12 +6581,12 @@ export default function App() {
       {/* PRESIDENT'S LETTERHEAD REPORT (print / save as PDF) — UNIFIED EXECUTIVE SUMMARY:
           no financial statements; those are the Treasurer's exclusive export. */}
       {showPresidentReport && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4">
-          <div className="mx-auto max-w-[210mm]">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4 print-modal-shell">
+          <div className="mx-auto max-w-[210mm] print-modal-shell">
             <button
               type="button"
               onClick={() => setShowPresidentReport(false)}
-              className="mb-3 w-full rounded-xl bg-white px-4 py-2 text-sm font-black text-[#1B4332] shadow hover:bg-slate-100 cursor-pointer print:hidden"
+              className="mb-3 w-full rounded-xl bg-white px-4 py-2 text-sm font-black text-[#1B4332] shadow hover:bg-slate-100 cursor-pointer no-print print:hidden"
             >
               ✕ Close Report
             </button>
@@ -6063,6 +6625,9 @@ export default function App() {
             onDeleteProduct={handleDeleteProduct}
             onClose={() => setShowProductModal(false)}
             users={users}
+            members={members}
+            membershipPayments={membershipPayments}
+            membershipYear={currentMembershipYear}
           />
         </Suspense>
       )}
@@ -6083,12 +6648,12 @@ export default function App() {
       {/* CONFIRM CLEAR LOCAL CACHE IN-MODAL DIALOG */}
       <ConfirmationModal
         isOpen={showClearCacheConfirmModal}
-        title="Limpyohan ang Local Browser Cache?"
-        description="Limpyohan ang local browser table caches niini nga device? Ang tanang opisyal nga records luwas nga nakasulod ug naka-sync sa inyong live Supabase database."
-        notice="🔒 Ang paglimpyo sa cache magpatuman sa Zero-Residual confidential storage policy sa maong kompyuter."
+        title="Clear Local Browser Cache?"
+        description="Clear local browser table caches on this device? All official records are safely stored and synced to your live Supabase database."
+        notice="🔒 Clearing the cache enforces the Zero-Residual confidential storage policy on this computer."
         icon={<Database className="w-6 h-6" />}
-        confirmLabel="Oo, Limpyohan ang Cache"
-        cancelLabel="Kanselahon"
+        confirmLabel="Yes, Clear Cache"
+        cancelLabel="Cancel"
         onCancel={() => setShowClearCacheConfirmModal(false)}
         onConfirm={executeClearLocalCache}
       />

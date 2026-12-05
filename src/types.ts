@@ -103,17 +103,6 @@ export interface PendingMember {
   approvedBySecretaryDate?: string;
 }
 
-export interface DeletedRecordArchive {
-  id: string;
-  entityType: 'Member' | 'Meeting' | 'Resolution' | 'Transaction' | 'Announcement' | 'Activity' | 'Inventory' | 'Product' | 'IGP Expense' | 'IGP Sale' | 'Officer' | 'Fund' | string;
-  entityId: string;
-  title: string;
-  details: string;
-  deletedBy: string;
-  deletedAt: string;
-  snapshot?: Record<string, unknown>;
-}
-
 // ANNUAL MEMBERSHIP DUES
 // The book closes every 31 December. A member is only "Active" for a year when
 // a verified payment exists for it, so status is derived from these records
@@ -242,6 +231,8 @@ export interface FinancialAuditRecord {
   checklist?: FinancialAuditChecklist;
 }
 
+export type FundChannel = 'fcct' | 'cash' | 'collectibles';
+
 export interface FinancialTransaction {
   id: string;
   type: 'income' | 'expense';
@@ -257,6 +248,7 @@ export interface FinancialTransaction {
   liquidationDeadline?: string; // Deadline when an officer must liquidate funds with receipts (20 days)
   recordedBy: string; // Treasurer
   fundSource?: string; // Where the budget was taken from, e.g. "GF-SLP (General Fund / DSWD-SLP)", "DOLE-IGP (DOLE Livelihood Program)", "ATI-TRG (ATI Training Fund)", "DISP-5% (Dispersal Risk Pool)", "CBU (Member Equity)"
+  fundChannel?: FundChannel; // Asset/cash channel affected: Savings Deposit (FCCT), Cash on Hand, or Collectibles
   auditedStatus: 'Unaudited' | 'Audited' | 'Flagged';
   auditorId?: string; // FK -> users(id) for the Auditor who reviewed the record
   auditedBy?: string; // Auditor
@@ -325,6 +317,7 @@ export interface Product {
   eggSizePrices?: EggSizePrices;
   unsegregatedEggCount?: number;
   stockStatus: 'In Stock' | 'Low Stock' | 'Pre-Order' | 'Out of Stock' | 'Available' | 'Limited Stock';
+  sellerMemberId?: string; // FK -> members(id)
   farmerName?: string; // e.g. "Zenaida A. Elbiña"
   farmerSitio?: string; // e.g. "Sitio Tapon"
   farmerPhone?: string; // e.g. "0945-876-1234"
@@ -351,6 +344,9 @@ export interface Announcement {
   datePosted: string;
   priority: 'Low' | 'Medium' | 'High';
   postedBy: string; // PIO
+  isArchived?: boolean;
+  archivedDate?: string;
+  archivedBy?: string;
 }
 
 export interface SyncQueueItem {
@@ -383,6 +379,7 @@ export const EGG_SIZES = [
   'Large',
   'Extra Large (XL)',
   'Jumbo',
+  'Cracked / Slightly Broken',
 ] as const;
 
 export type EggSize = typeof EGG_SIZES[number];
@@ -409,6 +406,7 @@ export interface IgpExpense {
   date: string;
   recordedBy: string;
   fundSource?: string; // Where budget was taken from, e.g. "DOLE-DILP Program", "5% Livestock Insurance Pool", "AFA General Fund"
+  fundChannel?: FundChannel; // Savings Deposit (FCCT), Cash on Hand, or Collectibles
 }
 
 export interface IgpSale {
@@ -422,6 +420,7 @@ export interface IgpSale {
   recordedBy: string;
   notes?: string;
   fundSource?: string;
+  fundChannel?: FundChannel; // Savings Deposit (FCCT), Cash on Hand, or Collectibles
 }
 
 // EGG HARVEST SUBMISSION (replaces the old IGP chore log).
@@ -459,21 +458,54 @@ export interface OrganizationFund {
   source?: string;
   /** The initial fund placed into this account. Never mutated by transactions. */
   initialFund: number;
+  /** Opening breakdown across channels (Savings Deposit FCCT, Cash on Hand, Collectibles). */
+  initialFcct?: number;
+  initialCash?: number;
+  initialCollectibles?: number;
   /** Live balance = initialFund + income - expenses. Derived, never stored as truth. */
   currentBalance: number;
+  /** Live derived channel balances (fcct + cash + collectibles = currentBalance). */
+  savingsDepositFcct?: number;
+  cashOnHand?: number;
+  collectibles?: number;
   description: string;
   custodian: string;
   lastUpdated: string;
 }
 
+export interface LivestockMortalityLog {
+  id: string;
+  produce: string; // e.g. "Poultry Raising (RTL)", "Swine Raising (Baboyan)"
+  stage?: IgpStage; // e.g. "RTL", "Fattening", "General"
+  date: string; // YYYY-MM-DD
+  quantity: number; // number of heads/birds that died
+  cause?: string; // e.g. "Heat Stress", "Illness / Disease", "Predator", "Injury", "Unknown"
+  notes?: string;
+  recordedBy: string;
+}
+
+export interface IgpProjectHandler {
+  id: string;
+  produce: string; // IGP project name, e.g. "Poultry Raising (RTL)"
+  memberId: string; // FK -> members(id)
+  memberName: string; // Display name snapshot
+  roleLabel?: string; // e.g. "Lead Handler", "Caretaker", "Co-Handler"
+  assignedDate: string; // YYYY-MM-DD
+  status: 'Active' | 'Inactive';
+  assignedBy?: string;
+  notes?: string;
+}
+
 export interface LivestockIgpState {
   livestockInventory?: IgpLivestockInventory[];
   produces?: string[]; // Dynamic list of produce projects, e.g. ["Livestock", "Chairs Rental (Abang sa Lingkoranan)", "Sacks Rental (Abang sa Sako)", "Poultry Raising"]
+  projectHandlers?: IgpProjectHandler[]; // Assigned handlers/caretakers per IGP project (share 30% cut)
   expenses: IgpExpense[];
   sales: IgpSale[];
+  mortalityLogs?: LivestockMortalityLog[]; // Chicken / livestock deaths — automatically deducted from live headcount
   /** @deprecated Legacy chore-log field — superseded by the eggHarvests collection. */
   choreLogs?: EggHarvestLog[];
-  eggHarvests?: EggHarvestLog[]; // Daily chicken-egg harvest submissions (member → Auditor → President)
+  eggHarvests?: EggHarvestLog[]; // Daily chicken-egg harvest submissions (member → Auditor)
   closedYears?: number[];
 }
 

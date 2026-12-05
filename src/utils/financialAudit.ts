@@ -355,3 +355,169 @@ export function buildFinancialAuditRecord(
     checklist: tx.auditChecklist
   };
 }
+
+export interface FinancialApprovalGroup {
+  key: string;
+  type: 'income' | 'expense';
+  category: string;
+  transactions: FinancialTransaction[];
+  count: number;
+  totalAmount: number;
+  earliestDate: string;
+  latestDate: string;
+  fundSources: string[];
+  auditors: string[];
+  recordedByList: string[];
+}
+
+export function getAuditedPendingPresidentTransactions(
+  transactions: FinancialTransaction[]
+): FinancialTransaction[] {
+  return (Array.isArray(transactions) ? transactions : []).filter(
+    t =>
+      t &&
+      t.auditedStatus === 'Audited' &&
+      t.presidentApprovalStatus !== 'Approved' &&
+      t.presidentApprovalStatus !== 'Returned'
+  );
+}
+
+/**
+ * A transaction is ready for batch Auditor verification when it is currently
+ * Unaudited and either (a) is an income entry (no receipt required) or (b) is
+ * an expense entry that already has at least one official receipt photo attached.
+ */
+export function isTransactionReadyForBatchAudit(
+  tx: FinancialTransaction | null | undefined
+): boolean {
+  if (!tx || tx.auditedStatus !== 'Unaudited') return false;
+  if (tx.type === 'income') return true;
+  return hasAttachedReceipts(tx);
+}
+
+export function getUnauditedReadyForAuditTransactions(
+  transactions: FinancialTransaction[]
+): FinancialTransaction[] {
+  return (Array.isArray(transactions) ? transactions : []).filter(isTransactionReadyForBatchAudit);
+}
+
+function buildTransactionGroupsByTypeAndCategory(
+  items: FinancialTransaction[]
+): FinancialApprovalGroup[] {
+  const groupMap = new Map<string, FinancialTransaction[]>();
+
+  for (const tx of items) {
+    const rawCategory = (tx.category || 'Uncategorized').trim() || 'Uncategorized';
+    const key = `${tx.type}::${rawCategory.toLowerCase()}`;
+    const bucket = groupMap.get(key);
+    if (bucket) {
+      bucket.push(tx);
+    } else {
+      groupMap.set(key, [tx]);
+    }
+  }
+
+  const groups: FinancialApprovalGroup[] = [];
+  for (const [key, list] of groupMap.entries()) {
+    const sorted = [...list].sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+
+    const first = sorted[0];
+    const displayCategory =
+      sorted
+        .map(item => (item.category || '').trim())
+        .find(cat => Boolean(cat) && /[A-Z]/.test(cat)) ||
+      (first.category || 'Uncategorized').trim() ||
+      'Uncategorized';
+    const totalAmount =
+      Math.round(sorted.reduce((sum, item) => sum + (Number(item.amount) || 0), 0) * 100) / 100;
+
+    const dates = sorted
+      .map(item => String(item.date || '').slice(0, 10))
+      .filter(Boolean)
+      .sort();
+    const earliestDate = dates[0] || '';
+    const latestDate = dates[dates.length - 1] || '';
+
+    const fundSources = Array.from(
+      new Set(sorted.map(item => (item.fundSource || '').trim()).filter(Boolean))
+    );
+    const auditors = Array.from(
+      new Set(sorted.map(item => (item.auditedBy || '').trim()).filter(Boolean))
+    );
+    const recordedByList = Array.from(
+      new Set(sorted.map(item => (item.recordedBy || '').trim()).filter(Boolean))
+    );
+
+    groups.push({
+      key,
+      type: first.type,
+      category: displayCategory,
+      transactions: sorted,
+      count: sorted.length,
+      totalAmount,
+      earliestDate,
+      latestDate,
+      fundSources,
+      auditors,
+      recordedByList
+    });
+  }
+
+  return groups.sort((a, b) => {
+    // Income groups (like Membership Dues) appear before Expense groups,
+    // then larger batches first, then newest date, then category name.
+    if (a.type !== b.type) return a.type === 'income' ? -1 : 1;
+    if (b.count !== a.count) return b.count - a.count;
+    const dateCmp = b.latestDate.localeCompare(a.latestDate);
+    if (dateCmp !== 0) return dateCmp;
+    return a.category.localeCompare(b.category);
+  });
+}
+
+/**
+ * Compiles audited financial transactions awaiting President approval into
+ * grouped summaries keyed by transaction type (`income` | `expense`) and
+ * category (e.g., all "Membership Dues" entries grouped together).
+ */
+export function groupAuditedTransactionsForApproval(
+  transactions: FinancialTransaction[]
+): FinancialApprovalGroup[] {
+  return buildTransactionGroupsByTypeAndCategory(
+    getAuditedPendingPresidentTransactions(transactions)
+  );
+}
+
+/**
+ * Compiles unaudited financial transactions that are ready for Auditor
+ * verification (all unaudited income + unaudited expenses with attached
+ * receipts) into grouped summaries keyed by type and category.
+ */
+export function groupUnauditedTransactionsForAudit(
+  transactions: FinancialTransaction[]
+): FinancialApprovalGroup[] {
+  return buildTransactionGroupsByTypeAndCategory(
+    getUnauditedReadyForAuditTransactions(transactions)
+  );
+}
+
+export function formatApprovalDateRange(earliestDate: string, latestDate: string): string {
+  const formatSingle = (iso: string): string => {
+    const clean = iso.trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+    const parsed = new Date(`${clean}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime())) return clean;
+    return parsed.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: 'UTC'
+    });
+  };
+  if (!earliestDate && !latestDate) return 'Date not specified';
+  if (!earliestDate || earliestDate === latestDate) return formatSingle(latestDate || earliestDate);
+  return `${formatSingle(earliestDate)} – ${formatSingle(latestDate)}`;
+}

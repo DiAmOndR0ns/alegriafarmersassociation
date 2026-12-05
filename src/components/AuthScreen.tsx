@@ -14,7 +14,6 @@ import {
   Lock, ArrowRight, MapPin, User as UserIcon, HelpCircle,
   KeyRound, Eye, EyeOff, ShieldCheck, UserPlus, X, Sprout
 } from 'lucide-react';
-import { useLanguage } from '../i18n/LanguageContext';
 
 interface AuthScreenProps {
   users: User[];
@@ -97,7 +96,7 @@ export default function AuthScreen({
     const m = regMiddleName.trim().replace(/\.$/, '');
     const s = regSurname.trim();
     if (!f || !s || !regUsername.trim() || !regPassword.trim()) {
-      toast(t('Palihug kompletoha ang imong ngalan, username, ug password.', 'Please complete your name, username, and password.'), 'error');
+      toast('Please complete your name, username, and password.', 'error');
       return;
     }
     const forename = m ? `${f} ${m[0].toUpperCase()}.` : f;
@@ -149,10 +148,7 @@ export default function AuthScreen({
         });
       }
       toast(
-        t(
-          'Nadawat na ang imong pagparehistro! I-review ug aprobahan kini sa Secretary, ug i-verify sa Treasurer ang imong Membership Fee.',
-          'Registration submitted! The Secretary will approve your application and the Treasurer will verify your Membership Fee.'
-        ),
+        'Registration submitted! The Secretary will approve your application and the Treasurer will verify your Membership Fee.',
         'success'
       );
       setShowSelfRegister(false);
@@ -171,21 +167,16 @@ export default function AuthScreen({
     }
   };
 
-  const { isEnglish: en, t } = useLanguage();
-
   const resolvedPresidentName =
     (presidentName && presidentName.trim() && presidentName !== 'AFA President' ? presidentName.trim() : '') ||
     users.find(u => u.role?.toLowerCase() === 'president')?.name ||
-    t('Presidente sa AFA', 'the AFA President');
+    'the AFA President';
 
   const handleAdminSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!serverAuthRequired && !onRegister) return;
     if (!adminName.trim() || !adminUsername.trim() || !adminPassword.trim()) {
-      toast(
-        t('Palihug kompletoha ang Admin Name, Username, ug Password.', 'Please complete Admin Name, Username, and Password.'),
-        'error'
-      );
+      toast('Please complete Admin Name, Username, and Password.', 'error');
       return;
     }
     const policyErr = validatePasswordPolicy(adminPassword.trim(), adminUsername.trim(), 'President', []);
@@ -234,10 +225,7 @@ export default function AuthScreen({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username.trim() || !password.trim()) {
-      toast(
-        t('Palihug isulod ang imong username ug password.', 'Please enter your username and password.'),
-        'error'
-      );
+      toast('Please enter your username and password.', 'error');
       return;
     }
 
@@ -250,7 +238,7 @@ export default function AuthScreen({
         });
         const result = await response.json();
         if (!response.ok || !result?.success) {
-          toast(result?.message || t('Sayop nga username o password.', 'Invalid credentials.'), 'error');
+          toast(result?.message || 'Invalid credentials.', 'error');
           return;
         }
         if (result.challengeToken) {
@@ -332,16 +320,13 @@ export default function AuthScreen({
         );
         return;
       }
-      toast(t('Sayop nga username o password.', 'Invalid credentials.'), 'error');
+      toast('Invalid credentials.', 'error');
       return;
     }
 
     if (!matchedUser.isApproved) {
       toast(
-        t(
-          `Ang imong account nagpaabot pa sa pag-aprobar ni ${resolvedPresidentName}.`,
-          `Your account is awaiting approval from ${resolvedPresidentName}.`
-        ),
+        `Your account is awaiting approval from ${resolvedPresidentName}.`,
         'warning'
       );
       return;
@@ -371,13 +356,13 @@ export default function AuthScreen({
     }
 
     onLogin(matchedUser, password);
-    toast(t(`Maayong pagbalik, ${matchedUser.name}!`, `Welcome back, ${matchedUser.name}!`), 'success');
+    toast(`Welcome back, ${matchedUser.name}!`, 'success');
   };
 
   const handleMfaSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!authChallenge || !/^\d{6}$/.test(mfaCode)) {
-      toast(t('Isulod ang 6-digit nga authenticator code.', 'Enter the current 6-digit authenticator code.'), 'error');
+      toast('Enter the current 6-digit authenticator code.', 'error');
       return;
     }
     if (authChallenge.token.startsWith('offline-') && pendingOfflineUser) {
@@ -431,11 +416,11 @@ export default function AuthScreen({
   const handleResetRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetUsername.trim()) {
-      toast(t('Palihug isulod ang imong username.', 'Please enter your username.'), 'error');
+      toast('Please enter your username.', 'error');
       return;
     }
     if (!resetSitio) {
-      toast(t('Palihug pilia ang imong Sitio para sa beripikasyon.', 'Please select your Sitio for verification.'), 'error');
+      toast('Please select your Sitio for verification.', 'error');
       return;
     }
 
@@ -450,7 +435,7 @@ export default function AuthScreen({
         setIsSubmittingReset(false);
       }
     } else {
-      toast(t('Dili pa magamit ang password reset request.', 'Password reset requests are unavailable right now.'), 'error');
+      toast('Password reset requests are unavailable right now.', 'error');
     }
   };
 
@@ -477,7 +462,7 @@ export default function AuthScreen({
                 </div>
                 <div className="min-w-0 text-left">
                   <h1 className="font-display text-lg md:text-2xl font-bold text-white leading-tight truncate">
-                    {t('Farmer Access Portal', 'Farmer Access Portal')}
+                    Farmer Access Portal
                   </h1>
                 </div>
               </div>
@@ -486,7 +471,7 @@ export default function AuthScreen({
                 <button
                   type="button"
                   onClick={onBackToGuest}
-                  aria-label={t('Balik sa publiko nga portal', 'Back to public portal')}
+                  aria-label="Back to public portal"
                   className="md:hidden min-w-11 min-h-11 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                 >
                   <X className="w-5 h-5" aria-hidden="true" />
@@ -501,39 +486,27 @@ export default function AuthScreen({
                 <span>FAMS — Farmers Association Management System</span>
               </div>
               <p className="text-sm text-[#E5F6EA] leading-relaxed">
-                {t(
-                  'Opisyal nga sistema sa Alegria Farmers Association para sa mga opisyales ug miyembro sa upat ka sitio.',
-                  'Official management portal for Alegria Farmers Association officers and members across all four sitios.'
-                )}
+                Official management portal for Alegria Farmers Association officers and members across all four sitios.
               </p>
             </div>
 
             <div className="space-y-2.5 text-left text-sm text-white">
               <div className="glass-feature">
                 <span>
-                  <strong className="font-extrabold text-[#FFF0C2]">{t('Dali nga pagsulod:', 'Quick sign in:')}</strong>{' '}
-                  {t(
-                    'Isulod ang imong username ug password aron makasulod sa imong dashboard.',
-                    'Enter your username and password to open your member or officer dashboard.'
-                  )}
+                  <strong className="font-extrabold text-[#FFF0C2]">Quick sign in:</strong>{' '}
+                  Enter your username and password to open your member or officer dashboard.
                 </span>
               </div>
               <div className="glass-feature">
                 <span>
-                  <strong className="font-extrabold text-[#FFF0C2]">{t('Seguridad sa account:', 'Verified access:')}</strong>{' '}
-                  {t(
-                    'Tanang miyembro ug opisyales gi-aprobahan sa asosasyon sa dili pa makagamit sa sistema.',
-                    'All officers and members are verified and approved before accessing association records.'
-                  )}
+                  <strong className="font-extrabold text-[#FFF0C2]">Verified access:</strong>{' '}
+                  All officers and members are verified and approved before accessing association records.
                 </span>
               </div>
               <div className="glass-feature">
                 <span>
-                  <strong className="font-extrabold text-[#FFF0C2]">{t('Pagparehistro:', 'Member enrollment:')}</strong>{' '}
-                  {t(
-                    'Ang mga bag-ong mag-uuma iparehistro sa Kalihim ug hatagan og login slip.',
-                    'Farmers are enrolled by the Secretary and receive their printed login slip.'
-                  )}
+                  <strong className="font-extrabold text-[#FFF0C2]">Member enrollment:</strong>{' '}
+                  Farmers are enrolled by the Secretary and receive their printed login slip.
                 </span>
               </div>
             </div>
@@ -547,12 +520,12 @@ export default function AuthScreen({
               <div>
                 <h2 className="font-display text-lg sm:text-xl font-bold text-[#1B4332]">
                   {showSelfRegister
-                    ? t('Pagparehistro sa Bag-ong Miyembro', 'New Farmer Member Self-Registration')
+                    ? 'New Farmer Member Self-Registration'
                     : showResetForm
-                      ? t('Hangyo sa Bag-ong Password', 'Password Reset Request')
+                      ? 'Password Reset Request'
                       : authChallenge
-                        ? t('Two-Factor Verification', 'Two-Factor Verification')
-                        : t('Pagsulod sa Account', 'Sign In to FAMS')}
+                        ? 'Two-Factor Verification'
+                        : 'Sign In to FAMS'}
                 </h2>
               </div>
             </div>
@@ -561,19 +534,16 @@ export default function AuthScreen({
               <form onSubmit={handleSelfRegisterSubmit} autoComplete="off" className="space-y-3.5 animate-fade-in text-left max-h-[70vh] overflow-y-auto pr-1">
                 <div className="dim-card-mint rounded-2xl p-3.5 text-xs text-[#1B4332] space-y-1">
                   <strong className="font-extrabold block">
-                    {t('2-Step Onboarding Process:', '2-Step Member Onboarding:')}
+                    2-Step Member Onboarding:
                   </strong>
-                  <p className="text-[#354B40]">
-                    {t(
-                      '1. Kompletuha kini nga porma aron ma-aprobahan sa Secretary.\n2. Bayri ang Membership Fee ngadto sa Treasurer aron ma-aktibo ang imong account.',
-                      '1. Fill up this form for Secretary review & approval.\n2. Settle your Membership Fee with the Treasurer to activate your membership.'
-                    )}
+                  <p className="text-[#354B40] whitespace-pre-line">
+                    {'1. Fill up this form for Secretary review & approval.\n2. Settle your Membership Fee with the Treasurer to activate your membership.'}
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Unang Ngalan (First Name)', 'First Name')} *</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">First Name *</label>
                     <input
                       type="text"
                       autoComplete="off"
@@ -584,7 +554,7 @@ export default function AuthScreen({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Tunga nga Ngalan (M.I.)', 'Middle Name')}</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">Middle Name</label>
                     <input
                       type="text"
                       autoComplete="off"
@@ -594,7 +564,7 @@ export default function AuthScreen({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Apelyido (Surname)', 'Surname')} *</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">Surname *</label>
                     <input
                       type="text"
                       autoComplete="off"
@@ -608,7 +578,7 @@ export default function AuthScreen({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Sitio / Lokasyon sa Uma', 'Sitio / Farm Location')} *</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">Sitio / Farm Location *</label>
                     <select
                       value={regSitio}
                       onChange={(e) => setRegSitio(e.target.value)}
@@ -620,7 +590,7 @@ export default function AuthScreen({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Numero sa Telepono', 'Contact Number')}</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">Contact Number</label>
                     <input
                       type="text"
                       value={regContact}
@@ -632,7 +602,7 @@ export default function AuthScreen({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Sekso (Gender)', 'Gender')}</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">Gender</label>
                     <select
                       value={regGender}
                       onChange={(e) => setRegGender(e.target.value as 'Male' | 'Female' | 'Other')}
@@ -644,7 +614,7 @@ export default function AuthScreen({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Petsa sa Pagkatawo (Birth Date)', 'Birth Date')}</label>
+                    <label className="block text-xs font-bold text-[#1B4332] mb-1">Birth Date</label>
                     <input
                       type="date"
                       value={regBirthDate}
@@ -661,7 +631,7 @@ export default function AuthScreen({
                       checked={regIsRsbsa}
                       onChange={(e) => setRegIsRsbsa(e.target.checked)}
                     />
-                    <span>{t('Rehistrado sa RSBSA (DA Registry)', 'Registered in RSBSA (DA Registry)')}</span>
+                    <span>Registered in RSBSA (DA Registry)</span>
                   </label>
                   {regIsRsbsa && (
                     <input
@@ -674,7 +644,7 @@ export default function AuthScreen({
                 </div>
 
                 <div>
-                  <span className="block text-xs font-bold text-[#1B4332] mb-1">{t('Mga Tanom ug Hayop (Primary Crops / Livestock)', 'Primary Crops & Livestock')}</span>
+                  <span className="block text-xs font-bold text-[#1B4332] mb-1">Primary Crops &amp; Livestock</span>
                   <div className="grid grid-cols-2 gap-1.5 bg-[#FAF8F5] p-2.5 rounded-xl border border-[#D5CFC1]">
                     {SELF_REG_CROPS.map((crop) => (
                       <label key={crop} className="flex items-center gap-1.5 text-xs font-semibold text-[#1B4332] cursor-pointer">
@@ -694,21 +664,22 @@ export default function AuthScreen({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-[#E3EFE6]">
-                  <div>
-                    <label className="block text-xs font-bold text-[#1B4332] mb-1">{t('Gipili nga Username', 'Desired Username')} *</label>
+                  <div className="min-w-0">
+                    <label htmlFor="register-username" className="flex h-5 items-center text-xs font-bold text-[#1B4332] mb-1">Desired Username *</label>
                     <input
+                      id="register-username"
                       type="text"
                       name="register-username"
                       autoComplete="off"
                       required
                       value={regUsername}
                       onChange={(e) => setRegUsername(e.target.value)}
-                      className="form-input px-3 py-2 text-sm font-mono font-semibold"
+                      className="form-input min-w-0 px-3 py-2 text-sm font-mono font-semibold"
                     />
                   </div>
-                  <div>
-                    <div className="flex justify-between items-center mb-1">
-                      <label className="block text-xs font-bold text-[#1B4332]">{t('Password (12+ chars)', 'Password (12+ chars)')} *</label>
+                  <div className="min-w-0">
+                    <div className="flex h-5 justify-between items-center gap-2 mb-1">
+                      <label htmlFor="register-password" className="text-xs font-bold text-[#1B4332]">Password *</label>
                       <button
                         type="button"
                         onClick={() => {
@@ -721,13 +692,14 @@ export default function AuthScreen({
                     </div>
                     <div className="relative">
                       <input
+                        id="register-password"
                         type={showRegPassword ? 'text' : 'password'}
                         name="register-password"
                         autoComplete="new-password"
                         required
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
-                        className="form-input pl-3 pr-9 py-2 text-sm font-mono font-semibold"
+                        className="form-input min-w-0 pl-3 pr-9 py-2 text-sm font-mono font-semibold"
                       />
                       <button
                         type="button"
@@ -746,7 +718,7 @@ export default function AuthScreen({
                     onClick={() => setShowSelfRegister(false)}
                     className="btn-bevel-secondary py-2.5 px-4 rounded-xl font-extrabold text-sm cursor-pointer text-center"
                   >
-                    {t('Balik sa Login', 'Back to Login')}
+                    Back to Login
                   </button>
                   <button
                     type="submit"
@@ -754,7 +726,7 @@ export default function AuthScreen({
                     className="btn-bevel-forest py-2.5 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <UserPlus className="w-4 h-4 shrink-0" />
-                    <span>{isSubmittingRegister ? t('Nagpadala...', 'Submitting...') : t('Isumite ang Rehistrasyon', 'Submit Registration')}</span>
+                    <span>{isSubmittingRegister ? 'Submitting...' : 'Submit Registration'}</span>
                   </button>
                 </div>
               </form>
@@ -764,13 +736,10 @@ export default function AuthScreen({
                   <HelpCircle className="w-5 h-5 text-[#C2410C] shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="text-sm space-y-1">
                     <strong className="font-extrabold block text-[#1B4332]">
-                      {t('Tabang sa Nakalimtan nga Password', 'Forgot Password Assistance')}
+                      Forgot Password Assistance
                     </strong>
                     <p className="leading-relaxed text-[#354B40]">
-                      {t(
-                        `Isulat ang imong username ug pilia ang imong Sitio sa ubos. Ang imong hangyo ipahibalo ngadto kang ${resolvedPresidentName} o sa Kalihim para sa luwas nga pag-reset.`,
-                        `Enter your username and select your Sitio below. Your reset request will be queued for ${resolvedPresidentName} or the Secretary to verify and issue a new login.`
-                      )}
+                      Enter your username and select your Sitio below. Your reset request will be queued for {resolvedPresidentName} or the Secretary to verify and issue a new login.
                     </p>
                   </div>
                 </div>
@@ -781,7 +750,7 @@ export default function AuthScreen({
                       htmlFor="reset-username"
                       className="block text-sm font-bold text-[#1B4332]"
                     >
-                      {t('Imong Username', 'Your Username')}
+                      Your Username
                     </label>
                     <div className="relative">
                       <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#455C50] pointer-events-none" aria-hidden="true" />
@@ -803,7 +772,7 @@ export default function AuthScreen({
                       htmlFor="reset-sitio"
                       className="block text-sm font-bold text-[#1B4332]"
                     >
-                      {t('Beripikasyon sa Sitio', 'Sitio Verification')}
+                      Sitio Verification
                     </label>
                     <div className="relative">
                       <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#455C50] pointer-events-none" aria-hidden="true" />
@@ -816,7 +785,7 @@ export default function AuthScreen({
                         className="form-control pl-10 pr-4 py-3 text-base font-semibold"
                       >
                         <option value="">
-                          {t('-- Pilia ang imong Sitio --', '-- Select your Sitio --')}
+                          -- Select your Sitio --
                         </option>
                         {OFFICIAL_ALEGRIA_SITIOS.map((sitio) => (
                           <option key={sitio} value={sitio}>
@@ -833,7 +802,7 @@ export default function AuthScreen({
                       onClick={() => setShowResetForm(false)}
                       className="btn-bevel-secondary py-3 px-4 rounded-xl font-extrabold text-sm cursor-pointer text-center"
                     >
-                      {t('Kanselahon', 'Cancel')}
+                      Cancel
                     </button>
                     <button
                       type="submit"
@@ -841,7 +810,7 @@ export default function AuthScreen({
                       className="btn-bevel-terracotta py-3 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>{isSubmittingReset ? t('Nagpadala...', 'Sending...') : t('Ipadala Hangyo', 'Send Request')}</span>
+                      <span>{isSubmittingReset ? 'Sending...' : 'Send Request'}</span>
                     </button>
                   </div>
                 </form>
@@ -851,18 +820,15 @@ export default function AuthScreen({
                 <div className="dim-card-mint rounded-2xl p-4 text-sm text-[#1B4332]">
                   <h3 className="font-extrabold text-base">
                     {authChallenge.setup
-                      ? t('I-setup ang Authenticator 2FA', 'Set up authenticator MFA')
-                      : t('Kumpirmaha ang Authenticator Code', 'Verify authenticator code')}
+                      ? 'Set up authenticator MFA'
+                      : 'Verify authenticator code'}
                   </h3>
                   <p className="mt-1 text-sm leading-relaxed text-[#354B40]">
                     {authChallenge.setup
                       ? authChallenge.secret
-                        ? t(
-                          'Idugang kini nga account sa authenticator app ug isulod ang 6-digit code.',
-                          'Add this account to an authenticator app, then enter the current 6-digit code to complete setup.'
-                        )
+                        ? 'Add this account to an authenticator app, then enter the current 6-digit code to complete setup.'
                         : 'This account must first enroll an authenticator. Ask the President or Secretary to issue a fresh setup key from the officer console, then enter the current 6-digit code.'
-                      : t('Isulod ang kasamtangang 6-digit code gikan sa imong authenticator app.', 'Enter the current 6-digit code from your authenticator app.')}
+                      : 'Enter the current 6-digit code from your authenticator app.'}
                   </p>
                   {authChallenge.secret && (
                     <div className="mt-3 space-y-2 rounded-xl border border-[#D5CFC1] bg-white p-3">
@@ -882,7 +848,7 @@ export default function AuthScreen({
 
                 <div className="space-y-1.5">
                   <label htmlFor="mfa-code" className="block text-sm font-bold text-[#1B4332]">
-                    {t('6-digit nga code', '6-digit code')}
+                    6-digit code
                   </label>
                   <input
                     id="mfa-code"
@@ -904,10 +870,10 @@ export default function AuthScreen({
                     onClick={() => { setAuthChallenge(null); setMfaCode(''); }}
                     className="btn-bevel-secondary py-3 px-4 rounded-xl text-sm font-extrabold cursor-pointer"
                   >
-                    {t('Kanselahon', 'Cancel')}
+                    Cancel
                   </button>
                   <button type="submit" className="btn-bevel-forest py-3 px-4 rounded-xl text-sm font-extrabold cursor-pointer">
-                    {authChallenge.setup ? t('I-enable ug Sulod', 'Enable & Continue') : t('Kumpirmaha', 'Verify & Sign In')}
+                    {authChallenge.setup ? 'Enable & Continue' : 'Verify & Sign In'}
                   </button>
                 </div>
               </form>
@@ -919,7 +885,7 @@ export default function AuthScreen({
                       htmlFor="login-username"
                       className="block text-sm font-bold text-[#1B4332]"
                     >
-                      {t('Username', 'Username')}
+                      Username
                     </label>
                     <div className="relative">
                       <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#455C50] pointer-events-none" aria-hidden="true" />
@@ -942,14 +908,14 @@ export default function AuthScreen({
                         htmlFor="login-password"
                         className="block text-sm font-bold text-[#1B4332]"
                       >
-                        {t('Password', 'Password')}
+                        Password
                       </label>
                       <button
                         type="button"
                         onClick={() => setShowResetForm(true)}
                         className="text-sm font-bold text-[#C2410C] hover:underline cursor-pointer px-1"
                       >
-                        {t('Nakalimot sa password?', 'Forgot password?')}
+                        Forgot password?
                       </button>
                     </div>
                     <div className="relative">
@@ -967,7 +933,7 @@ export default function AuthScreen({
                       <button
                         type="button"
                         onClick={() => setShowPassword(prev => !prev)}
-                        aria-label={showPassword ? t('Tagoa ang password', 'Hide password') : t('Ipakita ang password', 'Show password')}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
                         className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-10 min-h-10 flex items-center justify-center rounded-lg text-[#455C50] hover:text-[#1B4332] cursor-pointer"
                       >
                         {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
@@ -979,7 +945,7 @@ export default function AuthScreen({
                     type="submit"
                     className="btn-bevel-forest w-full py-3.5 rounded-xl font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer mt-2"
                   >
-                    <span>{t('Pagsulod (Log In)', 'Log In')}</span>
+                    <span>Log In</span>
                     <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                   </button>
 
@@ -993,7 +959,7 @@ export default function AuthScreen({
                       className="btn-bevel-secondary w-full py-3 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <UserPlus className="w-4 h-4 text-[#1B4332] shrink-0" aria-hidden="true" />
-                      <span>{t('Unang Setup: Paghimo og Admin / President Account', 'First-Time Setup: Create Admin / President Account')}</span>
+                      <span>First-Time Setup: Create Admin / President Account</span>
                     </button>
                   )}
 
@@ -1003,12 +969,12 @@ export default function AuthScreen({
                       onClick={onBackToGuest}
                       className="btn-bevel-secondary w-full py-3 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      <span>{t('Balik sa Publiko nga Portal', 'Back to Public Portal')}</span>
+                      <span>Back to Public Portal</span>
                     </button>
                   )}
 
                   <p className="text-center text-sm text-[#455C50] font-medium pt-1">
-                    {t('Gusto mahimong miyembro?', 'Want to be a member?')}{' '}
+                    Want to be a member?{' '}
                     <button
                       type="button"
                       id="member-self-register-btn"
@@ -1028,7 +994,7 @@ export default function AuthScreen({
                       }}
                       className="font-extrabold text-[#1B4332] hover:text-[#2D6A4F] underline underline-offset-4 cursor-pointer"
                     >
-                      {t('Magparehistro dinhi', 'Sign up here')}
+                      Sign up here
                     </button>
                   </p>
                 </form>
@@ -1049,10 +1015,7 @@ export default function AuthScreen({
                       </button>
                     </div>
                     <p className="text-xs text-[#354B40] leading-relaxed">
-                      {t(
-                        'Walay nakit-an nga President/Admin account sa database. Paghimo og initial Admin account aron makadugang sa mga opisyal ug makabuhat og turnover.',
-                        'No President/Admin account was found in the database. Create the initial administrator account to provision officers.'
-                      )}
+                      No President/Admin account was found in the database. Create the initial administrator account to provision officers.
                     </p>
                     <div className="space-y-2.5">
                       <div>
@@ -1138,10 +1101,7 @@ export default function AuthScreen({
           </div>
 
           <div className="text-center text-xs text-[#455C50] font-semibold mt-6 border-t border-[#E3EFE6] pt-3">
-            {t(
-              'FAMS — Farmers Association Management System • AFA v1.1',
-              'FAMS — Farmers Association Management System • AFA v1.1'
-            )}
+            FAMS — Farmers Association Management System • AFA v1.1
           </div>
         </div>
       </div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { IgpExpense, IgpLivestockInventory, IgpSale } from '../types';
-import { deriveIgpLivestockInventory, getIgpInventoryStageCount, getIgpInventoryTotal } from './igpInventory';
+import { IgpExpense, IgpLivestockInventory, IgpSale, LivestockMortalityLog } from '../types';
+import { deriveIgpLivestockInventory, getIgpInventoryStageCount, getIgpInventoryTotal, getIgpMortalityCount } from './igpInventory';
 
 const inventory: IgpLivestockInventory[] = [
   { produce: 'Swine Raising', openingCount: 5, stageBreakdown: { Fattening: 5 } },
@@ -116,5 +116,45 @@ describe('per-produce IGP inventory', () => {
     expect(getIgpInventoryStageCount('Swine Raising', ['Fattening'], derived, mixedExpenses, mixedSales)).toBe(7);
     expect(getIgpInventoryTotal('Swine Raising', derived, mixedExpenses, mixedSales)).toBe(7);
     expect(getIgpInventoryStageCount('RTL Chickens', ['RTL'], derived, mixedExpenses, mixedSales)).toBe(50);
+  });
+
+  it('automatically deducts recorded chicken and livestock mortalities from live headcount', () => {
+    const poultryExpenses: IgpExpense[] = [{
+      id: 'exp-rtl',
+      produce: 'RTL Chickens',
+      stage: 'RTL',
+      category: 'RTL Pullets Stock',
+      quantity: 50,
+      description: 'Initial pullets',
+      amount: 25000,
+      date: '2026-03-01',
+      recordedBy: 'Treasurer'
+    }];
+    const mortalities: LivestockMortalityLog[] = [
+      {
+        id: 'mort-1',
+        produce: 'RTL Chickens',
+        stage: 'RTL',
+        date: '2026-03-10',
+        quantity: 3,
+        cause: 'Heat Stress',
+        notes: 'Found in coop 2',
+        recordedBy: 'Caretaker'
+      },
+      {
+        id: 'mort-2',
+        produce: 'RTL Chickens',
+        stage: 'RTL',
+        date: '2026-03-12',
+        quantity: 2,
+        cause: 'Illness / Disease',
+        recordedBy: 'Auditor'
+      }
+    ];
+
+    const derived = deriveIgpLivestockInventory(poultryExpenses, [], undefined, mortalities);
+    expect(derived).toEqual([{ produce: 'RTL Chickens', stageBreakdown: { RTL: 45 } }]);
+    expect(getIgpInventoryStageCount('RTL Chickens', ['RTL'], derived, poultryExpenses, [], undefined, mortalities)).toBe(45);
+    expect(getIgpMortalityCount('RTL Chickens', mortalities, ['RTL'])).toBe(5);
   });
 });

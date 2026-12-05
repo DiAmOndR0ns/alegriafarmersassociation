@@ -17,6 +17,7 @@ describe('image attachment validation', () => {
     expect(hasAttachedImage(undefined)).toBe(false);
     expect(hasAttachedImage('javascript:alert(1)')).toBe(false);
     expect(hasAttachedImage('data:text/html;base64,PHNjcmlwdD4=')).toBe(false);
+    expect(hasAttachedImage('data:image/svg+xml;base64,PHN2Zy8+')).toBe(false);
     expect(hasAttachedImage('/assets/../etc/passwd.png')).toBe(false);
     expect(safeImageUrl('/assets/../etc/passwd.png')).toBeNull();
   });

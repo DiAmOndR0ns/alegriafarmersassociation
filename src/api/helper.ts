@@ -26,14 +26,16 @@ export function sendResponse(res: any, statusCode: number, data: any) {
 }
 
 export async function parseRequestBody(req: any): Promise<any> {
-  const maxBytes = 1024 * 1024;
+  // Stay safely below Vercel's 4.5 MiB serverless function payload ceiling while
+  // giving sync pushes with receipt/product/avatar photos plenty of headroom.
+  const maxBytes = 4 * 1024 * 1024;
   if (req.body !== undefined && req.body !== null) {
     const body = req.body;
     const byteLength = typeof body === 'string'
       ? Buffer.byteLength(body, 'utf8')
       : Buffer.byteLength(JSON.stringify(body), 'utf8');
     if (byteLength > maxBytes) {
-      const error: any = new Error('Request body exceeds the 1 MiB limit.');
+      const error: any = new Error('Request body exceeds the 4 MiB limit.');
       error.statusCode = 413;
       throw error;
     }
@@ -58,7 +60,7 @@ export async function parseRequestBody(req: any): Promise<any> {
       size += Buffer.byteLength(text, 'utf8');
       if (size > maxBytes) {
         settled = true;
-        const error: any = new Error('Request body exceeds the 1 MiB limit.');
+        const error: any = new Error('Request body exceeds the 4 MiB limit.');
         error.statusCode = 413;
         reject(error);
         req.destroy(error);

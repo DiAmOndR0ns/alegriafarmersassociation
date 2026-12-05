@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { EggHarvestLog, IgpLivestockInventory, IgpSale } from '../types';
+import { EggHarvestLog, EggSize, FundChannel, IgpLivestockInventory, IgpProjectHandler, IgpSale, LivestockMortalityLog } from '../types';
 import {
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
@@ -16,8 +16,20 @@ import {
   computeReceiptFingerprint,
   deriveAuditStage
 } from '../utils/financialAudit';
-import { getInitialFund } from '../utils/fundBalance';
+import { getInitialFund, normalizeFundChannel } from '../utils/fundBalance';
 import { cleanDateString, cleanNumber, cleanText, cleanTextList, safeImageUrl } from './sanitize';
+
+function cleanOptionalSignedNumber(value: unknown, max = 1_000_000_000): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(Math.max(parsed, -max), max);
+}
+
+function cleanOptionalFundChannel(value: unknown): FundChannel | null {
+  if (value === undefined || value === null || value === '') return null;
+  return normalizeFundChannel(value);
+}
 
 /** Audit states a ledger row may carry. */
 const AUDITED_STATUSES: readonly string[] = ['Unaudited', 'Audited', 'Flagged'];
@@ -41,32 +53,13 @@ const PgPool = (pg as any)?.Pool || (pg as any)?.default?.Pool || (pg as any)?.d
 let poolInstance: pg.Pool | null = null;
 let lastUsedConnectionString: string | null = null;
 
-// Pools are cached per connection string so that a changed DATABASE_URL never
-// forces us to end a pool that in-flight requests are still using. The previous
-// single-slot cache called poolInstance.end() whenever the URL changed, which
-// could tear down a pool mid-query under concurrent serverless invocations.
+// Pools are cached per connection string and kept alive for the lifetime of the
+// serverless container. pg.Pool already closes idle TCP connections after
+// `idleTimeoutMillis` and lets Node exit cleanly via `allowExitOnIdle: true`.
+// Never call `pool.end()` from an idle timer: under serverless freeze/thaw, a
+// timer can fire right as a new invocation acquires the cached pool, causing
+// "Cannot use a pool after calling end on the pool".
 const poolCache = new Map<string, pg.Pool>();
-const poolIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-const POOL_IDLE_TTL_MS = 60_000;
-
-function scheduleIdleEviction(connectionString: string) {
-  const existing = poolIdleTimers.get(connectionString);
-  if (existing) clearTimeout(existing);
-
-  const timer = setTimeout(() => {
-    poolIdleTimers.delete(connectionString);
-    const cached = poolCache.get(connectionString);
-    if (!cached) return;
-    poolCache.delete(connectionString);
-    // Safe to end here: the pool sat idle for the whole TTL, so no request is using it.
-    cached.end().catch(() => { });
-  }, POOL_IDLE_TTL_MS);
-
-  // Don't keep a Node process alive just for pool cleanup.
-  if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
-  poolIdleTimers.set(connectionString, timer);
-}
 export const DATABASE_URL_ERROR = 'DATABASE_URL must point at the hosted Supabase PostgreSQL project.';
 
 /** True when the URL targets a loopback host, i.e. a local database instead of Supabase. */
@@ -168,11 +161,13 @@ export function getPool(): pg.Pool {
   // Reuse the cached pool for this connection string and keep it alive: ending a
   // pool here could abort queries other concurrent requests are still running.
   const cached = poolCache.get(connectionString);
-  if (cached) {
-    scheduleIdleEviction(connectionString);
+  if (cached && !(cached as any).ending && !(cached as any).ended) {
     poolInstance = cached;
     lastUsedConnectionString = connectionString;
     return cached;
+  }
+  if (cached) {
+    poolCache.delete(connectionString);
   }
 
   // Supabase's pooler may present a self-signed certificate chain. Keep TLS
@@ -182,6 +177,7 @@ export function getPool(): pg.Pool {
     ssl: getDatabaseSslOptions(),
     connectionTimeoutMillis: 7000,
     idleTimeoutMillis: 10000,
+    allowExitOnIdle: true,
     max: 6,
   });
 
@@ -190,15 +186,981 @@ export function getPool(): pg.Pool {
   });
 
   poolCache.set(connectionString, pool);
-  scheduleIdleEviction(connectionString);
   poolInstance = pool;
   lastUsedConnectionString = connectionString;
 
   return pool;
 }
 
-export async function runSchemaMigrations(client: pg.PoolClient) {
-  const statements = [
+export const EGG_GRADE_CODE_BY_SIZE: Readonly<Record<EggSize, string>> = {
+  'Small': 'small',
+  'Medium': 'medium',
+  'Large': 'large',
+  'Extra Large (XL)': 'xl',
+  'Jumbo': 'jumbo',
+  'Cracked / Slightly Broken': 'cracked'
+};
+
+export const EGG_SIZE_BY_GRADE_CODE: Readonly<Record<string, EggSize>> = {
+  small: 'Small',
+  medium: 'Medium',
+  large: 'Large',
+  xl: 'Extra Large (XL)',
+  jumbo: 'Jumbo',
+  cracked: 'Cracked / Slightly Broken'
+};
+
+export function eggSizeToGradeCode(size: unknown): string | null {
+  const normalized = normalizeEggSize(size);
+  return normalized ? EGG_GRADE_CODE_BY_SIZE[normalized] : null;
+}
+
+export function gradeCodeToEggSize(code: unknown): EggSize | undefined {
+  if (typeof code !== 'string') return undefined;
+  const key = code.trim().toLowerCase();
+  return EGG_SIZE_BY_GRADE_CODE[key] || normalizeEggSize(code);
+}
+
+export function inferIgpProjectType(name: string): string {
+  const lower = (name || '').toLowerCase();
+  if (/poultry|rtl|manok|chicken|egg|layer/.test(lower)) return 'poultry';
+  if (/swine|hog|baboy|pig/.test(lower)) return 'swine';
+  if (/cattle|baka/.test(lower)) return 'cattle';
+  if (/goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish/.test(lower)) return 'livestock';
+  if (/rental|lingkoranan|sako/.test(lower)) return 'rental';
+  if (/corn|rice|palay|vegetable|crop|coconut|banana|coffee|cacao|cassava|ginger|farm/.test(lower)) return 'crop';
+  return 'other';
+}
+
+export function igpProjectIdForName(name: string): string {
+  const slug = (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `igp-${(slug || 'project').slice(0, 88)}`;
+}
+
+/**
+ * 3NF normalized lookup tables, parent/child tables, referential constraints,
+ * idempotent backfills from existing production rows, and derived SQL views.
+ * Executed at the end of both `runSchemaMigrations` and `initDatabaseSchema`.
+ */
+const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
+  // Flush any deferred FK trigger events immediately so subsequent ALTER TABLE
+  // statements in the same migration transaction never fail with SQLSTATE 55006.
+  `SET CONSTRAINTS ALL IMMEDIATE;`,
+
+  // 1. Lookup tables: fund custody channels & egg grades
+  `CREATE TABLE IF NOT EXISTS fund_channels(
+    code VARCHAR(30) PRIMARY KEY,
+    label VARCHAR(60) NOT NULL
+  );`,
+  `INSERT INTO fund_channels(code, label) VALUES
+    ('fcct', 'Savings Deposit (FCCT)'),
+    ('cash', 'Cash on Hand'),
+    ('collectibles', 'Collectibles')
+  ON CONFLICT (code) DO UPDATE SET label = EXCLUDED.label;`,
+
+  `CREATE TABLE IF NOT EXISTS egg_grades(
+    code VARCHAR(30) PRIMARY KEY,
+    label VARCHAR(60) UNIQUE NOT NULL,
+    short_label VARCHAR(20) NOT NULL,
+    is_discounted BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );`,
+  `INSERT INTO egg_grades(code, label, short_label, is_discounted, sort_order) VALUES
+    ('small', 'Small', 'S', FALSE, 1),
+    ('medium', 'Medium', 'M', FALSE, 2),
+    ('large', 'Large', 'L', FALSE, 3),
+    ('xl', 'Extra Large (XL)', 'XL', FALSE, 4),
+    ('jumbo', 'Jumbo', 'Jumbo', FALSE, 5),
+    ('cracked', 'Cracked / Slightly Broken', 'Cracked', TRUE, 6)
+  ON CONFLICT (code) DO UPDATE SET
+    label = EXCLUDED.label,
+    short_label = EXCLUDED.short_label,
+    is_discounted = EXCLUDED.is_discounted,
+    sort_order = EXCLUDED.sort_order;`,
+
+  // 2. Unified Members (merging pending_members) + Slim Users (auth/role/MFA only) + 1NF child tables
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS registration_status VARCHAR(80) NOT NULL DEFAULT 'Confirmed';`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS approved_by_secretary TEXT;`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS approved_by_secretary_date VARCHAR(50);`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS affiliations JSONB DEFAULT '[]'::jsonb;`,
+
+  `CREATE TABLE IF NOT EXISTS member_crops(
+    member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    crop_name TEXT NOT NULL,
+    PRIMARY KEY (member_id, crop_name)
+  );`,
+  `CREATE TABLE IF NOT EXISTS member_affiliations(
+    id VARCHAR(100) PRIMARY KEY,
+    member_id VARCHAR(100) NOT NULL,
+    name TEXT NOT NULL,
+    id_number VARCHAR(100),
+    affiliation_type VARCHAR(80)
+  );`,
+  `CREATE INDEX IF NOT EXISTS member_affiliations_member_id_idx ON member_affiliations(member_id);`,
+
+  // Migrate any legacy pending_members rows into unified members table, then drop pending_members.
+  `DO $$
+   BEGIN
+     IF to_regclass('public.pending_members') IS NOT NULL THEN
+       EXECUTE $mig$
+         INSERT INTO members(
+           id, name, farm_location, primary_crops, contact_number, status, joined_date,
+           rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, affiliations,
+           registration_status, approved_by_secretary, approved_by_secretary_date
+         )
+         SELECT
+           pm.id, pm.name, pm.farm_location, pm.primary_crops, pm.contact_number, 'Inactive', pm.joined_date,
+           pm.rsbsa_number, COALESCE(pm.is_rsbsa_registered, FALSE), pm.avatar_url, pm.gender, pm.birth_date,
+           COALESCE(pm.affiliations, '[]'::jsonb),
+           COALESCE(NULLIF(pm.registration_status, ''), 'Pending Secretary Approval'),
+           pm.approved_by_secretary, pm.approved_by_secretary_date
+         FROM pending_members pm
+         WHERE NOT EXISTS (
+           SELECT 1 FROM members m
+           WHERE m.id = pm.id OR lower(trim(m.name)) = lower(trim(pm.name))
+         )
+         ON CONFLICT (id) DO NOTHING;
+
+         DROP TABLE IF EXISTS pending_members;
+       $mig$;
+     END IF;
+   END $$;`,
+
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id VARCHAR(100);`,
+
+  // Migrate every user's profile (including officers!) into members, link users.member_id,
+  // and drop the 10 duplicated farmer profile columns from users so users holds auth/security only.
+  `DO $$
+   BEGIN
+     IF EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'name'
+     ) THEN
+       EXECUTE $mig$
+         UPDATE users u
+         SET member_id = m.id
+         FROM members m
+         WHERE u.member_id IS NULL
+           AND (
+             m.id = u.id
+             OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
+             OR (u.name IS NOT NULL AND trim(u.name) <> '' AND lower(trim(m.name)) = lower(trim(u.name)))
+           );
+
+         INSERT INTO members(
+           id, name, farm_location, primary_crops, contact_number, status, joined_date,
+           member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
+         )
+         SELECT
+           u.id,
+           COALESCE(NULLIF(trim(u.name), ''), u.username),
+           u.farm_location,
+           COALESCE(u.primary_crops, ARRAY[]::TEXT[]),
+           u.contact_number,
+           COALESCE(NULLIF(u.status, ''), 'Active'),
+           u.joined_date,
+           u.member_id_number,
+           u.rsbsa_number,
+           COALESCE(u.is_rsbsa_registered, FALSE),
+           u.avatar_url,
+           CASE WHEN u.is_approved IS FALSE AND lower(replace(u.role, ' ', '_')) = 'member'
+             THEN 'Pending Secretary Approval'
+             ELSE 'Confirmed'
+           END
+         FROM users u
+         WHERE u.member_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.id)
+         ON CONFLICT (id) DO NOTHING;
+
+         UPDATE users u
+         SET member_id = u.id
+         WHERE u.member_id IS NULL
+           AND EXISTS (SELECT 1 FROM members m WHERE m.id = u.id);
+
+         SET CONSTRAINTS ALL IMMEDIATE;
+
+         ALTER TABLE users
+           DROP COLUMN IF EXISTS name,
+           DROP COLUMN IF EXISTS joined_date,
+           DROP COLUMN IF EXISTS farm_location,
+           DROP COLUMN IF EXISTS primary_crops,
+           DROP COLUMN IF EXISTS contact_number,
+           DROP COLUMN IF EXISTS status,
+           DROP COLUMN IF EXISTS avatar_url,
+           DROP COLUMN IF EXISTS member_id_number,
+           DROP COLUMN IF EXISTS rsbsa_number,
+           DROP COLUMN IF EXISTS is_rsbsa_registered;
+       $mig$;
+     END IF;
+   END $$;`,
+
+  // Reclassify unconfirmed non-officer members who were defaulted to 'Confirmed' without a Member ID or paid dues.
+  `UPDATE members m
+   SET
+     registration_status = CASE
+       WHEN EXISTS (
+         SELECT 1 FROM users u
+         WHERE (u.member_id = m.id OR u.id = m.id)
+           AND lower(replace(COALESCE(u.role, ''), ' ', '_')) = 'member'
+           AND u.is_approved IS FALSE
+       ) THEN 'Pending Secretary Approval'
+       ELSE 'Awaiting Treasurer Fee'
+     END,
+     status = 'Inactive'
+   WHERE COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+     AND m.membership_paid_through IS NULL
+     AND (
+       m.member_id_number IS NULL
+       OR trim(m.member_id_number) = ''
+       OR lower(trim(m.member_id_number)) LIKE 'pending%'
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM users u
+       WHERE (u.member_id = m.id OR u.id = m.id)
+         AND lower(replace(COALESCE(u.role, ''), ' ', '_')) <> 'member'
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM membership_payments mp
+       WHERE mp.member_id = m.id
+         AND COALESCE(mp.status, 'Pending') <> 'Voided'
+     );`,
+
+  // Mark all existing non-voided 'Pending' membership dues receipts as 'Verified'
+  // (Treasurer confirms received dues directly; the linked income transaction goes to the Auditor).
+  `UPDATE membership_payments
+   SET
+     status = 'Verified',
+     verified_by = COALESCE(NULLIF(trim(verified_by), ''), NULLIF(trim(recorded_by), ''), 'Treasurer'),
+     verified_date = COALESCE(NULLIF(trim(verified_date), ''), NULLIF(trim(date_paid), ''), to_char(NOW(), 'YYYY-MM-DD'))
+   WHERE COALESCE(status, 'Pending') = 'Pending';`,
+
+  // Backfill any paid member missing an official AFA-YYYY-NNN member_id_number from membership_payments.
+  `UPDATE members m
+   SET member_id_number = mp.member_id_number,
+       registration_status = 'Confirmed',
+       status = CASE
+         WHEN m.status = 'Inactive' AND (m.inactive_reason IS NULL OR m.inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee'))
+           THEN 'Active'
+         ELSE COALESCE(m.status, 'Active')
+       END
+   FROM (
+     SELECT DISTINCT ON (member_id) member_id, member_id_number
+     FROM membership_payments
+     WHERE COALESCE(status, 'Verified') <> 'Voided'
+       AND member_id_number IS NOT NULL
+       AND trim(member_id_number) <> ''
+       AND lower(trim(member_id_number)) NOT LIKE 'pending%'
+     ORDER BY member_id, year DESC, date_paid DESC
+   ) mp
+   WHERE m.id = mp.member_id
+     AND (
+       m.member_id_number IS NULL
+       OR trim(m.member_id_number) = ''
+       OR lower(trim(m.member_id_number)) LIKE 'pending%'
+     );`,
+
+  // Assign the next sequential AFA-<year>-NNN code to any paid member whose ID is still blank/pending in both tables.
+  `DO $$
+   DECLARE
+     rec RECORD;
+     next_seq INTEGER;
+     prefix TEXT;
+     new_code TEXT;
+   BEGIN
+     FOR rec IN
+       SELECT DISTINCT ON (m.id) m.id AS member_id, mp.year AS pay_year
+       FROM members m
+       JOIN membership_payments mp
+         ON mp.member_id = m.id AND COALESCE(mp.status, 'Verified') <> 'Voided'
+       WHERE m.member_id_number IS NULL
+          OR trim(m.member_id_number) = ''
+          OR lower(trim(m.member_id_number)) LIKE 'pending%'
+       ORDER BY m.id, mp.year DESC
+     LOOP
+       prefix := 'AFA-' || rec.pay_year::text || '-';
+       SELECT COALESCE(MAX(
+         CASE
+           WHEN upper(member_id_number) LIKE upper(prefix) || '%'
+            AND regexp_replace(substring(member_id_number FROM length(prefix) + 1), '[^0-9]', '', 'g') <> ''
+           THEN regexp_replace(substring(member_id_number FROM length(prefix) + 1), '[^0-9]', '', 'g')::integer
+           ELSE 0
+         END
+       ), 0) + 1
+       INTO next_seq
+       FROM members;
+
+       new_code := prefix || lpad(next_seq::text, 3, '0');
+       UPDATE members
+       SET member_id_number = new_code,
+           registration_status = 'Confirmed'
+       WHERE id = rec.member_id;
+
+       UPDATE membership_payments
+       SET member_id_number = new_code
+       WHERE member_id = rec.member_id
+         AND (member_id_number IS NULL OR trim(member_id_number) = '' OR lower(trim(member_id_number)) LIKE 'pending%');
+     END LOOP;
+   END $$;`,
+
+  `INSERT INTO member_crops(member_id, crop_name)
+   SELECT m.id, trim(c)
+   FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
+   WHERE trim(c) <> ''
+   ON CONFLICT DO NOTHING;`,
+
+  `INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
+   SELECT
+     COALESCE(NULLIF(trim(elem->>'id'), ''), m.id || '-aff-' || ord::text),
+     m.id,
+     COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)),
+     NULLIF(trim(elem->>'idNumber'), ''),
+     NULLIF(trim(elem->>'type'), '')
+   FROM members m
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(m.affiliations) = 'array' THEN m.affiliations ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+
+  `DELETE FROM member_affiliations ma
+   WHERE NOT EXISTS (SELECT 1 FROM members m WHERE m.id = ma.member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'member_affiliations_member_id_fkey' AND conrelid = 'member_affiliations'::regclass
+     ) THEN
+       ALTER TABLE member_affiliations
+         ADD CONSTRAINT member_affiliations_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+
+  `UPDATE users u
+   SET member_id = NULL
+   WHERE u.member_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'users_member_id_fkey' AND conrelid = 'users'::regclass
+     ) THEN
+       ALTER TABLE users
+         ADD CONSTRAINT users_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS users_member_id_idx ON users(member_id);`,
+
+  // Auto-approve plain member accounts whose linked member profile is Active & Confirmed,
+  // and clean up orphaned plain member accounts whose linked member record was deleted.
+  `UPDATE users u
+   SET is_approved = TRUE
+   FROM members m
+   WHERE lower(replace(u.role, ' ', '_')) = 'member'
+     AND (u.member_id = m.id OR u.id = m.id)
+     AND COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+     AND m.status = 'Active'
+     AND m.member_id_number IS NOT NULL
+     AND trim(m.member_id_number) <> '';`,
+  `DELETE FROM users u
+   WHERE lower(replace(u.role, ' ', '_')) = 'member'
+     AND (u.member_id IS NULL OR NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.member_id));`,
+
+  `CREATE TABLE IF NOT EXISTS user_password_history(
+    id VARCHAR(100) PRIMARY KEY,
+    user_id VARCHAR(100) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    password_hash VARCHAR(255) NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+  `CREATE INDEX IF NOT EXISTS user_password_history_user_id_idx ON user_password_history(user_id);`,
+  `INSERT INTO user_password_history(id, user_id, password_hash, changed_at)
+   SELECT
+     u.id || '-pwd-' || ord::text,
+     u.id,
+     elem->>'hash',
+     CASE
+       WHEN COALESCE(elem->>'changedAt', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+         THEN (elem->>'changedAt')::timestamptz
+       ELSE NOW()
+     END
+   FROM users u
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(u.password_history) = 'array' THEN u.password_history ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE jsonb_typeof(elem) = 'object' AND COALESCE(elem->>'hash', '') <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS meeting_attendance(
+    meeting_id VARCHAR(100) NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    member_id VARCHAR(100) NOT NULL,
+    attendance_status VARCHAR(30) NOT NULL DEFAULT 'Present',
+    PRIMARY KEY (meeting_id, member_id)
+  );`,
+  `CREATE INDEX IF NOT EXISTS meeting_attendance_member_id_idx ON meeting_attendance(member_id);`,
+  `INSERT INTO meeting_attendance(meeting_id, member_id, attendance_status)
+   SELECT
+     mt.id,
+     kv.key,
+     CASE WHEN kv.value IN ('Present', 'Absent', 'Excused') THEN kv.value ELSE 'Present' END
+   FROM meetings mt
+   CROSS JOIN LATERAL jsonb_each_text(
+     CASE WHEN jsonb_typeof(mt.attendance_record) = 'object' THEN mt.attendance_record ELSE '{}'::jsonb END
+   ) AS kv(key, value)
+   WHERE trim(kv.key) <> ''
+   ON CONFLICT (meeting_id, member_id) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS delegation_request_scopes(
+    request_id VARCHAR(100) NOT NULL REFERENCES delegation_requests(id) ON DELETE CASCADE,
+    scope VARCHAR(60) NOT NULL,
+    PRIMARY KEY (request_id, scope)
+  );`,
+  `INSERT INTO delegation_request_scopes(request_id, scope)
+   SELECT
+     dr.id,
+     trim(both '"' FROM elem::text)
+   FROM delegation_requests dr
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(dr.scopes) = 'array' THEN dr.scopes ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT DO NOTHING;`,
+
+  // 3. Finance, Funds, Audits & Membership Dues 3NF child tables + FKs
+  `CREATE TABLE IF NOT EXISTS organization_fund_openings(
+    fund_id VARCHAR(100) NOT NULL REFERENCES organization_funds(id) ON DELETE CASCADE,
+    channel_code VARCHAR(30) NOT NULL REFERENCES fund_channels(code),
+    opening_amount NUMERIC NOT NULL DEFAULT 0,
+    PRIMARY KEY (fund_id, channel_code)
+  );`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'fcct', COALESCE(f.initial_fcct, 0)
+   FROM organization_funds f
+   WHERE f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'cash',
+     CASE
+       WHEN f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+         THEN COALESCE(f.initial_cash, 0)
+       ELSE COALESCE(f.initial_fund, 0)
+     END
+   FROM organization_funds f
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'collectibles', COALESCE(f.initial_collectibles, 0)
+   FROM organization_funds f
+   WHERE f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+
+  `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `UPDATE financial_transactions ft
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE ft.fund_id IS NULL
+     AND ft.fund_source IS NOT NULL
+     AND trim(ft.fund_source) <> ''
+     AND (
+       lower(trim(ft.fund_source)) = lower(trim(f.id))
+       OR lower(trim(ft.fund_source)) = lower(trim(f.code))
+       OR lower(trim(ft.fund_source)) = lower(trim(f.name))
+       OR lower(trim(ft.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+     );`,
+  `UPDATE financial_transactions ft
+   SET fund_id = NULL
+   WHERE ft.fund_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM organization_funds f WHERE f.id = ft.fund_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'financial_transactions_fund_id_fkey' AND conrelid = 'financial_transactions'::regclass
+     ) THEN
+       ALTER TABLE financial_transactions
+         ADD CONSTRAINT financial_transactions_fund_id_fkey
+         FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS financial_transactions_fund_id_idx ON financial_transactions(fund_id);`,
+
+  `CREATE TABLE IF NOT EXISTS financial_audit_receipts(
+    id VARCHAR(100) PRIMARY KEY,
+    audit_id VARCHAR(100) NOT NULL REFERENCES financial_audits(id) ON DELETE CASCADE,
+    receipt_number VARCHAR(100),
+    image_url TEXT NOT NULL,
+    receipt_hash VARCHAR(128),
+    is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    submitted_by TEXT,
+    submitted_date VARCHAR(50)
+  );`,
+  `CREATE INDEX IF NOT EXISTS financial_audit_receipts_audit_id_idx ON financial_audit_receipts(audit_id);`,
+  `INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+   SELECT
+     fa.id || '-primary',
+     fa.id,
+     fa.receipt_number,
+     fa.receipt_image_url,
+     fa.receipt_hash,
+     TRUE,
+     fa.receipt_submitted_by,
+     fa.receipt_submitted_date
+   FROM financial_audits fa
+   WHERE fa.receipt_image_url IS NOT NULL AND trim(fa.receipt_image_url) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+  `INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+   SELECT
+     fa.id || '-extra-' || ord::text,
+     fa.id,
+     fa.receipt_number,
+     trim(both '"' FROM elem::text),
+     NULL,
+     FALSE,
+     fa.receipt_submitted_by,
+     fa.receipt_submitted_date
+   FROM financial_audits fa
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(fa.additional_receipt_urls) = 'array' THEN fa.additional_receipt_urls ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS financial_audit_checklist_items(
+    audit_id VARCHAR(100) NOT NULL REFERENCES financial_audits(id) ON DELETE CASCADE,
+    item_key VARCHAR(100) NOT NULL,
+    is_checked BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (audit_id, item_key)
+  );`,
+  `INSERT INTO financial_audit_checklist_items(audit_id, item_key, is_checked)
+   SELECT
+     fa.id,
+     kv.key,
+     lower(kv.value) = 'true'
+   FROM financial_audits fa
+   CROSS JOIN LATERAL jsonb_each_text(
+     CASE WHEN jsonb_typeof(fa.checklist) = 'object' THEN fa.checklist ELSE '{}'::jsonb END
+   ) AS kv(key, value)
+   WHERE trim(kv.key) <> ''
+   ON CONFLICT (audit_id, item_key) DO NOTHING;`,
+
+  `UPDATE membership_payments mp
+   SET transaction_id = NULL
+   WHERE mp.transaction_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM financial_transactions ft WHERE ft.id = mp.transaction_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'membership_payments_member_id_fkey' AND conrelid = 'membership_payments'::regclass
+     ) THEN
+       ALTER TABLE membership_payments
+         ADD CONSTRAINT membership_payments_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'membership_payments_transaction_id_fkey' AND conrelid = 'membership_payments'::regclass
+     ) THEN
+       ALTER TABLE membership_payments
+         ADD CONSTRAINT membership_payments_transaction_id_fkey
+         FOREIGN KEY (transaction_id) REFERENCES financial_transactions(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS membership_payments_transaction_id_idx ON membership_payments(transaction_id);`,
+
+  `CREATE TABLE IF NOT EXISTS membership_year_roster(
+    year INTEGER NOT NULL REFERENCES membership_year_snapshots(year) ON DELETE CASCADE,
+    member_id VARCHAR(100) NOT NULL,
+    member_name_snapshot TEXT,
+    member_id_number_snapshot VARCHAR(100),
+    farm_location_snapshot TEXT,
+    amount_paid NUMERIC DEFAULT 0,
+    date_paid VARCHAR(50),
+    is_paid BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (year, member_id)
+  );`,
+  `INSERT INTO membership_year_roster(
+     year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid
+   )
+   SELECT
+     s.year,
+     elem->>'memberId',
+     elem->>'name',
+     NULLIF(elem->>'memberIdNumber', ''),
+     elem->>'farmLocation',
+     CASE WHEN COALESCE(elem->>'amountPaid', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (elem->>'amountPaid')::numeric ELSE 0 END,
+     NULLIF(elem->>'datePaid', ''),
+     TRUE
+   FROM membership_year_snapshots s
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(s.listed_members) = 'array' THEN s.listed_members ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE jsonb_typeof(elem) = 'object' AND COALESCE(elem->>'memberId', '') <> ''
+   ON CONFLICT (year, member_id) DO NOTHING;`,
+  `INSERT INTO membership_year_roster(year, member_id, is_paid)
+   SELECT
+     s.year,
+     trim(both '"' FROM elem::text),
+     FALSE
+   FROM membership_year_snapshots s
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(s.unpaid_member_ids) = 'array' THEN s.unpaid_member_ids ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT (year, member_id) DO NOTHING;`,
+
+  // 4. IGP Projects, Closed Years, Egg Harvest Grades & Product Grade Prices (3NF)
+  `CREATE TABLE IF NOT EXISTS igp_projects(
+    id VARCHAR(100) PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    project_type VARCHAR(50) NOT NULL DEFAULT 'other',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
+  );`,
+  `CREATE TABLE IF NOT EXISTS igp_closed_years(
+    year INTEGER PRIMARY KEY
+  );`,
+  `INSERT INTO igp_projects(id, name, project_type, is_active)
+   SELECT DISTINCT
+     'igp-' || left(COALESCE(NULLIF(trim(both '-' FROM regexp_replace(lower(trim(p_name)), '[^a-z0-9]+', '-', 'g')), ''), 'project'), 88),
+     trim(p_name),
+     CASE
+       WHEN lower(p_name) ~ '(poultry|rtl|manok|chicken|egg|layer)' THEN 'poultry'
+       WHEN lower(p_name) ~ '(swine|hog|baboy)' THEN 'swine'
+       WHEN lower(p_name) ~ '(cattle|baka)' THEN 'cattle'
+       WHEN lower(p_name) ~ '(goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish)' THEN 'livestock'
+       WHEN lower(p_name) ~ '(rental|lingkoranan|sako)' THEN 'rental'
+       WHEN lower(p_name) ~ '(corn|rice|palay|vegetable|crop|coconut|banana|coffee|cacao|cassava|ginger|farm)' THEN 'crop'
+       ELSE 'other'
+     END,
+     TRUE
+   FROM (
+     SELECT unnest(COALESCE(produces, ARRAY[]::TEXT[])) AS p_name FROM afa_igp
+     UNION SELECT produce FROM afa_igp_livestocks
+     UNION SELECT produce FROM afa_igp_expenses
+     UNION SELECT produce FROM afa_igp_sales
+     UNION SELECT produce FROM afa_igp_harvests
+     UNION SELECT produce FROM afa_igp_mortalities
+   ) AS all_projects
+   WHERE p_name IS NOT NULL AND trim(p_name) <> ''
+   ON CONFLICT DO NOTHING;`,
+  `INSERT INTO igp_closed_years(year)
+   SELECT DISTINCT y
+   FROM afa_igp, unnest(COALESCE(closed_years, ARRAY[]::INT[])) AS y
+   WHERE y IS NOT NULL
+   ON CONFLICT (year) DO NOTHING;`,
+
+  `ALTER TABLE afa_igp_livestocks ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS egg_grade_code VARCHAR(30);`,
+  `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_mortalities ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+
+  `UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+
+  `UPDATE afa_igp_expenses t
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE t.fund_id IS NULL AND t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+     AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)));`,
+  `UPDATE afa_igp_sales t
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE t.fund_id IS NULL AND t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+     AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)));`,
+  `UPDATE afa_igp_sales t
+   SET egg_grade_code = g.code
+   FROM egg_grades g
+   WHERE t.egg_grade_code IS NULL AND t.egg_size IS NOT NULL
+     AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code);`,
+
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_livestocks_project_id_fkey' AND conrelid = 'afa_igp_livestocks'::regclass) THEN
+       ALTER TABLE afa_igp_livestocks ADD CONSTRAINT afa_igp_livestocks_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_expenses_project_id_fkey' AND conrelid = 'afa_igp_expenses'::regclass) THEN
+       ALTER TABLE afa_igp_expenses ADD CONSTRAINT afa_igp_expenses_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_expenses_fund_id_fkey' AND conrelid = 'afa_igp_expenses'::regclass) THEN
+       ALTER TABLE afa_igp_expenses ADD CONSTRAINT afa_igp_expenses_fund_id_fkey FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_project_id_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_fund_id_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_fund_id_fkey FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_egg_grade_code_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_egg_grade_code_fkey FOREIGN KEY (egg_grade_code) REFERENCES egg_grades(code) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_harvests_project_id_fkey' AND conrelid = 'afa_igp_harvests'::regclass) THEN
+       ALTER TABLE afa_igp_harvests ADD CONSTRAINT afa_igp_harvests_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_mortalities_project_id_fkey' AND conrelid = 'afa_igp_mortalities'::regclass) THEN
+       ALTER TABLE afa_igp_mortalities ADD CONSTRAINT afa_igp_mortalities_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+
+  `CREATE TABLE IF NOT EXISTS igp_project_handlers(
+    id VARCHAR(100) PRIMARY KEY,
+    project_id VARCHAR(100) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    produce TEXT NOT NULL,
+    member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    member_name TEXT NOT NULL,
+    role_label VARCHAR(80),
+    assigned_date VARCHAR(50),
+    status VARCHAR(30) NOT NULL DEFAULT 'Active',
+    assigned_by TEXT,
+    notes TEXT
+  );`,
+  `CREATE INDEX IF NOT EXISTS igp_project_handlers_project_id_idx ON igp_project_handlers(project_id);`,
+  `CREATE INDEX IF NOT EXISTS igp_project_handlers_member_id_idx ON igp_project_handlers(member_id);`,
+  `UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+
+  `CREATE TABLE IF NOT EXISTS afa_igp_harvest_grades(
+    harvest_id VARCHAR(100) NOT NULL REFERENCES afa_igp_harvests(id) ON DELETE CASCADE,
+    grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (harvest_id, grade_code)
+  );`,
+  `INSERT INTO afa_igp_harvest_grades(harvest_id, grade_code, quantity)
+   SELECT h.id, v.grade_code, v.qty
+   FROM afa_igp_harvests h
+   CROSS JOIN LATERAL (
+     VALUES
+       ('small', COALESCE(h.small_count, 0)),
+       ('medium', COALESCE(h.medium_count, 0)),
+       ('large', COALESCE(h.large_count, 0)),
+       ('xl', COALESCE(h.xl_count, 0)),
+       ('jumbo', COALESCE(h.jumbo_count, 0)),
+       ('cracked', COALESCE(h.cracked_count, 0))
+   ) AS v(grade_code, qty)
+   WHERE v.qty > 0
+   ON CONFLICT (harvest_id, grade_code) DO NOTHING;`,
+
+  `CREATE TABLE IF NOT EXISTS product_grade_prices(
+    product_id VARCHAR(100) NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
+    price NUMERIC NOT NULL,
+    PRIMARY KEY (product_id, grade_code)
+  );`,
+  `INSERT INTO product_grade_prices(product_id, grade_code, price)
+   SELECT p.id, v.grade_code, v.grade_price
+   FROM products p
+   CROSS JOIN LATERAL (
+     VALUES
+       ('small', p.small_price),
+       ('medium', p.medium_price),
+       ('large', p.large_price),
+       ('xl', p.xl_price),
+       ('jumbo', p.jumbo_price),
+       ('cracked', p.cracked_price)
+   ) AS v(grade_code, grade_price)
+   WHERE v.grade_price IS NOT NULL AND v.grade_price > 0
+   ON CONFLICT (product_id, grade_code) DO NOTHING;`,
+
+  `ALTER TABLE products ADD COLUMN IF NOT EXISTS seller_member_id VARCHAR(100);`,
+  `UPDATE products p
+   SET seller_member_id = m.id
+   FROM members m
+   WHERE p.seller_member_id IS NULL
+     AND p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
+     AND lower(trim(p.farmer_name)) = lower(trim(m.name));`,
+  `UPDATE products p
+   SET seller_member_id = NULL
+   WHERE p.seller_member_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = p.seller_member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'products_seller_member_id_fkey' AND conrelid = 'products'::regclass
+     ) THEN
+       ALTER TABLE products
+         ADD CONSTRAINT products_seller_member_id_fkey
+         FOREIGN KEY (seller_member_id) REFERENCES members(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS products_seller_member_id_idx ON products(seller_member_id);`,
+
+  // 5. Derived SQL Views (live fund custody balances & livestock headcounts; security_invoker = true for RLS compliance)
+  `CREATE OR REPLACE VIEW v_organization_fund_balances WITH (security_invoker = true) AS
+   WITH openings AS (
+     SELECT
+       fund_id,
+       COALESCE(SUM(CASE WHEN channel_code = 'fcct' THEN opening_amount ELSE 0 END), 0) AS initial_fcct,
+       COALESCE(SUM(CASE WHEN channel_code = 'cash' THEN opening_amount ELSE 0 END), 0) AS initial_cash,
+       COALESCE(SUM(CASE WHEN channel_code = 'collectibles' THEN opening_amount ELSE 0 END), 0) AS initial_collectibles
+     FROM organization_fund_openings
+     GROUP BY fund_id
+   ),
+   tx_deltas AS (
+     SELECT
+       fund_id,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'fcct' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_fcct,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'cash' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_cash,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'collectibles' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_collectibles
+     FROM financial_transactions
+     WHERE fund_id IS NOT NULL
+     GROUP BY fund_id
+   )
+   SELECT
+     f.id AS fund_id,
+     f.name,
+     f.code,
+     COALESCE(o.initial_fcct, 0) AS initial_fcct,
+     COALESCE(o.initial_cash, 0) AS initial_cash,
+     COALESCE(o.initial_collectibles, 0) AS initial_collectibles,
+     (COALESCE(o.initial_fcct, 0) + COALESCE(o.initial_cash, 0) + COALESCE(o.initial_collectibles, 0)) AS initial_fund,
+     (COALESCE(o.initial_fcct, 0) + COALESCE(t.delta_fcct, 0)) AS savings_deposit_fcct,
+     (COALESCE(o.initial_cash, 0) + COALESCE(t.delta_cash, 0)) AS cash_on_hand,
+     (COALESCE(o.initial_collectibles, 0) + COALESCE(t.delta_collectibles, 0)) AS collectibles,
+     (
+       COALESCE(o.initial_fcct, 0) + COALESCE(o.initial_cash, 0) + COALESCE(o.initial_collectibles, 0) +
+       COALESCE(t.delta_fcct, 0) + COALESCE(t.delta_cash, 0) + COALESCE(t.delta_collectibles, 0)
+     ) AS current_balance
+   FROM organization_funds f
+   LEFT JOIN openings o ON o.fund_id = f.id
+   LEFT JOIN tx_deltas t ON t.fund_id = f.id;`,
+
+  `CREATE OR REPLACE VIEW v_igp_livestock_headcounts WITH (security_invoker = true) AS
+   WITH purchases AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, FLOOR(COALESCE(quantity, 0)))), 0)::integer AS purchased
+     FROM afa_igp_expenses
+     WHERE lower(COALESCE(category, '')) ~ '(piglet|stock|calve|cattle|pullet|rtl|bird|chick|livestock|goat|duck)'
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   ),
+   sold AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, FLOOR(COALESCE(quantity, 0)))), 0)::integer AS sold_qty
+     FROM afa_igp_sales
+     WHERE lower(COALESCE(stage, '')) NOT LIKE 'egg%'
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   ),
+   deaths AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, COALESCE(quantity, 0))), 0)::integer AS died_qty
+     FROM afa_igp_mortalities
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   )
+   SELECT
+     COALESCE(p.project_id, s.project_id, d.project_id) AS project_id,
+     COALESCE(p.produce, s.produce, d.produce) AS produce,
+     COALESCE(p.stage, s.stage, d.stage) AS stage,
+     COALESCE(p.purchased, 0) AS purchased,
+     COALESCE(s.sold_qty, 0) AS sold,
+     COALESCE(d.died_qty, 0) AS died,
+     GREATEST(0, COALESCE(p.purchased, 0) - COALESCE(s.sold_qty, 0) - COALESCE(d.died_qty, 0)) AS head_count
+   FROM purchases p
+   FULL OUTER JOIN sold s
+     ON COALESCE(p.project_id, p.produce) = COALESCE(s.project_id, s.produce) AND p.stage = s.stage
+   FULL OUTER JOIN deaths d
+     ON COALESCE(p.project_id, s.project_id, p.produce, s.produce) = COALESCE(d.project_id, d.produce)
+    AND COALESCE(p.stage, s.stage) = d.stage;`,
+
+  // 6. Supabase PostgREST security hardening: enable RLS on normalized tables and
+  // revoke Data API access from `anon` / `authenticated` (all app access goes through Vercel backend)
+  `DO $$
+   DECLARE
+     r TEXT;
+     t TEXT;
+   BEGIN
+     FOREACH t IN ARRAY ARRAY[
+       'schema_meta', 'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+       'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
+       'organization_fund_openings', 'financial_audit_receipts',
+       'financial_audit_checklist_items', 'membership_year_roster',
+       'igp_projects', 'igp_closed_years', 'igp_project_handlers', 'afa_igp_harvest_grades',
+       'product_grade_prices', 'afa_igp_mortalities'
+     ] LOOP
+       IF to_regclass('public.' || t) IS NOT NULL THEN
+         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+       END IF;
+     END LOOP;
+
+     FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+         FOREACH t IN ARRAY ARRAY[
+           'schema_meta', 'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+           'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
+           'organization_fund_openings', 'financial_audit_receipts',
+           'financial_audit_checklist_items', 'membership_year_roster',
+           'igp_projects', 'igp_closed_years', 'igp_project_handlers', 'afa_igp_harvest_grades',
+           'product_grade_prices', 'afa_igp_mortalities',
+           'v_organization_fund_balances', 'v_igp_livestock_headcounts'
+         ] LOOP
+           IF to_regclass('public.' || t) IS NOT NULL THEN
+             EXECUTE format('REVOKE ALL ON public.%I FROM %I', t, r);
+           END IF;
+         END LOOP;
+       END IF;
+     END LOOP;
+   END $$;`
+];
+
+export const CURRENT_SCHEMA_VERSION = '2026-12-04-security-hardening-v8';
+const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
+
+function joinSqlBatch(statements: readonly string[]): string {
+  return statements
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.endsWith(';') ? s : `${s};`))
+    .join('\n');
+}
+
+async function readCurrentSchemaVersion(
+  queryFn: (sql: string, values?: unknown[]) => Promise<any>,
+  options: { insideTransaction?: boolean } = {}
+): Promise<string | null> {
+  try {
+    if (options.insideTransaction) {
+      // Avoid 42P01 inside an open transaction (which would abort the transaction).
+      const existsRes = await queryFn("SELECT to_regclass('public.schema_meta') AS tbl");
+      if (!existsRes?.rows?.[0]?.tbl) return null;
+    }
+    const versionRes = await queryFn(
+      "SELECT value FROM schema_meta WHERE key = 'schema_version' LIMIT 1"
+    );
+    const val = versionRes?.rows?.[0]?.value;
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function runSchemaMigrations(
+  client: pg.PoolClient,
+  options: { failFast?: boolean } = {}
+) {
+  const legacyStatements = [
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS membership_paid_through INTEGER;`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS inactive_reason TEXT;`,
@@ -219,39 +1181,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
          OR trim(inactive_reason) = ''
          OR inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee')
        );`,
-    `UPDATE users u
-       SET status = 'Active',
-           is_approved = TRUE,
-           member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number)
-      FROM members m
-     WHERE lower(replace(u.role, ' ', '_')) = 'member'
-       AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)))
-       AND m.status = 'Active'
-       AND m.member_id_number IS NOT NULL
-       AND trim(m.member_id_number) <> '';`,
-    `CREATE TABLE IF NOT EXISTS pending_members(
-      id VARCHAR(100) PRIMARY KEY,
-      name TEXT NOT NULL,
-      username VARCHAR(100),
-      farm_location TEXT,
-      primary_crops TEXT[],
-      contact_number VARCHAR(50),
-      joined_date VARCHAR(50),
-      rsbsa_number VARCHAR(100),
-      is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-      avatar_url TEXT,
-      gender VARCHAR(20),
-      birth_date VARCHAR(50),
-      affiliations JSONB DEFAULT '[]'::jsonb,
-      registration_status VARCHAR(80) DEFAULT 'Pending Secretary Approval',
-      approved_by_secretary TEXT,
-      approved_by_secretary_date VARCHAR(50)
-    );`,
 
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS rsbsa_number VARCHAR(100);`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_rsbsa_registered BOOLEAN DEFAULT FALSE;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_history JSONB DEFAULT '[]'::jsonb;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;`,
@@ -263,12 +1193,14 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_totp_secret TEXT;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT;`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;`,
     `UPDATE users SET mfa_enabled = TRUE WHERE lower(replace(role, ' ', '_')) = 'president' AND mfa_enabled = FALSE;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
       ON users (lower(replace(role, ' ', '_')))
       WHERE lower(replace(role, ' ', '_')) NOT IN ('member', 'board_member');`,
 
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_source TEXT;`,
+    `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash';`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS activity_id VARCHAR(100);`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS meeting_id VARCHAR(100);`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS audited_status VARCHAR(50) DEFAULT 'Unaudited';`,
@@ -287,6 +1219,9 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approved_by TEXT;`,
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approved_date VARCHAR(50);`,
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approval_remarks TEXT;`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50);`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS archived_by TEXT;`,
     `CREATE TABLE IF NOT EXISTS afa_igp (id VARCHAR(100) PRIMARY KEY, produces TEXT[], closed_years INT[]);`,
     `CREATE TABLE IF NOT EXISTS afa_igp_livestocks (
       produce TEXT NOT NULL,
@@ -464,6 +1399,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS amount NUMERIC; `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS recorded_by TEXT; `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_source TEXT; `,
+    `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30); `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS stage TEXT; `,
     `DO $$
   BEGIN
@@ -503,6 +1439,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
   ); `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS stage TEXT; `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS quantity NUMERIC NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30); `,
     `DO $$
   BEGIN
         IF EXISTS(
@@ -706,6 +1643,17 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS large_count INTEGER NOT NULL DEFAULT 0; `,
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS xl_count INTEGER NOT NULL DEFAULT 0; `,
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS jumbo_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS cracked_count INTEGER NOT NULL DEFAULT 0; `,
+    `CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
+    id VARCHAR(100) PRIMARY KEY,
+    produce TEXT NOT NULL,
+    stage TEXT,
+    date VARCHAR(50),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    cause TEXT,
+    notes TEXT,
+    recorded_by TEXT
+  ); `,
     `DO $$
       BEGIN
         IF EXISTS (
@@ -915,6 +1863,7 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS large_price NUMERIC; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS xl_price NUMERIC; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS jumbo_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS cracked_price NUMERIC; `,
     `DO $$
       BEGIN
         IF EXISTS (
@@ -955,6 +1904,12 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS category TEXT; `,
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS source_origin TEXT; `,
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_fcct NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_cash NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_collectibles NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS savings_deposit_fcct NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS collectibles NUMERIC; `,
     // Legacy databases still carry allocated_amount; newer ones only have initial_fund.
     // Guard the backfill so a missing legacy column cannot fail the whole migration.
     `DO $$
@@ -1042,42 +1997,35 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
             RAISE NOTICE 'Preserving non-empty legacy sync_queue table';
           END IF;
         END IF;
-      END $$; `,
+      END $$; `
+  ];
 
-    // Clean up any pending_members row whose applicant has already been confirmed into `members`.
-    `DELETE FROM pending_members pm
-     WHERE EXISTS (
-       SELECT 1 FROM members m
-       WHERE m.id = pm.id
-          OR lower(trim(m.name)) = lower(trim(pm.name))
-     );`,
-
-    // Clean up orphaned plain Member accounts in `users` whose corresponding member
-    // or pending_member record was already deleted earlier.
-    `DELETE FROM users u
-     WHERE lower(replace(u.role, ' ', '_')) = 'member'
-       AND NOT EXISTS (
-         SELECT 1 FROM members m
-         WHERE m.id = u.id
-            OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
-            OR lower(trim(m.name)) = lower(trim(u.name))
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM pending_members pm
-         WHERE pm.id = u.id
-            OR (pm.username IS NOT NULL AND pm.username <> '' AND lower(trim(pm.username)) = lower(trim(u.username)))
-            OR lower(trim(pm.name)) = lower(trim(u.name))
-       );`
+  // Execute legacy migrations and 3NF migrations as 2 batched PostgreSQL Simple Query
+  // round-trips (~400ms total) instead of ~150 sequential network round-trips (~60s).
+  const batches: Array<{ label: string; list: readonly string[] }> = [
+    { label: 'legacy migrations', list: legacyStatements },
+    { label: '3NF normalized schema migrations', list: NORMALIZED_SCHEMA_STATEMENTS }
   ];
 
   const failures: Array<{ statement: string; error: string }> = [];
-  for (const stmt of statements) {
+  for (const batch of batches) {
     try {
-      await client.query(stmt);
-    } catch (error: any) {
-      const message = error?.message || String(error);
-      failures.push({ statement: stmt, error: message });
-      console.error('[Schema Migration Failure]:', message, '\nStatement:', stmt);
+      await client.query(joinSqlBatch(batch.list));
+    } catch (batchErr: any) {
+      if (options.failFast) {
+        console.error(`[Schema Migration Failure] (${batch.label}):`, batchErr?.message || batchErr);
+        throw batchErr;
+      }
+      // Outside a transaction, replay individually to pinpoint the exact failing statement.
+      for (const stmt of batch.list) {
+        try {
+          await client.query(stmt);
+        } catch (error: any) {
+          const message = error?.message || String(error);
+          failures.push({ statement: stmt, error: message });
+          console.error('[Schema Migration Failure]:', message, '\nStatement:', stmt);
+        }
+      }
     }
   }
 
@@ -1087,47 +2035,29 @@ export async function runSchemaMigrations(client: pg.PoolClient) {
   }
 }
 
-export async function initDatabaseSchema(pool: pg.Pool) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    // 1. Users
+async function initDatabaseSchemaOnClient(
+  realClient: pg.PoolClient,
+  options: { includeNormalized?: boolean } = { includeNormalized: true }
+) {
+  // Collect all base DDL statements and execute in ONE PostgreSQL Simple Query
+  // round-trip instead of 30+ sequential network hops.
+  const ddlBatch: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      ddlBatch.push(sql);
+      return { rows: [], rowCount: 0 };
+    }
+  };
+    // 0. Schema version metadata (enables fast-path cold-start skip across Vercel serverless containers)
     await client.query(`
-      CREATE TABLE IF NOT EXISTS users(
-    id VARCHAR(100) PRIMARY KEY,
-    username VARCHAR(100) UNIQUE NOT NULL,
-    password VARCHAR(255) NOT NULL,
-    name TEXT NOT NULL,
-    role VARCHAR(50) NOT NULL,
-    is_approved BOOLEAN DEFAULT TRUE,
-    joined_date VARCHAR(50),
-    farm_location TEXT,
-    primary_crops TEXT[],
-    contact_number VARCHAR(50),
-    status VARCHAR(50),
-    avatar_url TEXT,
-    member_id_number VARCHAR(100),
-    rsbsa_number VARCHAR(100),
-    is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-    password_history JSONB DEFAULT '[]':: jsonb,
-    password_changed_at TIMESTAMPTZ,
-    must_change_password BOOLEAN DEFAULT FALSE,
-    failed_login_attempts INTEGER DEFAULT 0,
-    locked_until TIMESTAMPTZ,
-    total_failed_logins INTEGER DEFAULT 0,
-    reset_requested BOOLEAN DEFAULT FALSE
-    , totp_secret TEXT
-    , pending_totp_secret TEXT
-    , mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE
-    , totp_last_used_step BIGINT
+      CREATE TABLE IF NOT EXISTS schema_meta(
+    key VARCHAR(100) PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
   `);
-    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
-      ON users(lower(replace(role, ' ', '_')))
-      WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
 
-    // 2. Members
+    // 1. Members (single source of truth for all farmers, officers, and pending applicants)
     await client.query(`
       CREATE TABLE IF NOT EXISTS members(
     id VARCHAR(100) PRIMARY KEY,
@@ -1138,35 +2068,46 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     status VARCHAR(50) DEFAULT 'Active',
     joined_date VARCHAR(50),
     member_id_number VARCHAR(100),
-    rsbsa_number VARCHAR(100),
-    is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-    avatar_url TEXT,
-    gender VARCHAR(20),
-    birth_date VARCHAR(50)
-  );
-  `);
-
-    // 2b. Pending Members (Unconfirmed applications awaiting Secretary approval and/or Treasurer membership fee confirmation)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS pending_members(
-    id VARCHAR(100) PRIMARY KEY,
-    name TEXT NOT NULL,
-    username VARCHAR(100),
-    farm_location TEXT,
-    primary_crops TEXT[],
-    contact_number VARCHAR(50),
-    joined_date VARCHAR(50),
+    membership_paid_through INTEGER,
+    inactive_reason TEXT,
     rsbsa_number VARCHAR(100),
     is_rsbsa_registered BOOLEAN DEFAULT FALSE,
     avatar_url TEXT,
     gender VARCHAR(20),
     birth_date VARCHAR(50),
     affiliations JSONB DEFAULT '[]'::jsonb,
-    registration_status VARCHAR(80) DEFAULT 'Pending Secretary Approval',
+    registration_status VARCHAR(80) NOT NULL DEFAULT 'Confirmed',
     approved_by_secretary TEXT,
     approved_by_secretary_date VARCHAR(50)
   );
   `);
+
+    // 2. Users (authentication, role, lockout, and MFA only — profile data lives in members)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS users(
+    id VARCHAR(100) PRIMARY KEY,
+    member_id VARCHAR(100) REFERENCES members(id) ON DELETE SET NULL,
+    username VARCHAR(100) UNIQUE NOT NULL,
+    password VARCHAR(255) NOT NULL,
+    role VARCHAR(50) NOT NULL,
+    is_approved BOOLEAN DEFAULT TRUE,
+    password_history JSONB DEFAULT '[]':: jsonb,
+    password_changed_at TIMESTAMPTZ,
+    must_change_password BOOLEAN DEFAULT FALSE,
+    failed_login_attempts INTEGER DEFAULT 0,
+    locked_until TIMESTAMPTZ,
+    total_failed_logins INTEGER DEFAULT 0,
+    reset_requested BOOLEAN DEFAULT FALSE,
+    totp_secret TEXT,
+    pending_totp_secret TEXT,
+    mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    totp_last_used_step BIGINT,
+    session_version INTEGER NOT NULL DEFAULT 0
+  );
+  `);
+    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
+      ON users(lower(replace(role, ' ', '_')))
+      WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
 
     // 3. Meetings
     await client.query(`
@@ -1227,6 +2168,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     // President sign-off on audited financial records (Auditor → President).
     await client.query(`
       ALTER TABLE financial_transactions
+        ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash',
         ADD COLUMN IF NOT EXISTS president_approval_status VARCHAR(50),
     ADD COLUMN IF NOT EXISTS president_approved_by TEXT,
       ADD COLUMN IF NOT EXISTS president_approved_date VARCHAR(50),
@@ -1242,9 +2184,18 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     content TEXT,
     date_posted VARCHAR(50),
     priority VARCHAR(50),
-    posted_by TEXT
+    posted_by TEXT,
+    is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+    archived_date VARCHAR(50),
+    archived_by TEXT
   );
   `);
+    await client.query(`
+      ALTER TABLE announcements
+        ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS archived_by TEXT;
+    `);
 
     // 7. System Logs (Audit chain)
     await client.query(`
@@ -1308,6 +2259,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     large_count INTEGER NOT NULL DEFAULT 0,
     xl_count INTEGER NOT NULL DEFAULT 0,
     jumbo_count INTEGER NOT NULL DEFAULT 0,
+    cracked_count INTEGER NOT NULL DEFAULT 0,
     notes TEXT,
     status VARCHAR(50) NOT NULL DEFAULT 'Pending Audit',
     audited_by TEXT,
@@ -1316,6 +2268,18 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     signed_by TEXT,
     signed_date VARCHAR(50),
     signature_remarks TEXT
+  );
+  `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
+    id VARCHAR(100) PRIMARY KEY,
+    produce TEXT NOT NULL,
+    stage TEXT,
+    date VARCHAR(50),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    cause TEXT,
+    notes TEXT,
+    recorded_by TEXT
   );
   `);
     await client.query(`
@@ -1348,6 +2312,7 @@ export async function initDatabaseSchema(pool: pg.Pool) {
     large_price NUMERIC,
     xl_price NUMERIC,
     jumbo_price NUMERIC,
+    cracked_price NUMERIC,
     quantity_available VARCHAR(100),
     stock_status VARCHAR(50),
     farmer_name TEXT,
@@ -1469,7 +2434,13 @@ export async function initDatabaseSchema(pool: pg.Pool) {
       ALTER TABLE organization_funds
         ADD COLUMN IF NOT EXISTS category TEXT,
     ADD COLUMN IF NOT EXISTS source_origin TEXT,
-      ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0;
+      ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS initial_fcct NUMERIC,
+      ADD COLUMN IF NOT EXISTS initial_cash NUMERIC,
+      ADD COLUMN IF NOT EXISTS initial_collectibles NUMERIC,
+      ADD COLUMN IF NOT EXISTS savings_deposit_fcct NUMERIC,
+      ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC,
+      ADD COLUMN IF NOT EXISTS collectibles NUMERIC;
   `);
     // Backfill the initial fund from the legacy allocated_amount column, but only
     // when that column exists: fresh databases are created with initial_fund only.
@@ -1553,10 +2524,27 @@ export async function initDatabaseSchema(pool: pg.Pool) {
   );
   `);
 
+    // 16. 3NF Normalized Lookup Tables, Child Tables, Foreign Keys, Backfills & Derived Views
+    if (options.includeNormalized !== false) {
+      for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
+        await client.query(stmt);
+      }
+    }
+
+    await realClient.query(joinSqlBatch(ddlBatch));
+}
+
+export async function initDatabaseSchema(pool: pg.Pool) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [SCHEMA_INIT_LOCK_KEY]);
+    await initDatabaseSchemaOnClient(client, { includeNormalized: true });
     await client.query('COMMIT');
     console.log('[DB DEBUG] Database schema initialized successfully');
   } catch (err: any) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => undefined);
     console.error('[DB DEBUG] Schema initialization failed:', err?.message || err);
     throw err;
   } finally {
@@ -1635,8 +2623,8 @@ let schemaInitInFlight: Promise<void> | null = null;
 export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   user: 'users', users: 'users', officer: 'users', officers: 'users',
   member: 'members', members: 'members',
-  pendingmember: 'pending_members', pendingmembers: 'pending_members',
-  pending_member: 'pending_members', pending_members: 'pending_members',
+  pendingmember: 'members', pendingmembers: 'members',
+  pending_member: 'members', pending_members: 'members',
   meeting: 'meetings', meetings: 'meetings',
   resolution: 'resolutions', resolutions: 'resolutions',
   transaction: 'financial_transactions', transactions: 'financial_transactions',
@@ -1653,7 +2641,14 @@ export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   delegation_request: 'delegation_requests', delegation_requests: 'delegation_requests',
   membershippayment: 'membership_payments', membershippayments: 'membership_payments',
   membership_payment: 'membership_payments', membership_payments: 'membership_payments',
-  afa_igp: 'afa_igp', afaigp: 'afa_igp', igp: 'afa_igp', systemlog: 'system_logs', systemlogs: 'system_logs', log: 'system_logs', logs: 'system_logs'
+  afa_igp: 'afa_igp', afaigp: 'afa_igp', igp: 'afa_igp',
+  mortality: 'afa_igp_mortalities', mortalities: 'afa_igp_mortalities',
+  mortalitylog: 'afa_igp_mortalities', mortalitylogs: 'afa_igp_mortalities',
+  afa_igp_mortality: 'afa_igp_mortalities', afa_igp_mortalities: 'afa_igp_mortalities',
+  handler: 'igp_project_handlers', handlers: 'igp_project_handlers',
+  projecthandler: 'igp_project_handlers', projecthandlers: 'igp_project_handlers',
+  igp_project_handler: 'igp_project_handlers', igp_project_handlers: 'igp_project_handlers',
+  systemlog: 'system_logs', systemlogs: 'system_logs', log: 'system_logs', logs: 'system_logs'
 };
 
 export function lookupEntityTable(entity: string): string | undefined {
@@ -1682,41 +2677,18 @@ export async function deleteEntityFromPostgres(
 
   const client = await pool.connect();
   try {
-    let deletedMemberIdNumbers: string[] = [];
-    let deletedMemberNames: string[] = [];
-    if (tableName === 'members' || tableName === 'pending_members') {
-      try {
-        const lookupCol = tableName === 'members' ? 'id, name, member_id_number' : 'id, name';
-        const existing = await client.query(`SELECT ${lookupCol} FROM ${tableName} WHERE id = ANY($1)`, [idList]);
-        deletedMemberIdNumbers = existing.rows
-          .map((r: any) => typeof r.member_id_number === 'string' ? r.member_id_number.trim() : '')
-          .filter(Boolean);
-        deletedMemberNames = existing.rows
-          .map((r: any) => typeof r.name === 'string' ? r.name.trim().toLowerCase() : '')
-          .filter(Boolean);
-      } catch {
-        // Ignore lookup error and proceed with primary deletion
-      }
-    }
-
-    const res = await client.query(`DELETE FROM ${tableName} WHERE id = ANY($1)`, [idList]);
-
-    if (tableName === 'members' || tableName === 'pending_members') {
+    if (tableName === 'members') {
       // Cascade-delete linked plain Member portal accounts in `users` (never officers)
       await client.query(
         `DELETE FROM users
          WHERE lower(replace(role, ' ', '_')) = 'member'
-           AND (
-             id = ANY($1)
-             OR (member_id_number IS NOT NULL AND member_id_number <> '' AND member_id_number = ANY($2))
-             OR (lower(trim(name)) = ANY($3))
-           )`,
-        [idList, deletedMemberIdNumbers, deletedMemberNames]
+           AND (id = ANY($1) OR member_id = ANY($1))`,
+        [idList]
       );
-      if (tableName === 'members') {
-        await client.query('DELETE FROM membership_payments WHERE member_id = ANY($1)', [idList]);
-      }
+      await client.query('DELETE FROM membership_payments WHERE member_id = ANY($1)', [idList]);
     }
+
+    const res = await client.query(`DELETE FROM ${tableName} WHERE id = ANY($1)`, [idList]);
 
     console.log(`[DB DELETE] Removed ${res.rowCount || 0} record(s) from "${tableName}"(IDs: ${idList.join(', ')})`);
     return { success: true, deletedCount: res.rowCount || 0, entity, table: tableName };
@@ -1725,21 +2697,60 @@ export async function deleteEntityFromPostgres(
   }
 }
 
-/** Ensures every base table exists, then applies additive migrations. */
+/** Ensures every base table exists, then applies additive migrations under a transaction advisory lock. */
 export async function ensureDatabaseSchema(pool: pg.Pool) {
   if (schemaInitialized) return;
   if (schemaInitInFlight) return schemaInitInFlight;
   schemaInitInFlight = (async () => {
     try {
+      // Fast path: if another serverless container already migrated this database to
+      // CURRENT_SCHEMA_VERSION, skip all DDL (zero AccessExclusiveLocks, zero deadlocks).
+      if (typeof (pool as any)?.query === 'function') {
+        const currentVer = await readCurrentSchemaVersion((sql, values) => (pool as any).query(sql, values));
+        if (currentVer === CURRENT_SCHEMA_VERSION) {
+          schemaInitialized = true;
+          return;
+        }
+      }
+
       console.log('[DB DEBUG] Ensuring all database tables exist...');
-      await initDatabaseSchema(pool);
       const client = await pool.connect();
       try {
-        await runSchemaMigrations(client);
+        await client.query('BEGIN');
+        await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
+        // Transaction-scoped advisory lock works safely even behind Supabase's
+        // transaction pooler (port 6543) and serializes cold-start DDL across containers.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [SCHEMA_INIT_LOCK_KEY]);
+
+        // Re-check inside the lock in case another container finished migrating while we waited.
+        const lockedVer = await readCurrentSchemaVersion(
+          (sql, values) => client.query(sql, values),
+          { insideTransaction: true }
+        );
+        if (lockedVer === CURRENT_SCHEMA_VERSION) {
+          await client.query('COMMIT');
+          schemaInitialized = true;
+          return;
+        }
+
+        // Run base schema creation (1 RTT) + full migrations (2 RTTs) in < 1 second total.
+        await initDatabaseSchemaOnClient(client, { includeNormalized: false });
+        await runSchemaMigrations(client, { failFast: true });
+        await client.query(
+          `INSERT INTO schema_meta(key, value, updated_at)
+           VALUES('schema_version', $1, NOW())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();`,
+          [CURRENT_SCHEMA_VERSION]
+        );
+        await client.query('COMMIT');
+        console.log('[DB DEBUG] Database schema initialized successfully');
+        schemaInitialized = true;
+      } catch (innerErr: any) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw innerErr;
       } finally {
         client.release();
       }
-      schemaInitialized = true;
     } catch (err: any) {
       console.error('[DB DEBUG] ensureDatabaseSchema failed:', {
         message: err?.message,
@@ -1766,6 +2777,7 @@ export function mergeIgpExpenses(
     amount?: number | string | null;
     recorded_by?: string | null;
     fund_source?: string | null;
+    fund_channel?: string | null;
     stage?: string | null;
     expense_data?: Record<string, unknown> | null;
   }>
@@ -1780,6 +2792,7 @@ export function mergeIgpExpenses(
       return Number.isFinite(parsed) ? parsed : undefined;
     };
 
+    const resolvedChannel = row.fund_channel || legacyString('fundChannel');
     return {
       id: row.id,
       ...(row.produce || legacyString('produce') ? { produce: row.produce || legacyString('produce') } : {}),
@@ -1800,6 +2813,7 @@ export function mergeIgpExpenses(
       ...(row.fund_source || legacyString('fundSource')
         ? { fundSource: row.fund_source || legacyString('fundSource') }
         : {}),
+      ...(resolvedChannel ? { fundChannel: normalizeFundChannel(resolvedChannel) } : {}),
       ...(row.stage || legacyString('stage') || legacyString('hogStage')
         ? { stage: row.stage || legacyString('stage') || legacyString('hogStage') }
         : {})
@@ -1838,15 +2852,82 @@ function normalizeLegacyIgpSale(sale: any): IgpSale {
 
 export async function fetchAllDataFromPostgres(pool: pg.Pool) {
   await ensureDatabaseSchema(pool);
-  const client = await pool.connect();
+  const usePoolQuery = typeof (pool as any)?.query === 'function';
+  const client = usePoolQuery ? null : await pool.connect();
   try {
+    const runQuery = (sql: string) =>
+      usePoolQuery ? pool.query(sql) : client!.query(sql);
+
     const safeQuery = async (sql: string) => {
       try {
-        return await client.query(sql);
+        return await runQuery(sql);
       } catch {
         return { rows: [] as any[] };
       }
     };
+
+    const querySpecs: Array<{ sql: string; safe?: boolean }> = [
+      {
+        sql: `SELECT u.*,
+                     COALESCE(m.name, u.username) AS member_name,
+                     m.farm_location, m.primary_crops, m.contact_number,
+                     m.status AS member_status, m.joined_date, m.avatar_url,
+                     m.member_id_number, m.rsbsa_number, m.is_rsbsa_registered,
+                     m.membership_paid_through, m.inactive_reason
+              FROM users u
+              LEFT JOIN members m ON m.id = u.member_id
+              ORDER BY COALESCE(m.name, u.username) ASC`
+      },
+      { sql: 'SELECT * FROM members ORDER BY name ASC' },
+      { sql: 'SELECT * FROM meetings ORDER BY date DESC' },
+      { sql: 'SELECT * FROM resolutions ORDER BY date_agreed DESC' },
+      { sql: 'SELECT * FROM financial_transactions ORDER BY date DESC' },
+      { sql: 'SELECT * FROM announcements ORDER BY date_posted DESC' },
+      { sql: 'SELECT * FROM system_logs ORDER BY timestamp DESC' },
+      { sql: "SELECT * FROM afa_igp WHERE id IN ('main_state', 'afa_igp_main', 'hog_raising_main') ORDER BY (id = 'main_state') DESC LIMIT 1" },
+      { sql: 'SELECT produce, stage, head_count FROM afa_igp_livestocks ORDER BY produce ASC, stage ASC' },
+      { sql: 'SELECT * FROM afa_igp_expenses ORDER BY date DESC, id ASC' },
+      { sql: 'SELECT * FROM afa_igp_sales ORDER BY date DESC, id ASC' },
+      { sql: 'SELECT * FROM afa_igp_harvests ORDER BY date DESC, time DESC, id ASC' },
+      { sql: 'SELECT * FROM products ORDER BY name ASC' },
+      { sql: 'SELECT * FROM inventory ORDER BY name ASC' },
+      { sql: 'SELECT * FROM activities ORDER BY scheduled_date DESC' },
+      { sql: 'SELECT * FROM achievements ORDER BY year DESC, title ASC' },
+      { sql: 'SELECT * FROM organization_funds ORDER BY name ASC' },
+      { sql: 'SELECT * FROM delegation_requests ORDER BY requested_date DESC', safe: true },
+      { sql: 'SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC', safe: true },
+      { sql: 'SELECT * FROM membership_year_snapshots ORDER BY year DESC', safe: true },
+      { sql: 'SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC', safe: true },
+      { sql: 'SELECT * FROM afa_igp_mortalities ORDER BY date DESC, id ASC', safe: true },
+      { sql: 'SELECT id, name, project_type, is_active FROM igp_projects ORDER BY name ASC', safe: true },
+      { sql: 'SELECT year FROM igp_closed_years ORDER BY year ASC', safe: true },
+      { sql: 'SELECT harvest_id, grade_code, quantity FROM afa_igp_harvest_grades', safe: true },
+      { sql: 'SELECT product_id, grade_code, price FROM product_grade_prices', safe: true },
+      { sql: 'SELECT fund_id, channel_code, opening_amount FROM organization_fund_openings', safe: true },
+      { sql: 'SELECT member_id, crop_name FROM member_crops ORDER BY crop_name ASC', safe: true },
+      { sql: 'SELECT id, member_id, name, id_number, affiliation_type FROM member_affiliations ORDER BY id ASC', safe: true },
+      { sql: 'SELECT meeting_id, member_id, attendance_status FROM meeting_attendance', safe: true },
+      { sql: 'SELECT request_id, scope FROM delegation_request_scopes ORDER BY scope ASC', safe: true },
+      { sql: 'SELECT id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date FROM financial_audit_receipts ORDER BY is_primary DESC, id ASC', safe: true },
+      { sql: 'SELECT audit_id, item_key, is_checked FROM financial_audit_checklist_items', safe: true },
+      { sql: 'SELECT year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid FROM membership_year_roster ORDER BY year DESC, member_name_snapshot ASC', safe: true },
+      { sql: 'SELECT id, project_id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes FROM igp_project_handlers ORDER BY produce ASC, assigned_date ASC, id ASC', safe: true }
+    ];
+
+    // On a real pg.Pool, dispatch queries via `pool.query` so pg-pool distributes
+    // them across pooled connections without queuing concurrent calls on a single
+    // checked-out client (which is deprecated and removed in pg@9.0).
+    let queryResults: Array<{ rows: any[] }>;
+    if (usePoolQuery) {
+      queryResults = await Promise.all(
+        querySpecs.map(spec => (spec.safe ? safeQuery(spec.sql) : runQuery(spec.sql)))
+      );
+    } else {
+      queryResults = [];
+      for (const spec of querySpecs) {
+        queryResults.push(spec.safe ? await safeQuery(spec.sql) : await runQuery(spec.sql));
+      }
+    }
 
     const [
       usersRes,
@@ -1866,69 +2947,201 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       activitiesRes,
       achievementsRes,
       fundsRes,
-      pmRes,
       delRes,
       payRes,
       snapRes,
-      auditsRes
-    ] = await Promise.all([
-      client.query('SELECT * FROM users ORDER BY name ASC'),
-      client.query('SELECT * FROM members ORDER BY name ASC'),
-      client.query('SELECT * FROM meetings ORDER BY date DESC'),
-      client.query('SELECT * FROM resolutions ORDER BY date_agreed DESC'),
-      client.query('SELECT * FROM financial_transactions ORDER BY date DESC'),
-      client.query('SELECT * FROM announcements ORDER BY date_posted DESC'),
-      client.query('SELECT * FROM system_logs ORDER BY timestamp DESC'),
-      client.query("SELECT * FROM afa_igp WHERE id IN ('main_state', 'afa_igp_main', 'hog_raising_main') ORDER BY (id = 'main_state') DESC LIMIT 1"),
-      client.query('SELECT produce, stage, head_count FROM afa_igp_livestocks ORDER BY produce ASC, stage ASC'),
-      client.query('SELECT * FROM afa_igp_expenses ORDER BY date DESC, id ASC'),
-      client.query('SELECT * FROM afa_igp_sales ORDER BY date DESC, id ASC'),
-      client.query('SELECT * FROM afa_igp_harvests ORDER BY date DESC, time DESC, id ASC'),
-      client.query('SELECT * FROM products ORDER BY name ASC'),
-      client.query('SELECT * FROM inventory ORDER BY name ASC'),
-      client.query('SELECT * FROM activities ORDER BY scheduled_date DESC'),
-      client.query('SELECT * FROM achievements ORDER BY year DESC, title ASC'),
-      client.query('SELECT * FROM organization_funds ORDER BY name ASC'),
-      safeQuery('SELECT * FROM pending_members ORDER BY joined_date DESC, name ASC'),
-      safeQuery('SELECT * FROM delegation_requests ORDER BY requested_date DESC'),
-      safeQuery('SELECT * FROM membership_payments ORDER BY year DESC, date_paid DESC'),
-      safeQuery('SELECT * FROM membership_year_snapshots ORDER BY year DESC'),
-      safeQuery('SELECT * FROM financial_audits ORDER BY liquidation_deadline ASC, id ASC')
-    ]);
-    const hogRes = hogQuery.rows.length > 0 ? hogQuery : await client.query('SELECT * FROM afa_igp LIMIT 1');
+      auditsRes,
+      igpMortalityRows,
+      igpProjectsRes,
+      igpClosedYearsRes,
+      harvestGradesRes,
+      productGradePricesRes,
+      fundOpeningsRes,
+      memberCropsRes,
+      memberAffiliationsRes,
+      meetingAttendanceRes,
+      delegationScopesRes,
+      auditReceiptsRes,
+      auditChecklistRes,
+      membershipRosterRes,
+      igpHandlersRes
+    ] = queryResults;
+    const hogRes = hogQuery.rows.length > 0 ? hogQuery : await runQuery('SELECT * FROM afa_igp LIMIT 1');
 
-    const pendingMembers: any[] = pmRes.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      username: r.username || undefined,
-      farmLocation: r.farm_location || 'Sitio Tapon',
-      primaryCrops: r.primary_crops || [],
-      contactNumber: r.contact_number || 'None',
-      joinedDate: r.joined_date || '',
-      rsbsaNumber: r.rsbsa_number || undefined,
-      isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-      avatarUrl: r.avatar_url || undefined,
-      gender: r.gender || undefined,
-      birthDate: r.birth_date || undefined,
-      affiliations: Array.isArray(r.affiliations) ? r.affiliations : [],
-      registrationStatus: r.registration_status === 'Awaiting Treasurer Fee' ? 'Awaiting Treasurer Fee' : 'Pending Secretary Approval',
-      approvedBySecretary: r.approved_by_secretary || undefined,
-      approvedBySecretaryDate: r.approved_by_secretary_date || undefined
-    }));
+    // Index normalized 3NF child tables for O(1) hydration (gracefully falls back to parent columns if empty)
+    const harvestGradesById = new Map<string, Partial<Record<EggSize, number>>>();
+    for (const row of harvestGradesRes?.rows || []) {
+      const size = gradeCodeToEggSize(row.grade_code);
+      const qty = Math.max(0, Math.floor(Number(row.quantity) || 0));
+      if (!row.harvest_id || !size || qty <= 0) continue;
+      const existing = harvestGradesById.get(row.harvest_id) || {};
+      existing[size] = qty;
+      harvestGradesById.set(row.harvest_id, existing);
+    }
 
-    const delegationRequests: any[] = delRes.rows.map(r => ({
-      id: r.id,
-      requestedBy: r.requested_by,
-      reason: r.reason,
-      scopes: Array.isArray(r.scopes) ? r.scopes : [],
-      requestedDate: r.requested_date,
-      effectiveStart: r.effective_start,
-      effectiveEnd: r.effective_end,
-      status: r.status,
-      reviewedBy: r.reviewed_by,
-      reviewedDate: r.reviewed_date,
-      remarks: r.remarks
-    }));
+    const productPricesById = new Map<string, Partial<Record<EggSize, number>>>();
+    for (const row of productGradePricesRes?.rows || []) {
+      const size = gradeCodeToEggSize(row.grade_code);
+      const price = Number(row.price);
+      if (!row.product_id || !size || !Number.isFinite(price) || price <= 0) continue;
+      const existing = productPricesById.get(row.product_id) || {};
+      existing[size] = price;
+      productPricesById.set(row.product_id, existing);
+    }
+
+    const fundOpeningsById = new Map<string, Partial<Record<FundChannel, number>>>();
+    for (const row of fundOpeningsRes?.rows || []) {
+      const channel = cleanOptionalFundChannel(row.channel_code);
+      if (!row.fund_id || !channel) continue;
+      const existing = fundOpeningsById.get(row.fund_id) || {};
+      existing[channel] = Number(row.opening_amount || 0);
+      fundOpeningsById.set(row.fund_id, existing);
+    }
+
+    const cropsByMemberId = new Map<string, string[]>();
+    for (const row of memberCropsRes?.rows || []) {
+      if (!row.member_id || !row.crop_name) continue;
+      const list = cropsByMemberId.get(row.member_id) || [];
+      list.push(String(row.crop_name));
+      cropsByMemberId.set(row.member_id, list);
+    }
+
+    const affiliationsByMemberId = new Map<string, Array<{ id: string; name: string; idNumber?: string; type?: string }>>();
+    for (const row of memberAffiliationsRes?.rows || []) {
+      if (!row.member_id || !row.name) continue;
+      const list = affiliationsByMemberId.get(row.member_id) || [];
+      list.push({
+        id: row.id,
+        name: row.name,
+        ...(row.id_number ? { idNumber: row.id_number } : {}),
+        ...(row.affiliation_type ? { type: row.affiliation_type } : {})
+      });
+      affiliationsByMemberId.set(row.member_id, list);
+    }
+
+    const attendanceByMeetingId = new Map<string, Record<string, 'Present' | 'Absent' | 'Excused'>>();
+    for (const row of meetingAttendanceRes?.rows || []) {
+      if (!row.meeting_id || !row.member_id) continue;
+      const rec = attendanceByMeetingId.get(row.meeting_id) || {};
+      rec[row.member_id] =
+        row.attendance_status === 'Absent' || row.attendance_status === 'Excused'
+          ? row.attendance_status
+          : 'Present';
+      attendanceByMeetingId.set(row.meeting_id, rec);
+    }
+
+    const scopesByRequestId = new Map<string, string[]>();
+    for (const row of delegationScopesRes?.rows || []) {
+      if (!row.request_id || !row.scope) continue;
+      const list = scopesByRequestId.get(row.request_id) || [];
+      list.push(String(row.scope));
+      scopesByRequestId.set(row.request_id, list);
+    }
+
+    const receiptsByAuditId = new Map<string, { primary?: any; extras: string[] }>();
+    for (const row of auditReceiptsRes?.rows || []) {
+      if (!row.audit_id || !row.image_url) continue;
+      const bucket = receiptsByAuditId.get(row.audit_id) || { extras: [] };
+      if (row.is_primary && !bucket.primary) {
+        bucket.primary = row;
+      } else {
+        bucket.extras.push(String(row.image_url));
+      }
+      receiptsByAuditId.set(row.audit_id, bucket);
+    }
+
+    const checklistByAuditId = new Map<string, Record<string, boolean>>();
+    for (const row of auditChecklistRes?.rows || []) {
+      if (!row.audit_id || !row.item_key) continue;
+      const map = checklistByAuditId.get(row.audit_id) || {};
+      map[String(row.item_key)] = Boolean(row.is_checked);
+      checklistByAuditId.set(row.audit_id, map);
+    }
+
+    const rosterByYear = new Map<number, { listed: any[]; unpaid: string[] }>();
+    for (const row of membershipRosterRes?.rows || []) {
+      const y = Number(row.year);
+      if (!y || !row.member_id) continue;
+      const bucket = rosterByYear.get(y) || { listed: [], unpaid: [] };
+      if (row.is_paid) {
+        bucket.listed.push({
+          memberId: row.member_id,
+          name: row.member_name_snapshot || '',
+          ...(row.member_id_number_snapshot ? { memberIdNumber: row.member_id_number_snapshot } : {}),
+          farmLocation: row.farm_location_snapshot || '',
+          amountPaid: Number(row.amount_paid || 0),
+          ...(row.date_paid ? { datePaid: row.date_paid } : {})
+        });
+      } else {
+        bucket.unpaid.push(String(row.member_id));
+      }
+      rosterByYear.set(y, bucket);
+    }
+
+    const normalizedActiveProduces = (igpProjectsRes?.rows || [])
+      .filter((r: any) => r.is_active !== false && r.name && String(r.name).trim())
+      .map((r: any) => String(r.name).trim());
+    const normalizedClosedYears = (igpClosedYearsRes?.rows || [])
+      .map((r: any) => Number(r.year))
+      .filter((y: number) => Number.isFinite(y) && y >= 2000 && y <= 2100);
+
+    const usernameByMemberId = new Map<string, string>();
+    for (const u of usersRes.rows) {
+      if (u.username) {
+        if (u.member_id) usernameByMemberId.set(u.member_id, u.username);
+        if (u.id) usernameByMemberId.set(u.id, u.username);
+      }
+    }
+
+    const isPendingMemberRow = (r: any) =>
+      r.registration_status === 'Pending Secretary Approval' ||
+      r.registration_status === 'Awaiting Treasurer Fee';
+
+    const pendingMembers: any[] = membersRes.rows
+      .filter(isPendingMemberRow)
+      .map(r => {
+        const normalizedCrops = cropsByMemberId.get(r.id);
+        const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+        return {
+          id: r.id,
+          name: r.name,
+          username: usernameByMemberId.get(r.id) || r.username || undefined,
+          farmLocation: r.farm_location || 'Sitio Tapon',
+          primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (r.primary_crops || []),
+          contactNumber: r.contact_number || 'None',
+          joinedDate: r.joined_date || '',
+          rsbsaNumber: r.rsbsa_number || undefined,
+          isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+          avatarUrl: r.avatar_url || undefined,
+          gender: r.gender || undefined,
+          birthDate: r.birth_date || undefined,
+          affiliations: normalizedAffiliations && normalizedAffiliations.length > 0
+            ? normalizedAffiliations
+            : (Array.isArray(r.affiliations) ? r.affiliations : []),
+          registrationStatus: r.registration_status === 'Awaiting Treasurer Fee' ? 'Awaiting Treasurer Fee' : 'Pending Secretary Approval',
+          approvedBySecretary: r.approved_by_secretary || undefined,
+          approvedBySecretaryDate: r.approved_by_secretary_date || undefined
+        };
+      });
+
+    const delegationRequests: any[] = delRes.rows.map(r => {
+      const normalizedScopes = scopesByRequestId.get(r.id);
+      return {
+        id: r.id,
+        requestedBy: r.requested_by,
+        reason: r.reason,
+        scopes: normalizedScopes && normalizedScopes.length > 0
+          ? normalizedScopes
+          : (Array.isArray(r.scopes) ? r.scopes : []),
+        requestedDate: r.requested_date,
+        effectiveStart: r.effective_start,
+        effectiveEnd: r.effective_end,
+        status: r.status,
+        reviewedBy: r.reviewed_by,
+        reviewedDate: r.reviewed_date,
+        remarks: r.remarks
+      };
+    });
 
     const membershipPayments: MembershipPayment[] = payRes.rows.map(r => ({
       id: r.id,
@@ -1952,40 +3165,75 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       transactionId: r.transaction_id || undefined
     }));
 
-    const membershipYearSnapshots: MembershipYearSnapshot[] = snapRes.rows.map(r => ({
-      year: Number(r.year),
-      closedBy: r.closed_by || '',
-      closedAt: r.closed_at || '',
-      duesAmount: Number(r.dues_amount || 0),
-      totalMembers: Number(r.total_members || 0),
-      paidMembers: Number(r.paid_members || 0),
-      unpaidMembers: Number(r.unpaid_members || 0),
-      totalCollected: Number(r.total_collected || 0),
-      listedMembers: Array.isArray(r.listed_members) ? r.listed_members : [],
-      unpaidMemberIds: Array.isArray(r.unpaid_member_ids) ? r.unpaid_member_ids : [],
-      remarks: r.remarks || undefined
-    }));
+    const membershipYearSnapshots: MembershipYearSnapshot[] = snapRes.rows.map(r => {
+      const year = Number(r.year);
+      const roster = rosterByYear.get(year);
+      return {
+        year,
+        closedBy: r.closed_by || '',
+        closedAt: r.closed_at || '',
+        duesAmount: Number(r.dues_amount || 0),
+        totalMembers: Number(r.total_members || 0),
+        paidMembers: Number(r.paid_members || 0),
+        unpaidMembers: Number(r.unpaid_members || 0),
+        totalCollected: Number(r.total_collected || 0),
+        listedMembers: roster && roster.listed.length > 0
+          ? roster.listed
+          : (Array.isArray(r.listed_members) ? r.listed_members : []),
+        unpaidMemberIds: roster && (roster.unpaid.length > 0 || roster.listed.length > 0)
+          ? roster.unpaid
+          : (Array.isArray(r.unpaid_member_ids) ? r.unpaid_member_ids : []),
+        remarks: r.remarks || undefined
+      };
+    });
 
     let hogState: {
       livestockInventory: IgpLivestockInventory[];
       produces: string[];
+      projectHandlers: IgpProjectHandler[];
       expenses: any[];
       sales: any[];
+      mortalityLogs: LivestockMortalityLog[];
       choreLogs: any[];
       eggHarvests: any[];
       closedYears: any[];
     } = {
       livestockInventory: [],
       produces: [],
+      projectHandlers: [],
       expenses: [],
       sales: [],
+      mortalityLogs: [],
       choreLogs: [],
       eggHarvests: [],
       closedYears: []
     };
 
+    const normalizedHandlers: IgpProjectHandler[] = (igpHandlersRes?.rows || []).map((r) => ({
+      id: r.id,
+      produce: r.produce || 'Poultry Raising (RTL)',
+      memberId: r.member_id || '',
+      memberName: r.member_name || '',
+      ...(r.role_label ? { roleLabel: r.role_label } : {}),
+      assignedDate: r.assigned_date || '',
+      status: r.status === 'Inactive' ? 'Inactive' : 'Active',
+      ...(r.assigned_by ? { assignedBy: r.assigned_by } : {}),
+      ...(r.notes ? { notes: r.notes } : {})
+    }));
+
+    const normalizedMortalities: LivestockMortalityLog[] = (igpMortalityRows?.rows || []).map((r) => ({
+      id: r.id,
+      produce: r.produce || 'Poultry Raising (RTL)',
+      ...(r.stage ? { stage: r.stage } : {}),
+      date: r.date || '',
+      quantity: Math.max(0, Math.floor(Number(r.quantity || 0))),
+      ...(r.cause ? { cause: r.cause } : {}),
+      ...(r.notes ? { notes: r.notes } : {}),
+      recordedBy: r.recorded_by || ''
+    }));
+
     const normalizedSales: IgpSale[] = igpSalesRows.rows.map((r) => {
-      const parsedEggSize = normalizeEggSize(r.egg_size);
+      const parsedEggSize = gradeCodeToEggSize(r.egg_grade_code) || normalizeEggSize(r.egg_size);
       return {
         id: r.id,
         date: r.date || '',
@@ -1996,11 +3244,12 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         ...(r.stage ? { stage: r.stage } : {}),
         ...(parsedEggSize ? { eggSize: parsedEggSize } : {}),
         ...(r.notes ? { notes: r.notes } : {}),
-        ...(r.fund_source ? { fundSource: r.fund_source } : {})
+        ...(r.fund_source ? { fundSource: r.fund_source } : {}),
+        ...(r.fund_channel ? { fundChannel: normalizeFundChannel(r.fund_channel) } : {})
       };
     });
     const normalizedHarvests: EggHarvestLog[] = igpHarvestRows.rows.map((r) => {
-      const parsedBreakdown = extractEggSizeBreakdownFromRow(r);
+      const parsedBreakdown = sanitizeEggSizeBreakdown(harvestGradesById.get(r.id)) || extractEggSizeBreakdownFromRow(r);
       const breakdownTotal = sumEggSizeBreakdown(parsedBreakdown);
       const rawEggCount = Number(r.egg_count || 0);
       return {
@@ -2038,82 +3287,110 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
 
     if (hogRes.rows.length > 0) {
       const row = hogRes.rows[0];
-      const rawProduces: string[] = Array.isArray(row.produces) ? row.produces : [];
+      const rawProduces: string[] = Array.isArray(row.produces) && row.produces.length > 0
+        ? row.produces
+        : normalizedActiveProduces;
       const cleanProduces = rawProduces.filter((p: string) => Boolean(p && p.trim()) && p !== 'Tilapia Breeding' && !p.toLowerCase().includes('tilapia'));
       hogState = {
         livestockInventory: normalizedLivestock,
         produces: cleanProduces,
+        projectHandlers: normalizedHandlers,
         expenses: mergeIgpRecords(
           mergeIgpExpenses(igpExpenseRows.rows),
           Array.isArray(row.expenses) ? row.expenses.map(normalizeLegacyIgpExpense) : []
         ),
         sales: mergeIgpRecords(normalizedSales, Array.isArray(row.sales) ? row.sales.map(normalizeLegacyIgpSale) : []),
+        mortalityLogs: normalizedMortalities,
         choreLogs: mergeIgpRecords(normalizedHarvests, Array.isArray(row.chore_logs) ? row.chore_logs : []),
         eggHarvests: mergeIgpRecords(normalizedHarvests, Array.isArray(row.chore_logs) ? row.chore_logs : []),
-        closedYears: row.closed_years || []
+        closedYears: Array.isArray(row.closed_years) && row.closed_years.length > 0
+          ? row.closed_years
+          : normalizedClosedYears
       };
     } else {
       hogState.livestockInventory = normalizedLivestock;
+      hogState.produces = normalizedActiveProduces.filter((p: string) => p !== 'Tilapia Breeding' && !p.toLowerCase().includes('tilapia'));
+      hogState.projectHandlers = normalizedHandlers;
       hogState.expenses = mergeIgpExpenses(igpExpenseRows.rows);
       hogState.sales = normalizedSales;
+      hogState.mortalityLogs = normalizedMortalities;
       hogState.choreLogs = normalizedHarvests;
       hogState.eggHarvests = normalizedHarvests;
+      hogState.closedYears = normalizedClosedYears;
     }
 
-    const members = membersRes.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      farmLocation: r.farm_location,
-      primaryCrops: r.primary_crops || [],
-      contactNumber: r.contact_number,
-      status: r.status,
-      joinedDate: r.joined_date,
-      memberIdNumber: r.member_id_number,
-      rsbsaNumber: r.rsbsa_number,
-      isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-      avatarUrl: r.avatar_url,
-      gender: r.gender,
-      birthDate: r.birth_date,
-      membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
-      inactiveReason: r.inactive_reason || undefined
-    }));
+    const members = membersRes.rows
+      .filter(r => !isPendingMemberRow(r))
+      .map(r => {
+        const normalizedCrops = cropsByMemberId.get(r.id);
+        const normalizedAffiliations = affiliationsByMemberId.get(r.id);
+        return {
+          id: r.id,
+          name: r.name || '',
+          farmLocation: r.farm_location || '',
+          primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (Array.isArray(r.primary_crops) ? r.primary_crops : []),
+          contactNumber: r.contact_number || '',
+          status: r.status || 'Active',
+          joinedDate: r.joined_date || '',
+          memberIdNumber: r.member_id_number || undefined,
+          rsbsaNumber: r.rsbsa_number || undefined,
+          isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+          avatarUrl: r.avatar_url || undefined,
+          gender: r.gender || undefined,
+          birthDate: r.birth_date || undefined,
+          ...(normalizedAffiliations && normalizedAffiliations.length > 0 ? { affiliations: normalizedAffiliations } : {}),
+          membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
+          inactiveReason: r.inactive_reason || undefined
+        };
+      });
 
-    const users = usersRes.rows.map(r => ({
-      id: r.id,
-      username: r.username,
-      name: r.name,
-      role: r.role,
-      isApproved: r.is_approved,
-      joinedDate: r.joined_date,
-      farmLocation: r.farm_location,
-      primaryCrops: r.primary_crops || [],
-      contactNumber: r.contact_number,
-      status: r.status,
-      avatarUrl: r.avatar_url,
-      memberIdNumber: r.member_id_number,
-      rsbsaNumber: r.rsbsa_number,
-      isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
-      membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
-      inactiveReason: r.inactive_reason || undefined,
-      resetRequested: Boolean(r.reset_requested),
-      mfaEnabled: Boolean(r.mfa_enabled)
-    }));
+    const users = usersRes.rows.map(r => {
+      const linkedMemberId = r.member_id || r.id;
+      const normalizedCrops = cropsByMemberId.get(linkedMemberId);
+      return {
+        id: r.id,
+        ...(r.member_id ? { memberId: r.member_id } : {}),
+        username: r.username,
+        name: r.member_name || r.name || r.username,
+        role: r.role,
+        isApproved: r.is_approved,
+        joinedDate: r.joined_date || '',
+        farmLocation: r.farm_location || '',
+        primaryCrops: normalizedCrops && normalizedCrops.length > 0 ? normalizedCrops : (Array.isArray(r.primary_crops) ? r.primary_crops : []),
+        contactNumber: r.contact_number || '',
+        status: r.member_status || r.status || 'Active',
+        avatarUrl: r.avatar_url || undefined,
+        memberIdNumber: r.member_id_number || undefined,
+        rsbsaNumber: r.rsbsa_number || undefined,
+        isRsbsaRegistered: Boolean(r.is_rsbsa_registered),
+        membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
+        inactiveReason: r.inactive_reason || undefined,
+        resetRequested: Boolean(r.reset_requested),
+        mfaEnabled: Boolean(r.mfa_enabled)
+      };
+    });
 
-    const meetings = meetingsRes.rows.map(r => ({
-      id: r.id,
-      title: r.title,
-      date: r.date,
-      location: r.location,
-      attendanceCount: Number(r.attendance_count || 0),
-      agenda: r.agenda,
-      minutes: r.minutes,
-      officerInCharge: r.officer_in_charge,
-      attendanceRecord: r.attendance_record || {},
-      minutesApprovalStatus: r.minutes_approval_status || undefined,
-      approvedBy: r.approved_by || undefined,
-      approvedDate: r.approved_date || undefined,
-      approvalRemarks: r.approval_remarks || undefined
-    }));
+    const meetings = meetingsRes.rows.map(r => {
+      const normalizedAttendance = attendanceByMeetingId.get(r.id);
+      const attendanceRecord = normalizedAttendance && Object.keys(normalizedAttendance).length > 0
+        ? normalizedAttendance
+        : (r.attendance_record || {});
+      return {
+        id: r.id,
+        title: r.title,
+        date: r.date,
+        location: r.location,
+        attendanceCount: Number(r.attendance_count || 0),
+        agenda: r.agenda,
+        minutes: r.minutes,
+        officerInCharge: r.officer_in_charge,
+        attendanceRecord,
+        minutesApprovalStatus: r.minutes_approval_status || undefined,
+        approvedBy: r.approved_by || undefined,
+        approvedDate: r.approved_date || undefined,
+        approvalRemarks: r.approval_remarks || undefined
+      };
+    });
 
     const resolutions = resolutionsRes.rows.map(r => ({
       id: r.id,
@@ -2129,30 +3406,38 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       status: r.status
     }));
 
-    const financialAudits: FinancialAuditRecord[] = auditsRes.rows.map(r => ({
-      id: r.id,
-      transactionId: r.transaction_id,
-      auditorId: r.auditor_id || undefined,
-      activityId: r.activity_id || undefined,
-      approvedAmount: Number(r.approved_amount ?? 0),
-      liquidatedAmount: r.liquidated_amount == null ? undefined : Number(r.liquidated_amount),
-      varianceAmount: r.variance_amount == null ? undefined : Number(r.variance_amount),
-      receiptNumber: r.receipt_number || undefined,
-      receiptImageUrl: r.receipt_image_url || undefined,
-      additionalReceiptUrls: Array.isArray(r.additional_receipt_urls) ? r.additional_receipt_urls : undefined,
-      receiptHash: r.receipt_hash || undefined,
-      liquidationOpenedDate: r.liquidation_opened_date || '',
-      liquidationDeadline: r.liquidation_deadline || '',
-      receiptSubmittedBy: r.receipt_submitted_by || undefined,
-      receiptSubmittedDate: r.receipt_submitted_date || undefined,
-      auditStatus: (['Pending Receipts', 'Receipts Submitted', 'Audited', 'Flagged'].includes(r.audit_status)
-        ? r.audit_status
-        : 'Pending Receipts') as FinancialAuditRecord['auditStatus'],
-      auditorName: r.auditor_name || undefined,
-      auditedDate: r.audited_date || undefined,
-      auditNotes: r.audit_notes || undefined,
-      checklist: r.checklist && typeof r.checklist === 'object' ? r.checklist : undefined
-    }));
+    const financialAudits: FinancialAuditRecord[] = auditsRes.rows.map(r => {
+      const normReceipts = receiptsByAuditId.get(r.id);
+      const normChecklist = checklistByAuditId.get(r.id);
+      return {
+        id: r.id,
+        transactionId: r.transaction_id,
+        auditorId: r.auditor_id || undefined,
+        activityId: r.activity_id || undefined,
+        approvedAmount: Number(r.approved_amount ?? 0),
+        liquidatedAmount: r.liquidated_amount == null ? undefined : Number(r.liquidated_amount),
+        varianceAmount: r.variance_amount == null ? undefined : Number(r.variance_amount),
+        receiptNumber: normReceipts?.primary?.receipt_number || r.receipt_number || undefined,
+        receiptImageUrl: normReceipts?.primary?.image_url || r.receipt_image_url || undefined,
+        additionalReceiptUrls: normReceipts && normReceipts.extras.length > 0
+          ? normReceipts.extras
+          : (Array.isArray(r.additional_receipt_urls) ? r.additional_receipt_urls : undefined),
+        receiptHash: normReceipts?.primary?.receipt_hash || r.receipt_hash || undefined,
+        liquidationOpenedDate: r.liquidation_opened_date || '',
+        liquidationDeadline: r.liquidation_deadline || '',
+        receiptSubmittedBy: normReceipts?.primary?.submitted_by || r.receipt_submitted_by || undefined,
+        receiptSubmittedDate: normReceipts?.primary?.submitted_date || r.receipt_submitted_date || undefined,
+        auditStatus: (['Pending Receipts', 'Receipts Submitted', 'Audited', 'Flagged'].includes(r.audit_status)
+          ? r.audit_status
+          : 'Pending Receipts') as FinancialAuditRecord['auditStatus'],
+        auditorName: r.auditor_name || undefined,
+        auditedDate: r.audited_date || undefined,
+        auditNotes: r.audit_notes || undefined,
+        checklist: normChecklist && Object.keys(normChecklist).length > 0
+          ? (normChecklist as unknown as FinancialAuditRecord['checklist'])
+          : (r.checklist && typeof r.checklist === 'object' ? r.checklist : undefined)
+      };
+    });
     const auditByTxId = new Map<string, FinancialAuditRecord>();
     for (const a of financialAudits) {
       if (a.transactionId) auditByTxId.set(a.transactionId, a);
@@ -2176,6 +3461,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         activityId: r.activity_id,
         meetingId: r.meeting_id || undefined,
         fundSource: r.fund_source,
+        fundChannel: r.fund_channel ? normalizeFundChannel(r.fund_channel) : undefined,
         auditedStatus: r.audited_status,
         auditorId: linkedAudit?.auditorId || undefined,
         auditedBy: r.audited_by || linkedAudit?.auditorName,
@@ -2210,7 +3496,10 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       content: r.content,
       datePosted: r.date_posted,
       priority: r.priority,
-      postedBy: r.posted_by
+      postedBy: r.posted_by,
+      ...(r.is_archived ? { isArchived: true } : {}),
+      ...(r.archived_date ? { archivedDate: r.archived_date } : {}),
+      ...(r.archived_by ? { archivedBy: r.archived_by } : {})
     }));
 
     const logs = logsRes.rows.map(r => ({
@@ -2226,7 +3515,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
     }));
 
     const products = productsRes.rows.map(r => {
-      const parsedSizePrices = extractEggSizePricesFromRow(r);
+      const parsedSizePrices = sanitizeEggSizePrices(productPricesById.get(r.id)) || extractEggSizePricesFromRow(r);
       return {
         id: r.id,
         name: r.name,
@@ -2238,6 +3527,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         ...(parsedSizePrices ? { eggSizePrices: parsedSizePrices } : {}),
         quantityAvailable: r.quantity_available,
         stockStatus: r.stock_status,
+        ...(r.seller_member_id ? { sellerMemberId: r.seller_member_id } : {}),
         farmerName: r.farmer_name,
         farmerSitio: r.farmer_sitio,
         farmerPhone: r.farmer_phone,
@@ -2301,18 +3591,33 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       icon: r.icon
     }));
 
-    const funds = fundsRes.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      code: r.code,
-      initialFund: Number(r.initial_fund ?? r.allocated_amount ?? 0),
-      currentBalance: Number(r.current_balance || 0),
-      category: r.category || '',
-      source: r.source_origin || '',
-      description: r.description,
-      custodian: r.custodian,
-      lastUpdated: r.last_updated
-    }));
+    const funds = fundsRes.rows.map(r => {
+      const openings = fundOpeningsById.get(r.id);
+      const initialFcct = openings?.fcct ?? (r.initial_fcct != null ? Number(r.initial_fcct) : undefined);
+      const initialCash = openings?.cash ?? (r.initial_cash != null ? Number(r.initial_cash) : undefined);
+      const initialCollectibles = openings?.collectibles ?? (r.initial_collectibles != null ? Number(r.initial_collectibles) : undefined);
+      const derivedInitialFund = openings
+        ? (openings.fcct || 0) + (openings.cash || 0) + (openings.collectibles || 0)
+        : Number(r.initial_fund ?? r.allocated_amount ?? 0);
+      return {
+        id: r.id,
+        name: r.name,
+        code: r.code,
+        initialFund: derivedInitialFund,
+        currentBalance: Number(r.current_balance || 0),
+        ...(initialFcct != null ? { initialFcct } : {}),
+        ...(initialCash != null ? { initialCash } : {}),
+        ...(initialCollectibles != null ? { initialCollectibles } : {}),
+        ...(r.savings_deposit_fcct != null ? { savingsDepositFcct: Number(r.savings_deposit_fcct) } : {}),
+        ...(r.cash_on_hand != null ? { cashOnHand: Number(r.cash_on_hand) } : {}),
+        ...(r.collectibles != null ? { collectibles: Number(r.collectibles) } : {}),
+        category: r.category || '',
+        source: r.source_origin || '',
+        description: r.description,
+        custodian: r.custodian,
+        lastUpdated: r.last_updated
+      };
+    });
 
     return {
       users,
@@ -2338,7 +3643,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       membershipYearSnapshots
     };
   } finally {
-    client.release();
+    client?.release();
   }
 }
 
@@ -2356,17 +3661,37 @@ async function saveEntity(
   const activeRows = rows.filter((row) => row?.id && !mapping.deletedIds.has(row.id));
   if (activeRows.length === 0) return;
 
+  // Deduplicate by id (last occurrence wins) so multi-row INSERT ... ON CONFLICT DO UPDATE
+  // never hits PostgreSQL's "ON CONFLICT DO UPDATE command cannot affect row a second time".
+  const dedupedById = new Map<string, any>();
+  for (const row of activeRows) {
+    dedupedById.set(String(row.id), row);
+  }
+  const uniqueRows = Array.from(dedupedById.values());
+
   const columns = ['id', ...mapping.fields.map(([column]) => column)];
-  const placeholders = columns.map((_, index) => `$${index + 1} `);
+  const colCount = columns.length;
   const updates = columns.slice(1).map((column) =>
     mapping.table === 'users' && column === 'password'
       ? `password = CASE WHEN EXCLUDED.password IS NOT NULL AND EXCLUDED.password != '' THEN EXCLUDED.password ELSE users.password END`
-      : `${column} = EXCLUDED.${column} `
+      : `${column} = EXCLUDED.${column}`
   );
-  const query = `INSERT INTO ${mapping.table} (${columns.join(', ')}) VALUES(${placeholders.join(', ')}) ON CONFLICT (id) DO UPDATE SET ${updates.join(', ')} `;
-
-  for (const row of activeRows) {
-    const values = [row.id, ...mapping.fields.map(([, , transform]) => transform(row, row))];
+  // Batch rows into multi-row VALUES chunks (safe well below Postgres's 65,535 param limit)
+  // so 20+ rows commit in 1 network round-trip (~200ms) instead of 20+ sequential hops (~4s+).
+  const batchSize = Math.max(1, Math.min(100, Math.floor(10000 / Math.max(1, colCount))));
+  for (let start = 0; start < uniqueRows.length; start += batchSize) {
+    const batch = uniqueRows.slice(start, start + batchSize);
+    const values: any[] = [];
+    const valueTuples: string[] = [];
+    for (const row of batch) {
+      const rowValues = [row.id, ...mapping.fields.map(([, , transform]) => transform(row, row))];
+      const placeholders = rowValues.map((val) => {
+        values.push(val);
+        return `$${values.length}`;
+      });
+      valueTuples.push(`(${placeholders.join(', ')})`);
+    }
+    const query = `INSERT INTO ${mapping.table} (${columns.join(', ')}) VALUES ${valueTuples.join(', ')} ON CONFLICT (id) DO UPDATE SET ${updates.join(', ')}`;
     await client.query(query, values);
   }
 }
@@ -2397,9 +3722,9 @@ async function saveIgpExpenseSegments(
     ids.push(expense.id);
     await client.query(`
       INSERT INTO afa_igp_expenses(
-                                              id, produce, date, category, quantity, description, amount, recorded_by, fund_source, stage, expense_data
+                                              id, produce, date, category, quantity, description, amount, recorded_by, fund_source, fund_channel, stage, expense_data
                                             )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       ON CONFLICT (id) DO UPDATE SET
   produce = EXCLUDED.produce,
     date = EXCLUDED.date,
@@ -2409,6 +3734,7 @@ async function saveIgpExpenseSegments(
     amount = EXCLUDED.amount,
     recorded_by = EXCLUDED.recorded_by,
     fund_source = EXCLUDED.fund_source,
+    fund_channel = EXCLUDED.fund_channel,
     stage = EXCLUDED.stage,
     expense_data = EXCLUDED.expense_data;
   `, [
@@ -2421,6 +3747,7 @@ async function saveIgpExpenseSegments(
       cleanNumber(expense.amount),
       cleanText(expense.recordedBy, 200),
       cleanText(expense.fundSource, 200),
+      cleanOptionalFundChannel(expense.fundChannel),
       cleanText(expense.stage, 100),
       JSON.stringify(expense)
     ]);
@@ -2447,9 +3774,9 @@ async function saveIgpSales(
     ids.push(sale.id);
     await client.query(`
       INSERT INTO afa_igp_sales(
-    id, produce, date, stage, quantity, revenue, recorded_by, fund_source, notes, egg_size
+    id, produce, date, stage, quantity, revenue, recorded_by, fund_source, fund_channel, notes, egg_size
   )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       ON CONFLICT (id) DO UPDATE SET
   produce = EXCLUDED.produce,
     date = EXCLUDED.date,
@@ -2458,6 +3785,7 @@ async function saveIgpSales(
     revenue = EXCLUDED.revenue,
     recorded_by = EXCLUDED.recorded_by,
     fund_source = EXCLUDED.fund_source,
+    fund_channel = EXCLUDED.fund_channel,
     notes = EXCLUDED.notes,
     egg_size = EXCLUDED.egg_size;
   `, [
@@ -2469,6 +3797,7 @@ async function saveIgpSales(
       cleanNumber(sale.revenue),
       cleanText(sale.recordedBy, 200),
       cleanText(sale.fundSource, 200),
+      cleanOptionalFundChannel(sale.fundChannel),
       cleanText(sale.notes, 2000),
       cleanEggSize
     ]);
@@ -2538,25 +3867,27 @@ async function saveIgpHarvests(
     const largeCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Large'] || 0)));
     const xlCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Extra Large (XL)'] || 0)));
     const jumboCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Jumbo'] || 0)));
+    const crackedCount = Math.max(0, Math.floor(Number(cleanBreakdown?.['Cracked / Slightly Broken'] || 0)));
     await client.query(`
       INSERT INTO afa_igp_harvests(
     id, produce, date, time, collected_by, egg_count,
-    small_count, medium_count, large_count, xl_count, jumbo_count,
+    small_count, medium_count, large_count, xl_count, jumbo_count, cracked_count,
     notes, status,
     audited_by, audited_date, audit_remarks, signed_by, signed_date, signature_remarks
   )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
       ON CONFLICT (id) DO UPDATE SET
   produce = COALESCE(EXCLUDED.produce, afa_igp_harvests.produce),
     date = EXCLUDED.date,
     time = EXCLUDED.time,
     collected_by = EXCLUDED.collected_by,
     egg_count = EXCLUDED.egg_count,
-    small_count = CASE WHEN $20::boolean THEN EXCLUDED.small_count ELSE afa_igp_harvests.small_count END,
-    medium_count = CASE WHEN $20::boolean THEN EXCLUDED.medium_count ELSE afa_igp_harvests.medium_count END,
-    large_count = CASE WHEN $20::boolean THEN EXCLUDED.large_count ELSE afa_igp_harvests.large_count END,
-    xl_count = CASE WHEN $20::boolean THEN EXCLUDED.xl_count ELSE afa_igp_harvests.xl_count END,
-    jumbo_count = CASE WHEN $20::boolean THEN EXCLUDED.jumbo_count ELSE afa_igp_harvests.jumbo_count END,
+    small_count = CASE WHEN $21::boolean THEN EXCLUDED.small_count ELSE afa_igp_harvests.small_count END,
+    medium_count = CASE WHEN $21::boolean THEN EXCLUDED.medium_count ELSE afa_igp_harvests.medium_count END,
+    large_count = CASE WHEN $21::boolean THEN EXCLUDED.large_count ELSE afa_igp_harvests.large_count END,
+    xl_count = CASE WHEN $21::boolean THEN EXCLUDED.xl_count ELSE afa_igp_harvests.xl_count END,
+    jumbo_count = CASE WHEN $21::boolean THEN EXCLUDED.jumbo_count ELSE afa_igp_harvests.jumbo_count END,
+    cracked_count = CASE WHEN $21::boolean THEN EXCLUDED.cracked_count ELSE afa_igp_harvests.cracked_count END,
     notes = EXCLUDED.notes,
     status = EXCLUDED.status,
     audited_by = EXCLUDED.audited_by,
@@ -2577,6 +3908,7 @@ async function saveIgpHarvests(
       largeCount,
       xlCount,
       jumboCount,
+      crackedCount,
       cleanText(harvest.notes, 2000),
       cleanText(harvest.status, 50) || 'Pending Audit',
       cleanText(harvest.auditedBy, 200),
@@ -2587,7 +3919,412 @@ async function saveIgpHarvests(
       cleanText(harvest.signatureRemarks, 2000),
       hasBreakdown
     ]);
+    if (hasBreakdown && cleanBreakdown) {
+      await syncIgpHarvestGrades(client, harvest.id, cleanBreakdown);
+    }
   }
+}
+
+async function syncIgpProjects(
+  client: pg.PoolClient,
+  produces: string[],
+  closedYears?: number[] | null
+) {
+  const cleanProduces = Array.from(
+    new Set(
+      (Array.isArray(produces) ? produces : [])
+        .map((p) => cleanText(p, 200))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+  for (const name of cleanProduces) {
+    const projectType = inferIgpProjectType(name);
+    await client.query(`
+      INSERT INTO igp_projects(id, name, project_type, is_active)
+      VALUES($1, $2, $3, TRUE)
+      ON CONFLICT DO NOTHING;
+    `, [igpProjectIdForName(name), name, projectType]);
+    await client.query(
+      'UPDATE igp_projects SET project_type = $2, is_active = TRUE WHERE lower(trim(name)) = lower(trim($1));',
+      [name, projectType]
+    );
+  }
+  if (cleanProduces.length > 0) {
+    await client.query(
+      'UPDATE igp_projects SET is_active = (name = ANY($1::text[]))',
+      [cleanProduces]
+    );
+  }
+  if (Array.isArray(closedYears)) {
+    const cleanYears = Array.from(
+      new Set(
+        closedYears
+          .map((y) => Math.floor(cleanNumber(y)))
+          .filter((y) => y >= 2000 && y <= 2100)
+      )
+    );
+    for (const year of cleanYears) {
+      await client.query(
+        'INSERT INTO igp_closed_years(year) VALUES($1) ON CONFLICT (year) DO NOTHING;',
+        [year]
+      );
+    }
+    await client.query(
+      'DELETE FROM igp_closed_years WHERE NOT (year = ANY($1::int[]))',
+      [cleanYears]
+    );
+  }
+}
+
+async function syncIgpHarvestGrades(
+  client: pg.PoolClient,
+  harvestId: string,
+  cleanBreakdown: Partial<Record<EggSize, number>>
+) {
+  await client.query('DELETE FROM afa_igp_harvest_grades WHERE harvest_id = $1', [harvestId]);
+  const gradeCodes: string[] = [];
+  const quantities: number[] = [];
+  for (const [size, rawQty] of Object.entries(cleanBreakdown)) {
+    const gradeCode = eggSizeToGradeCode(size);
+    const qty = Math.max(0, Math.floor(Number(rawQty) || 0));
+    if (!gradeCode || qty <= 0) continue;
+    gradeCodes.push(gradeCode);
+    quantities.push(qty);
+  }
+  if (gradeCodes.length > 0) {
+    await client.query(`
+      INSERT INTO afa_igp_harvest_grades(harvest_id, grade_code, quantity)
+      SELECT $1, g, q FROM unnest($2::varchar[], $3::int[]) AS t(g, q)
+      ON CONFLICT (harvest_id, grade_code) DO UPDATE SET quantity = EXCLUDED.quantity;
+    `, [harvestId, gradeCodes, quantities]);
+  }
+}
+
+async function syncProductGradePrices(
+  client: pg.PoolClient,
+  productId: string,
+  cleanSizePrices?: Partial<Record<EggSize, number>>
+) {
+  await client.query('DELETE FROM product_grade_prices WHERE product_id = $1', [productId]);
+  if (!cleanSizePrices) return;
+  const gradeCodes: string[] = [];
+  const prices: number[] = [];
+  for (const [size, rawPrice] of Object.entries(cleanSizePrices)) {
+    const gradeCode = eggSizeToGradeCode(size);
+    const price = Number(rawPrice);
+    if (!gradeCode || !Number.isFinite(price) || price <= 0) continue;
+    gradeCodes.push(gradeCode);
+    prices.push(price);
+  }
+  if (gradeCodes.length > 0) {
+    await client.query(`
+      INSERT INTO product_grade_prices(product_id, grade_code, price)
+      SELECT $1, g, p FROM unnest($2::varchar[], $3::numeric[]) AS t(g, p)
+      ON CONFLICT (product_id, grade_code) DO UPDATE SET price = EXCLUDED.price;
+    `, [productId, gradeCodes, prices]);
+  }
+}
+
+async function syncFundOpenings(client: pg.PoolClient, fund: any) {
+  const initFcct = cleanOptionalSignedNumber(fund.initialFcct);
+  const initCash = cleanOptionalSignedNumber(fund.initialCash);
+  const initColl = cleanOptionalSignedNumber(fund.initialCollectibles);
+  const hasSplit = initFcct !== null || initCash !== null || initColl !== null;
+  const channels: FundChannel[] = ['fcct', 'cash', 'collectibles'];
+  const amounts: number[] = hasSplit
+    ? [initFcct ?? 0, initCash ?? 0, initColl ?? 0]
+    : [0, cleanNumber(getInitialFund(fund)), 0];
+  await client.query(`
+    INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+    SELECT $1, c, a FROM unnest($2::varchar[], $3::numeric[]) AS t(c, a)
+    ON CONFLICT (fund_id, channel_code) DO UPDATE SET opening_amount = EXCLUDED.opening_amount;
+  `, [fund.id, channels, amounts]);
+}
+
+async function syncBulkMemberCrops(client: pg.PoolClient, members: any[], deletedMemberIds: Set<string>) {
+  const memberIds: string[] = [];
+  const cropMemberIds: string[] = [];
+  const cropNames: string[] = [];
+  for (const m of members) {
+    if (!m?.id || deletedMemberIds.has(m.id) || m.primaryCrops === undefined) continue;
+    memberIds.push(m.id);
+    for (const crop of Array.from(new Set(cleanTextList(m.primaryCrops)))) {
+      cropMemberIds.push(m.id);
+      cropNames.push(crop);
+    }
+  }
+  if (memberIds.length === 0) return;
+  await client.query('DELETE FROM member_crops WHERE member_id = ANY($1::varchar[])', [memberIds]);
+  if (cropMemberIds.length > 0) {
+    await client.query(`
+      INSERT INTO member_crops(member_id, crop_name)
+      SELECT m, c FROM unnest($1::varchar[], $2::text[]) AS t(m, c)
+      ON CONFLICT DO NOTHING;
+    `, [cropMemberIds, cropNames]);
+  }
+}
+
+async function syncMemberAffiliations(client: pg.PoolClient, memberId: string, affiliations: unknown) {
+  if (!Array.isArray(affiliations)) return;
+  await client.query('DELETE FROM member_affiliations WHERE member_id = $1', [memberId]);
+  const ids: string[] = [];
+  const names: string[] = [];
+  const idNumbers: Array<string | null> = [];
+  const affTypes: Array<string | null> = [];
+  for (let idx = 0; idx < affiliations.length; idx++) {
+    const raw = affiliations[idx];
+    const name = typeof raw === 'string' ? cleanText(raw, 200) : cleanText((raw as any)?.name, 200);
+    if (!name) continue;
+    ids.push((typeof raw === 'object' && raw !== null ? cleanText((raw as any).id, 100) : null) || `${memberId}-aff-${idx + 1}`);
+    names.push(name);
+    idNumbers.push(typeof raw === 'object' && raw !== null ? cleanText((raw as any).idNumber, 100) : null);
+    affTypes.push(typeof raw === 'object' && raw !== null ? cleanText((raw as any).type, 80) : null);
+  }
+  if (ids.length > 0) {
+    await client.query(`
+      INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
+      SELECT id, $1, n, idn, at FROM unnest($2::varchar[], $3::text[], $4::varchar[], $5::varchar[]) AS t(id, n, idn, at)
+      ON CONFLICT (id) DO UPDATE SET
+        member_id = EXCLUDED.member_id,
+        name = EXCLUDED.name,
+        id_number = EXCLUDED.id_number,
+        affiliation_type = EXCLUDED.affiliation_type;
+    `, [memberId, ids, names, idNumbers, affTypes]);
+  }
+}
+
+async function syncMeetingAttendance(client: pg.PoolClient, meetingId: string, attendanceRecord: unknown) {
+  if (!attendanceRecord || typeof attendanceRecord !== 'object' || Array.isArray(attendanceRecord)) return;
+  const entries = Object.entries(attendanceRecord as Record<string, unknown>);
+  await client.query('DELETE FROM meeting_attendance WHERE meeting_id = $1', [meetingId]);
+  const memberIds: string[] = [];
+  const statuses: string[] = [];
+  for (const [rawMemberId, rawStatus] of entries) {
+    const memberId = cleanText(rawMemberId, 100);
+    if (!memberId) continue;
+    memberIds.push(memberId);
+    statuses.push(rawStatus === 'Absent' || rawStatus === 'Excused' ? rawStatus : 'Present');
+  }
+  if (memberIds.length > 0) {
+    await client.query(`
+      INSERT INTO meeting_attendance(meeting_id, member_id, attendance_status)
+      SELECT $1, m, s FROM unnest($2::varchar[], $3::varchar[]) AS t(m, s)
+      ON CONFLICT (meeting_id, member_id) DO UPDATE SET attendance_status = EXCLUDED.attendance_status;
+    `, [meetingId, memberIds, statuses]);
+  }
+}
+
+async function syncDelegationRequestScopes(client: pg.PoolClient, requestId: string, scopes: unknown) {
+  if (!Array.isArray(scopes)) return;
+  const cleanScopes = Array.from(
+    new Set(
+      scopes
+        .map((s) => cleanText(s, 60))
+        .filter((s): s is string => Boolean(s))
+    )
+  );
+  await client.query('DELETE FROM delegation_request_scopes WHERE request_id = $1', [requestId]);
+  if (cleanScopes.length > 0) {
+    await client.query(`
+      INSERT INTO delegation_request_scopes(request_id, scope)
+      SELECT $1, s FROM unnest($2::varchar[]) AS t(s)
+      ON CONFLICT DO NOTHING;
+    `, [requestId, cleanScopes]);
+  }
+}
+
+async function syncFinancialAuditChildren(
+  client: pg.PoolClient,
+  auditId: string,
+  params: {
+    receiptNumber: string | null;
+    primaryImg: string | null;
+    extraImgs: string[];
+    receiptHash: string | null;
+    submittedBy: string | null;
+    submittedDate: string | null;
+    checklist: unknown;
+  }
+) {
+  if (params.primaryImg || params.extraImgs.length > 0) {
+    await client.query('DELETE FROM financial_audit_receipts WHERE audit_id = $1', [auditId]);
+    if (params.primaryImg) {
+      await client.query(`
+        INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+        VALUES($1, $2, $3, $4, $5, TRUE, $6, $7)
+        ON CONFLICT (id) DO UPDATE SET
+          receipt_number = EXCLUDED.receipt_number,
+          image_url = EXCLUDED.image_url,
+          receipt_hash = EXCLUDED.receipt_hash,
+          submitted_by = EXCLUDED.submitted_by,
+          submitted_date = EXCLUDED.submitted_date;
+      `, [
+        `${auditId}-primary`,
+        auditId,
+        params.receiptNumber,
+        params.primaryImg,
+        params.receiptHash,
+        params.submittedBy,
+        params.submittedDate
+      ]);
+    }
+    for (let i = 0; i < params.extraImgs.length; i++) {
+      await client.query(`
+        INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+        VALUES($1, $2, $3, $4, NULL, FALSE, $5, $6)
+        ON CONFLICT (id) DO UPDATE SET
+          image_url = EXCLUDED.image_url,
+          submitted_by = EXCLUDED.submitted_by,
+          submitted_date = EXCLUDED.submitted_date;
+      `, [
+        `${auditId}-extra-${i + 1}`,
+        auditId,
+        params.receiptNumber,
+        params.extraImgs[i],
+        params.submittedBy,
+        params.submittedDate
+      ]);
+    }
+  }
+  if (params.checklist && typeof params.checklist === 'object' && !Array.isArray(params.checklist)) {
+    for (const [key, value] of Object.entries(params.checklist as Record<string, unknown>)) {
+      const cleanKey = cleanText(key, 100);
+      if (!cleanKey) continue;
+      await client.query(`
+        INSERT INTO financial_audit_checklist_items(audit_id, item_key, is_checked)
+        VALUES($1, $2, $3)
+        ON CONFLICT (audit_id, item_key) DO UPDATE SET is_checked = EXCLUDED.is_checked;
+      `, [auditId, cleanKey, Boolean(value)]);
+    }
+  }
+}
+
+async function syncMembershipYearRoster(
+  client: pg.PoolClient,
+  year: number,
+  listedMembers: unknown,
+  unpaidMemberIds: unknown
+) {
+  if (Array.isArray(listedMembers)) {
+    for (const entry of listedMembers) {
+      const memberId = cleanText((entry as any)?.memberId, 100);
+      if (!memberId) continue;
+      await client.query(`
+        INSERT INTO membership_year_roster(
+          year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid
+        )
+        VALUES($1, $2, $3, $4, $5, $6, $7, TRUE)
+        ON CONFLICT (year, member_id) DO NOTHING;
+      `, [
+        year,
+        memberId,
+        cleanText((entry as any)?.name, 200),
+        cleanText((entry as any)?.memberIdNumber, 100),
+        cleanText((entry as any)?.farmLocation, 200),
+        cleanNumber((entry as any)?.amountPaid),
+        cleanDateString((entry as any)?.datePaid, 50)
+      ]);
+    }
+  }
+  if (Array.isArray(unpaidMemberIds)) {
+    for (const rawId of unpaidMemberIds) {
+      const memberId = cleanText(rawId, 100);
+      if (!memberId) continue;
+      await client.query(`
+        INSERT INTO membership_year_roster(year, member_id, is_paid)
+        VALUES($1, $2, FALSE)
+        ON CONFLICT (year, member_id) DO NOTHING;
+      `, [year, memberId]);
+    }
+  }
+}
+
+async function saveIgpMortalities(
+  client: pg.PoolClient,
+  mortalities: LivestockMortalityLog[]
+) {
+  // Mortality records are finalized upon creation (append-only; never deleted or overwritten).
+  const ids: string[] = [];
+  const produces: string[] = [];
+  const stages: string[] = [];
+  const dates: Array<string | null> = [];
+  const quantities: number[] = [];
+  const causes: Array<string | null> = [];
+  const notesList: Array<string | null> = [];
+  const recordedBys: string[] = [];
+  for (const entry of mortalities) {
+    if (typeof entry?.id !== 'string' || !entry.id.trim()) {
+      throw new Error('Cannot sync IGP mortality log without a valid id');
+    }
+    const produce = cleanText(entry.produce, 200) || 'Poultry Raising (RTL)';
+    const qty = Math.max(0, Math.floor(cleanNumber(entry.quantity)));
+    if (qty <= 0) continue;
+    ids.push(entry.id);
+    produces.push(produce);
+    stages.push(cleanText(entry.stage, 100) || 'General');
+    dates.push(cleanDateString(entry.date, 50));
+    quantities.push(qty);
+    causes.push(cleanText(entry.cause, 200));
+    notesList.push(cleanText(entry.notes, 2000));
+    recordedBys.push(cleanText(entry.recordedBy, 200) || 'Officer');
+  }
+  if (ids.length === 0) return;
+  await client.query(`
+    INSERT INTO afa_igp_mortalities(
+      id, produce, stage, date, quantity, cause, notes, recorded_by
+    )
+    SELECT * FROM unnest(
+      $1::varchar[], $2::text[], $3::text[], $4::varchar[],
+      $5::integer[], $6::text[], $7::text[], $8::text[]
+    )
+    ON CONFLICT (id) DO NOTHING;
+  `, [ids, produces, stages, dates, quantities, causes, notesList, recordedBys]);
+}
+
+async function saveIgpProjectHandlers(
+  client: pg.PoolClient,
+  handlers: any[]
+) {
+  const ids: string[] = [];
+  for (const entry of handlers) {
+    if (typeof entry?.id !== 'string' || !entry.id.trim()) {
+      throw new Error('Cannot sync IGP project handler without a valid id');
+    }
+    const produce = cleanText(entry.produce, 200);
+    const memberId = cleanText(entry.memberId, 100);
+    if (!produce || !memberId) continue;
+    ids.push(entry.id);
+    await client.query(`
+      INSERT INTO igp_project_handlers(
+        id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes
+      )
+      SELECT
+        $1::varchar, $2::text, $3::varchar, $4::text, $5::varchar,
+        $6::varchar, $7::varchar, $8::text, $9::text
+      WHERE EXISTS (SELECT 1 FROM members WHERE id = $3::varchar)
+      ON CONFLICT (id) DO UPDATE SET
+        produce = EXCLUDED.produce,
+        member_id = EXCLUDED.member_id,
+        member_name = EXCLUDED.member_name,
+        role_label = EXCLUDED.role_label,
+        assigned_date = EXCLUDED.assigned_date,
+        status = EXCLUDED.status,
+        assigned_by = EXCLUDED.assigned_by,
+        notes = EXCLUDED.notes;
+    `, [
+      entry.id,
+      produce,
+      memberId,
+      cleanText(entry.memberName, 200) || 'Member',
+      cleanText(entry.roleLabel, 80) || 'Handler',
+      cleanDateString(entry.assignedDate, 50),
+      entry.status === 'Inactive' ? 'Inactive' : 'Active',
+      cleanText(entry.assignedBy, 200),
+      cleanText(entry.notes, 1000)
+    ]);
+  }
+
+  await client.query('DELETE FROM igp_project_handlers WHERE NOT (id = ANY($1::varchar[]))', [ids]);
 }
 
 export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
@@ -2600,6 +4337,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
   try {
     console.log('[DB DEBUG] Starting transaction...');
     await client.query('BEGIN');
+    await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
 
     // Track all deleted IDs across entities so they are NEVER re-inserted in this transaction
     const deletedUserIds = new Set<string>();
@@ -2633,17 +4371,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         await client.query(
           `DELETE FROM users
            WHERE lower(replace(role, ' ', '_')) = 'member'
-             AND (
-               id = ANY($1)
-               OR EXISTS (
-                 SELECT 1 FROM members m
-                 WHERE m.id = ANY($1)
-                   AND (
-                     (m.member_id_number IS NOT NULL AND m.member_id_number <> '' AND users.member_id_number = m.member_id_number)
-                     OR lower(trim(users.name)) = lower(trim(m.name))
-                   )
-               )
-             )`,
+             AND (id = ANY($1) OR member_id = ANY($1))`,
           [d.members]
         );
         await client.query('DELETE FROM members WHERE id = ANY($1)', [d.members]);
@@ -2669,24 +4397,17 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           await client.query(
             `DELETE FROM users
              WHERE lower(replace(role, ' ', '_')) = 'member'
-               AND NOT EXISTS (
-                 SELECT 1 FROM members cm
-                 WHERE cm.id = users.id
-                    OR lower(trim(cm.name)) = lower(trim(users.name))
-               )
-               AND (
-                 id = ANY($1)
-                 OR EXISTS (
-                   SELECT 1 FROM pending_members pm
-                   WHERE pm.id = ANY($1)
-                     AND lower(trim(users.name)) = lower(trim(pm.name))
-                 )
-               )`,
+               AND (id = ANY($1) OR member_id = ANY($1))`,
+            [rejectedPmIds]
+          );
+          await client.query(
+            `DELETE FROM members
+             WHERE id = ANY($1)
+               AND COALESCE(registration_status, 'Confirmed') <> 'Confirmed'`,
             [rejectedPmIds]
           );
         }
-        await client.query('DELETE FROM pending_members WHERE id = ANY($1)', [pms]);
-        console.log('[DB DELETE] Batch deleted pending_members:', pms);
+        console.log('[DB DELETE] Batch deleted rejected pending members:', rejectedPmIds);
       }
       if (Array.isArray(d.meetings) && d.meetings.length > 0) {
         d.meetings.forEach((id: string) => deletedMeetingIds.add(id));
@@ -2757,38 +4478,12 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       if (tbl) {
         if (tbl === 'members') {
           deletedMemberIds.add(state.deleteItem.id);
-          deletedUserIds.add(state.deleteItem.id);
-          await client.query(
-            `DELETE FROM users
-             WHERE lower(replace(role, ' ', '_')) = 'member'
-               AND (
-                 id = $1
-                 OR EXISTS (
-                   SELECT 1 FROM members m
-                   WHERE m.id = $1
-                     AND (
-                       (m.member_id_number IS NOT NULL AND m.member_id_number <> '' AND users.member_id_number = m.member_id_number)
-                       OR lower(trim(users.name)) = lower(trim(m.name))
-                     )
-                 )
-               )`,
-            [state.deleteItem.id]
-          );
-        }
-        if (tbl === 'pending_members') {
           deletedPendingMemberIds.add(state.deleteItem.id);
           deletedUserIds.add(state.deleteItem.id);
           await client.query(
             `DELETE FROM users
              WHERE lower(replace(role, ' ', '_')) = 'member'
-               AND (
-                 id = $1
-                 OR EXISTS (
-                   SELECT 1 FROM pending_members pm
-                   WHERE pm.id = $1
-                     AND lower(trim(users.name)) = lower(trim(pm.name))
-                 )
-               )`,
+               AND (id = $1 OR member_id = $1)`,
             [state.deleteItem.id]
           );
         }
@@ -2857,36 +4552,66 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           continue;
         }
 
-        // An existing account keeps its current role unless the incoming row was
-        // authorised by `roleUpdate`; otherwise a plain account sync could hand
-        // out officer seats. `$17` is the per-row authorisation flag.
+        const resolvedMemberId =
+          (typeof u.memberId === 'string' && u.memberId.trim()) ? u.memberId.trim() : resolvedId;
+        const incomingPendingList = Array.isArray(state.pendingMembers || state.pending_members)
+          ? (state.pendingMembers || state.pending_members)
+          : [];
+        const matchedPending = incomingPendingList.find(
+          (pm: any) => pm?.id && (String(pm.id).trim() === resolvedMemberId || String(pm.id).trim() === resolvedId)
+        );
+        const userMemberIdNum = cleanText(u.memberIdNumber, 100);
+        const userHasIssuedId = Boolean(
+          userMemberIdNum && userMemberIdNum.trim() !== '' && !/^pending\b/i.test(userMemberIdNum.trim())
+        );
+        const isMemberAccount = targetRole.trim().toLowerCase().replace(/\s+/g, '_') === 'member';
+        const initialRegStatus = matchedPending
+          ? (matchedPending.registrationStatus === 'Awaiting Treasurer Fee'
+              ? 'Awaiting Treasurer Fee'
+              : 'Pending Secretary Approval')
+          : (isMemberAccount && !userHasIssuedId && u.status === 'Inactive'
+              ? 'Awaiting Treasurer Fee'
+              : 'Confirmed');
+        const initialMemberStatus =
+          initialRegStatus === 'Confirmed'
+            ? (u.status === 'Inactive' ? 'Inactive' : 'Active')
+            : 'Inactive';
+
+        // Ensure every user (including officers) has a linked profile row in `members`
+        // without prematurely marking pending farmer registrations as 'Confirmed'.
         await client.query(`
-          INSERT INTO users(id, username, password, name, role, is_approved, joined_date, farm_location, primary_crops, contact_number, status, avatar_url, member_id_number, rsbsa_number, is_rsbsa_registered, mfa_enabled)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          INSERT INTO members(
+            id, name, farm_location, primary_crops, contact_number, status, joined_date,
+            member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
+          )
+          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          ON CONFLICT (id) DO NOTHING;
+        `, [
+          resolvedMemberId, cleanName, cleanText(u.farmLocation, 200),
+          cleanTextList(u.primaryCrops), cleanText(u.contactNumber, 50),
+          initialMemberStatus,
+          cleanDateString(u.joinedDate, 50), userMemberIdNum,
+          cleanText(u.rsbsaNumber, 100), Boolean(u.isRsbsaRegistered),
+          safeImageUrl(u.avatarUrl), initialRegStatus
+        ]);
+
+        // Slim users upsert: authentication, role, and MFA fields only.
+        // An existing account keeps its current role unless authorized by `roleUpdate`.
+        // `$8` is the per-row role authorization flag; `$6` (index 5) is `is_approved`.
+        await client.query(`
+          INSERT INTO users(id, member_id, username, password, role, is_approved, mfa_enabled)
+          VALUES($1, $2, $3, $4, $5, $6, $7)
           ON CONFLICT (id) DO UPDATE SET
-  username = CASE
-    WHEN EXISTS (SELECT 1 FROM users u2 WHERE lower(u2.username) = lower(EXCLUDED.username) AND u2.id <> users.id)
-      THEN users.username
-    ELSE EXCLUDED.username
-  END,
-    name = EXCLUDED.name,
-    role = CASE WHEN $17::boolean THEN EXCLUDED.role ELSE users.role END,
-      joined_date = EXCLUDED.joined_date,
-      farm_location = EXCLUDED.farm_location,
-      primary_crops = EXCLUDED.primary_crops,
-      contact_number = EXCLUDED.contact_number,
-      status = EXCLUDED.status,
-      avatar_url = EXCLUDED.avatar_url,
-      member_id_number = EXCLUDED.member_id_number,
-      rsbsa_number = EXCLUDED.rsbsa_number,
-      is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
-      mfa_enabled = COALESCE(users.mfa_enabled, EXCLUDED.mfa_enabled);
-  `, [
-          resolvedId, cleanUsername, '', cleanName, targetRole, isApproved,
-          cleanDateString(u.joinedDate, 50), cleanText(u.farmLocation, 200),
-          cleanTextList(u.primaryCrops), cleanText(u.contactNumber, 50), u.status === 'Inactive' ? 'Inactive' : 'Active',
-          safeImageUrl(u.avatarUrl), cleanText(u.memberIdNumber, 100), cleanText(u.rsbsaNumber, 100),
-          Boolean(u.isRsbsaRegistered),
+            member_id = COALESCE(users.member_id, EXCLUDED.member_id),
+            username = CASE
+              WHEN EXISTS (SELECT 1 FROM users u2 WHERE lower(u2.username) = lower(EXCLUDED.username) AND u2.id <> users.id)
+                THEN users.username
+              ELSE EXCLUDED.username
+            END,
+            role = CASE WHEN $8::boolean THEN EXCLUDED.role ELSE users.role END,
+            mfa_enabled = COALESCE(users.mfa_enabled, EXCLUDED.mfa_enabled);
+        `, [
+          resolvedId, resolvedMemberId, cleanUsername, '', targetRole, isApproved,
           // MFA is enabled by enrollment only (auth endpoints), never by a sync row.
           false,
           !isNewAccount && u.roleAuthorized === true
@@ -2895,79 +4620,89 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       console.log('[DB DEBUG] Users saved');
     }
 
-    // 2. Members (filtered to never re-insert deleted members)
+    // 2. Members (filtered to never re-insert deleted members; batched in deterministic id order)
     if (state.members && Array.isArray(state.members)) {
-      const activeMembers = state.members.filter((m: any) => !deletedMemberIds.has(m.id));
+      const dedupedMembers = new Map<string, any>();
+      for (const m of state.members) {
+        if (!m || typeof m.id !== 'string' || !m.id || deletedMemberIds.has(m.id)) continue;
+        if (!cleanText(m.name, 200)) continue;
+        dedupedMembers.set(m.id, m);
+      }
+      const activeMembers = Array.from(dedupedMembers.values()).sort((a, b) => String(a.id).localeCompare(String(b.id)));
       console.log('[DB DEBUG] Saving', activeMembers.length, 'members...');
-      for (const m of activeMembers) {
-        if (!m || typeof m.id !== 'string' || !m.id) continue;
-        const memberName = cleanText(m.name, 200);
-        if (!memberName) continue;
-        const cleanMemberIdNum = cleanText(m.memberIdNumber, 100);
-        const hasIssuedId = Boolean(
-          cleanMemberIdNum &&
-          cleanMemberIdNum.trim() !== '' &&
-          !/^pending\b/i.test(cleanMemberIdNum.trim())
-        );
-        const rawInactiveReason = m.inactiveReason ? cleanText(m.inactiveReason, 500) : null;
-        const isOnboardingReason =
-          !rawInactiveReason ||
-          rawInactiveReason === 'Unpaid dues' ||
-          rawInactiveReason === 'Pending Secretary Approval' ||
-          rawInactiveReason === 'Awaiting Treasurer Fee';
-        const effectiveMemberStatus =
-          hasIssuedId && isOnboardingReason
-            ? 'Active'
-            : (m.status === 'Inactive' ? 'Inactive' : 'Active');
+      const MEMBER_BATCH_SIZE = 100;
+      for (let start = 0; start < activeMembers.length; start += MEMBER_BATCH_SIZE) {
+        const batch = activeMembers.slice(start, start + MEMBER_BATCH_SIZE);
+        const values: any[] = [];
+        const tuples: string[] = [];
+        for (const m of batch) {
+          const memberName = cleanText(m.name, 200)!;
+          const cleanMemberIdNum = cleanText(m.memberIdNumber, 100);
+          const hasIssuedId = Boolean(
+            cleanMemberIdNum &&
+            cleanMemberIdNum.trim() !== '' &&
+            !/^pending\b/i.test(cleanMemberIdNum.trim())
+          );
+          const rawInactiveReason = m.inactiveReason ? cleanText(m.inactiveReason, 500) : null;
+          const isOnboardingReason =
+            !rawInactiveReason ||
+            rawInactiveReason === 'Unpaid dues' ||
+            rawInactiveReason === 'Pending Secretary Approval' ||
+            rawInactiveReason === 'Awaiting Treasurer Fee';
+          const effectiveMemberStatus =
+            hasIssuedId && isOnboardingReason
+              ? 'Active'
+              : (m.status === 'Inactive' ? 'Inactive' : 'Active');
+          const rowValues = [
+            m.id, memberName, cleanText(m.farmLocation, 200),
+            cleanTextList(m.primaryCrops), cleanText(m.contactNumber, 50), effectiveMemberStatus,
+            cleanDateString(m.joinedDate, 50), cleanMemberIdNum, cleanText(m.rsbsaNumber, 100),
+            Boolean(m.isRsbsaRegistered), safeImageUrl(m.avatarUrl), cleanText(m.gender, 20),
+            cleanDateString(m.birthDate, 50)
+          ];
+          const placeholders = rowValues.map((val) => {
+            values.push(val);
+            return `$${values.length}`;
+          });
+          tuples.push(`(${placeholders.join(', ')}, 'Confirmed')`);
+        }
         await client.query(`
-          INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, registration_status)
+          VALUES ${tuples.join(', ')}
           ON CONFLICT (id) DO UPDATE SET
-  name = EXCLUDED.name,
-    farm_location = EXCLUDED.farm_location,
-    primary_crops = EXCLUDED.primary_crops,
-    contact_number = EXCLUDED.contact_number,
-    status = EXCLUDED.status,
-    joined_date = EXCLUDED.joined_date,
-    member_id_number = EXCLUDED.member_id_number,
-    rsbsa_number = EXCLUDED.rsbsa_number,
-    is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
-    avatar_url = EXCLUDED.avatar_url,
-    gender = EXCLUDED.gender,
-    birth_date = EXCLUDED.birth_date;
-  `, [
-          m.id, memberName, cleanText(m.farmLocation, 200),
-          cleanTextList(m.primaryCrops), cleanText(m.contactNumber, 50), effectiveMemberStatus,
-          cleanDateString(m.joinedDate, 50), cleanMemberIdNum, cleanText(m.rsbsaNumber, 100),
-          Boolean(m.isRsbsaRegistered), safeImageUrl(m.avatarUrl), cleanText(m.gender, 20),
-          cleanDateString(m.birthDate, 50)
-        ]);
+            name = EXCLUDED.name,
+            farm_location = EXCLUDED.farm_location,
+            primary_crops = EXCLUDED.primary_crops,
+            contact_number = EXCLUDED.contact_number,
+            status = EXCLUDED.status,
+            joined_date = EXCLUDED.joined_date,
+            member_id_number = EXCLUDED.member_id_number,
+            rsbsa_number = EXCLUDED.rsbsa_number,
+            is_rsbsa_registered = EXCLUDED.is_rsbsa_registered,
+            avatar_url = EXCLUDED.avatar_url,
+            gender = EXCLUDED.gender,
+            birth_date = EXCLUDED.birth_date,
+            registration_status = 'Confirmed';
+        `, values);
       }
       await client.query(`
-        DELETE FROM pending_members pm
-        WHERE EXISTS (
-          SELECT 1 FROM members m
-          WHERE m.id = pm.id
-             OR lower(trim(m.name)) = lower(trim(pm.name))
-        );
-      `);
-      await client.query(`
         UPDATE users u
-        SET
-          status = m.status,
-          member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number),
-          is_approved = CASE WHEN m.status = 'Active' THEN TRUE ELSE u.is_approved END
+        SET is_approved = TRUE
         FROM members m
         WHERE lower(replace(u.role, ' ', '_')) = 'member'
-          AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)));
+          AND (u.member_id = m.id OR u.id = m.id)
+          AND COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+          AND m.status = 'Active';
       `);
       console.log('[DB DEBUG] Members saved');
     }
 
-    // 2b. Pending Members (Unconfirmed registrations awaiting Secretary approval or Treasurer fee confirmation)
+    // 2b. Pending Members (stored in unified `members` table with non-Confirmed `registration_status`)
     const rawPendingMembers = state.pendingMembers || state.pending_members;
     if (rawPendingMembers && Array.isArray(rawPendingMembers)) {
-      const confirmedMembersRes = await client.query('SELECT id, lower(trim(name)) AS norm_name FROM members');
+      const confirmedMembersRes = await client.query(
+        "SELECT id, lower(trim(name)) AS norm_name FROM members WHERE COALESCE(registration_status, 'Confirmed') = 'Confirmed'"
+      );
       const confirmedIds = new Set<string>(
         confirmedMembersRes.rows.map((r: any) => String(r.id || '').trim()).filter(Boolean)
       );
@@ -2993,15 +4728,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const pmName = cleanText(pm.name, 200);
         if (!pmName) continue;
         await client.query(`
-          INSERT INTO pending_members(
-            id, name, username, farm_location, primary_crops, contact_number, joined_date,
+          INSERT INTO members(
+            id, name, farm_location, primary_crops, contact_number, status, joined_date,
             rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, affiliations,
             registration_status, approved_by_secretary, approved_by_secretary_date
           )
-          VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16)
+          VALUES($1, $2, $3, $4, $5, 'Inactive', $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15)
           ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name,
-            username = COALESCE(EXCLUDED.username, pending_members.username),
             farm_location = EXCLUDED.farm_location,
             primary_crops = EXCLUDED.primary_crops,
             contact_number = EXCLUDED.contact_number,
@@ -3014,11 +4748,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             affiliations = EXCLUDED.affiliations,
             registration_status = EXCLUDED.registration_status,
             approved_by_secretary = EXCLUDED.approved_by_secretary,
-            approved_by_secretary_date = EXCLUDED.approved_by_secretary_date;
+            approved_by_secretary_date = EXCLUDED.approved_by_secretary_date
+          WHERE COALESCE(members.registration_status, 'Confirmed') <> 'Confirmed';
         `, [
           pm.id,
           pmName,
-          cleanText(pm.username, 100),
           cleanText(pm.farmLocation, 200),
           cleanTextList(pm.primaryCrops),
           cleanText(pm.contactNumber, 50),
@@ -3033,16 +4767,9 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(pm.approvedBySecretary, 200),
           cleanDateString(pm.approvedBySecretaryDate, 50)
         ]);
+        await syncMemberAffiliations(client, pm.id, pm.affiliations);
       }
-      // Always purge any pending_members rows that already exist in confirmed `members`.
-      await client.query(`
-        DELETE FROM pending_members pm
-        WHERE EXISTS (
-          SELECT 1 FROM members m
-          WHERE m.id = pm.id
-             OR lower(trim(m.name)) = lower(trim(pm.name))
-        );
-      `);
+      await syncBulkMemberCrops(client, activePending, deletedPendingMemberIds);
     }
     // A President push carries approval-only rows (id + presidentApproval*). Those
     // must update the sign-off columns and nothing else, so the Treasurer's
@@ -3150,7 +4877,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           liquidation_deadline = COALESCE(EXCLUDED.liquidation_deadline, financial_audits.liquidation_deadline),
           receipt_submitted_by = COALESCE(EXCLUDED.receipt_submitted_by, financial_audits.receipt_submitted_by),
           receipt_submitted_date = COALESCE(EXCLUDED.receipt_submitted_date, financial_audits.receipt_submitted_date),
-          audit_status = EXCLUDED.audit_status,
+          audit_status = CASE
+            WHEN financial_audits.audit_status = 'Audited' AND $21 = FALSE THEN financial_audits.audit_status
+            ELSE EXCLUDED.audit_status
+          END,
           auditor_name = COALESCE(EXCLUDED.auditor_name, financial_audits.auditor_name),
           audited_date = COALESCE(EXCLUDED.audited_date, financial_audits.audited_date),
           audit_notes = COALESCE(EXCLUDED.audit_notes, financial_audits.audit_notes),
@@ -3175,9 +4905,19 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(tx.auditedBy || dbTx.audited_by, 200),
           cleanDateString(tx.auditedDate || dbTx.audited_date, 50),
           cleanText(tx.auditNotes || dbTx.audit_notes, 2000),
-          tx.auditChecklist && typeof tx.auditChecklist === 'object' ? JSON.stringify(tx.auditChecklist) : null
+          tx.auditChecklist && typeof tx.auditChecklist === 'object' ? JSON.stringify(tx.auditChecklist) : null,
+          Boolean(state.auditorReviewOnly)
         ]
       );
+      await syncFinancialAuditChildren(client, auditId, {
+        receiptNumber: cleanOrNo,
+        primaryImg,
+        extraImgs,
+        receiptHash: computedHash,
+        submittedBy: cleanText(tx.receiptSubmittedBy, 200),
+        submittedDate: cleanDateString(tx.receiptSubmittedDate, 50),
+        checklist: tx.auditChecklist
+      });
     };
 
     const rawTxList = state.financialTransactions || state.transactions;
@@ -3259,8 +4999,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanDateString(tx.liquidationDeadline, 50) ||
           (tx.date ? computeLiquidationDeadline(String(tx.date)) : null);
         await client.query(`
-          INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, fund_channel, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
           ON CONFLICT (id) DO UPDATE SET
   type = EXCLUDED.type,
     category = EXCLUDED.category,
@@ -3270,17 +5010,31 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     recorded_by = EXCLUDED.recorded_by,
     activity_id = EXCLUDED.activity_id,
     fund_source = EXCLUDED.fund_source,
+    fund_channel = COALESCE(EXCLUDED.fund_channel, financial_transactions.fund_channel),
     purpose = COALESCE(EXCLUDED.purpose, financial_transactions.purpose),
     liquidation_deadline = COALESCE(EXCLUDED.liquidation_deadline, financial_transactions.liquidation_deadline),
-    audited_status = EXCLUDED.audited_status,
-    audited_by = EXCLUDED.audited_by,
-    audited_date = EXCLUDED.audited_date,
-    audit_notes = EXCLUDED.audit_notes,
+    audited_status = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audited_status
+      ELSE EXCLUDED.audited_status
+    END,
+    audited_by = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audited_by
+      ELSE COALESCE(EXCLUDED.audited_by, financial_transactions.audited_by)
+    END,
+    audited_date = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audited_date
+      ELSE COALESCE(EXCLUDED.audited_date, financial_transactions.audited_date)
+    END,
+    audit_notes = CASE
+      WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audit_notes
+      ELSE COALESCE(EXCLUDED.audit_notes, financial_transactions.audit_notes)
+    END,
     meeting_id = EXCLUDED.meeting_id;
   `, [
           tx.id, txType === 'income' ? 'income' : 'expense', cleanText(tx.category, 100) || 'Uncategorized',
           cleanNumber(txAmount), cleanDateString(tx.date, 50), cleanText(tx.description, 2000),
           cleanText(tx.recordedBy, 200), activityId, cleanText(tx.fundSource, 200),
+          cleanOptionalFundChannel(tx.fundChannel) || 'cash',
           cleanText(tx.purpose, 2000), resolvedDeadline,
           AUDITED_STATUSES.includes(String(tx.auditedStatus)) ? String(tx.auditedStatus) : 'Unaudited',
           cleanText(tx.auditedBy, 200), cleanDateString(tx.auditedDate, 50), cleanText(tx.auditNotes, 2000),
@@ -3311,7 +5065,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     minutes = EXCLUDED.minutes,
     officer_in_charge = EXCLUDED.officer_in_charge,
     attendance_record = EXCLUDED.attendance_record,
-    minutes_approval_status = COALESCE(EXCLUDED.minutes_approval_status, meetings.minutes_approval_status),
+    minutes_approval_status = CASE
+      WHEN meetings.minutes_approval_status = 'Approved' AND EXCLUDED.minutes_approval_status = 'Pending Approval'
+        THEN meetings.minutes_approval_status
+      ELSE COALESCE(EXCLUDED.minutes_approval_status, meetings.minutes_approval_status)
+    END,
     approved_by = COALESCE(EXCLUDED.approved_by, meetings.approved_by),
     approved_date = COALESCE(EXCLUDED.approved_date, meetings.approved_date),
     approval_remarks = COALESCE(EXCLUDED.approval_remarks, meetings.approval_remarks);
@@ -3323,6 +5081,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(mt.minutesApprovalStatus, 50), cleanText(mt.approvedBy, 200),
           cleanDateString(mt.approvedDate, 50), cleanText(mt.approvalRemarks, 2000)
         ]);
+        await syncMeetingAttendance(client, mt.id, mt.attendanceRecord);
       }
       console.log('[DB DEBUG] Meetings saved');
     }
@@ -3362,7 +5121,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         ? deriveIgpLivestockInventory(
           state.livestockIgp.expenses,
           Array.isArray(state.livestockIgp.sales) ? state.livestockIgp.sales : [],
-          state.livestockIgp.produces?.[0]
+          state.livestockIgp.produces?.[0],
+          Array.isArray(state.livestockIgp.mortalityLogs) ? state.livestockIgp.mortalityLogs : []
         )
         : [];
       const livestockInventory = (() => {
@@ -3394,6 +5154,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         Array.isArray(state.livestockIgp.closedYears) ? state.livestockIgp.closedYears : null
       ]);
       await client.query("DELETE FROM afa_igp WHERE id != 'main_state'");
+      await syncIgpProjects(
+        client,
+        Array.isArray(state.livestockIgp.produces) ? state.livestockIgp.produces : [],
+        Array.isArray(state.livestockIgp.closedYears) ? state.livestockIgp.closedYears : null
+      );
       if (livestockInventory) {
         await saveIgpLivestock(client, livestockInventory);
       }
@@ -3407,7 +5172,22 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       if (Array.isArray(state.livestockIgp.sales)) {
         await saveIgpSales(client, state.livestockIgp.sales);
       }
+      if (Array.isArray(state.livestockIgp.mortalityLogs)) {
+        await saveIgpMortalities(client, state.livestockIgp.mortalityLogs);
+      }
+      if (Array.isArray(state.livestockIgp.projectHandlers)) {
+        await saveIgpProjectHandlers(client, state.livestockIgp.projectHandlers);
+      }
       if (eggHarvests && eggHarvests.length > 0) await saveIgpHarvests(client, eggHarvests);
+      await client.query(`
+        UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);
+        UPDATE afa_igp_sales t SET egg_grade_code = g.code FROM egg_grades g WHERE t.egg_size IS NOT NULL AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code) AND (t.egg_grade_code IS DISTINCT FROM g.code);
+      `);
       console.log('[DB DEBUG] AFA IGP state saved');
     }
 
@@ -3419,32 +5199,76 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         eggHarvests = eggHarvests.filter((harvest: any) => !existingIds.has(harvest?.id));
       }
       await saveIgpHarvests(client, eggHarvests);
+      await client.query(`UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
     }
 
-    // 6. System Logs
+    if (Array.isArray(state.mortalityLogs) && !state.livestockIgp) {
+      const existing = await client.query('SELECT id FROM afa_igp_mortalities');
+      const existingIds = new Set(existing.rows.map((row: any) => row?.id));
+      const newMortalityLogs = state.mortalityLogs.filter((entry: any) => !existingIds.has(entry?.id));
+      await saveIgpMortalities(client, newMortalityLogs);
+      await client.query(`UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE lower(trim(t.produce)) = lower(trim(p.name)) AND (t.project_id IS DISTINCT FROM p.id);`);
+      // Immediately recompute normalized live headcounts so mortalities logged by
+      // Caretakers, Auditor, or President automatically deduct in afa_igp_livestocks.
+      const [expRows, saleRows, mortRows] = await Promise.all([
+        client.query('SELECT * FROM afa_igp_expenses'),
+        client.query('SELECT * FROM afa_igp_sales'),
+        client.query('SELECT * FROM afa_igp_mortalities')
+      ]);
+      const dbExpenses = mergeIgpExpenses(expRows.rows);
+      const dbSales: IgpSale[] = saleRows.rows.map((r: any) => ({
+        id: r.id,
+        produce: r.produce,
+        stage: r.stage,
+        date: r.date || '',
+        quantity: Number(r.quantity || 0),
+        revenue: Number(r.revenue || 0),
+        recordedBy: r.recorded_by || ''
+      }));
+      const dbMorts: LivestockMortalityLog[] = mortRows.rows.map((r: any) => ({
+        id: r.id,
+        produce: r.produce || 'Poultry Raising (RTL)',
+        stage: r.stage || 'General',
+        date: r.date || '',
+        quantity: Math.max(0, Math.floor(Number(r.quantity || 0))),
+        cause: r.cause || undefined,
+        notes: r.notes || undefined,
+        recordedBy: r.recorded_by || ''
+      }));
+      const recomputed = deriveIgpLivestockInventory(dbExpenses, dbSales, undefined, dbMorts);
+      if (recomputed.length > 0) {
+        await saveIgpLivestock(client, recomputed);
+      }
+    }
+
+    // 6. System Logs (append-only via ON CONFLICT DO NOTHING so officers cannot overwrite historical logs)
     const logList = state.systemLogs || state.logs;
     if (logList && Array.isArray(logList)) {
-      console.log('[DB DEBUG] Saving', logList.length, 'system logs...');
+      const dedupedLogs = new Map<string, any>();
       for (const lg of logList) {
         if (!lg || typeof lg.id !== 'string' || !lg.id) continue;
+        dedupedLogs.set(lg.id, lg);
+      }
+      const uniqueLogs = Array.from(dedupedLogs.values());
+      console.log('[DB DEBUG] Saving', uniqueLogs.length, 'system logs...');
+      if (uniqueLogs.length > 0) {
         await client.query(`
           INSERT INTO system_logs(id, timestamp, user_name, role, action, details, sync_status, hash, previous_hash)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)
-          ON CONFLICT (id) DO UPDATE SET
-  timestamp = EXCLUDED.timestamp,
-    user_name = EXCLUDED.user_name,
-    role = EXCLUDED.role,
-    action = EXCLUDED.action,
-    details = EXCLUDED.details,
-    sync_status = EXCLUDED.sync_status,
-    hash = EXCLUDED.hash,
-    previous_hash = EXCLUDED.previous_hash;
-  `, [
-          lg.id, cleanDateString(lg.timestamp, 100), cleanText((lg as any).user || (lg as any).userName, 200) || 'Officer',
-          cleanText(lg.role, 50), cleanText(lg.action, 300), cleanText(lg.details, 4000),
-          lg.syncStatus === 'pending' ? 'pending' : 'synced',
-          /^[a-f0-9]{64}$/i.test(String(lg.hash || '')) ? String(lg.hash) : null,
-          /^[a-f0-9]{1,64}$/i.test(String(lg.previousHash || '')) ? String(lg.previousHash) : null
+          SELECT * FROM unnest(
+            $1::varchar[], $2::varchar[], $3::text[], $4::varchar[],
+            $5::text[], $6::text[], $7::varchar[], $8::text[], $9::text[]
+          )
+          ON CONFLICT (id) DO NOTHING;
+        `, [
+          uniqueLogs.map((lg) => lg.id),
+          uniqueLogs.map((lg) => cleanDateString(lg.timestamp, 100)),
+          uniqueLogs.map((lg) => cleanText((lg as any).user || (lg as any).userName, 200) || 'Officer'),
+          uniqueLogs.map((lg) => cleanText(lg.role, 50)),
+          uniqueLogs.map((lg) => cleanText(lg.action, 300)),
+          uniqueLogs.map((lg) => cleanText(lg.details, 4000)),
+          uniqueLogs.map(() => 'synced'),
+          uniqueLogs.map((lg) => (/^[a-f0-9]{64}$/i.test(String(lg.hash || '')) ? String(lg.hash) : null)),
+          uniqueLogs.map((lg) => (/^[a-f0-9]{1,64}$/i.test(String(lg.previousHash || '')) ? String(lg.previousHash) : null))
         ]);
       }
       console.log('[DB DEBUG] System logs saved');
@@ -3460,10 +5284,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         await client.query(`
           INSERT INTO products(
             id, name, ceb_name, category, description, unit, price,
-            small_price, medium_price, large_price, xl_price, jumbo_price,
-            quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
+            small_price, medium_price, large_price, xl_price, jumbo_price, cracked_price,
+            quantity_available, stock_status, seller_member_id, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
           )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     ceb_name = EXCLUDED.ceb_name,
@@ -3476,8 +5300,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     large_price = EXCLUDED.large_price,
     xl_price = EXCLUDED.xl_price,
     jumbo_price = EXCLUDED.jumbo_price,
+    cracked_price = EXCLUDED.cracked_price,
     quantity_available = EXCLUDED.quantity_available,
     stock_status = EXCLUDED.stock_status,
+    seller_member_id = EXCLUDED.seller_member_id,
     farmer_name = EXCLUDED.farmer_name,
     farmer_sitio = EXCLUDED.farmer_sitio,
     farmer_phone = EXCLUDED.farmer_phone,
@@ -3495,11 +5321,13 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanSizePrices?.['Large'] ?? null,
           cleanSizePrices?.['Extra Large (XL)'] ?? null,
           cleanSizePrices?.['Jumbo'] ?? null,
+          cleanSizePrices?.['Cracked / Slightly Broken'] ?? null,
           cleanText(p.quantityAvailable, 100),
-          cleanText(p.stockStatus, 50), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
+          cleanText(p.stockStatus, 50), cleanText(p.sellerMemberId, 100), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
           cleanText(p.contactPerson, 200), safeImageUrl(p.imageUrl), p.isPublished !== false,
           cleanText(p.updatedBy, 200), cleanText(p.managedBy, 200), cleanDateString(p.dateUpdated, 50)
         ]);
+        await syncProductGradePrices(client, p.id, cleanSizePrices);
       }
       console.log('[DB DEBUG] Products saved');
     }
@@ -3524,7 +5352,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     vote_in_favor = EXCLUDED.vote_in_favor,
     vote_against = EXCLUDED.vote_against,
     vote_abstain = EXCLUDED.vote_abstain,
-    status = EXCLUDED.status;
+    status = CASE
+      WHEN resolutions.status IN ('Approved', 'Archived') AND EXCLUDED.status = 'Pending Approval'
+        THEN resolutions.status
+      ELSE EXCLUDED.status
+    END;
   `, [
           r.id, cleanText(r.resolutionNumber, 100), cleanText(r.title, 300), cleanText(r.description, 20000),
           cleanDateString(r.dateAgreed, 50), cleanText(r.movedBy, 200), cleanText(r.secondedBy, 200),
@@ -3544,18 +5376,22 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const announcementTitle = cleanText(a.title, 300);
         if (!announcementTitle) continue;
         await client.query(`
-          INSERT INTO announcements(id, title, category, content, date_posted, priority, posted_by)
-  VALUES($1, $2, $3, $4, $5, $6, $7)
+          INSERT INTO announcements(id, title, category, content, date_posted, priority, posted_by, is_archived, archived_date, archived_by)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
           ON CONFLICT (id) DO UPDATE SET
   title = EXCLUDED.title,
     category = EXCLUDED.category,
     content = EXCLUDED.content,
     date_posted = EXCLUDED.date_posted,
     priority = EXCLUDED.priority,
-    posted_by = EXCLUDED.posted_by;
+    posted_by = EXCLUDED.posted_by,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by;
   `, [
           a.id, announcementTitle, cleanText(a.category, 100), cleanText(a.content, 20000),
-          cleanDateString(a.datePosted, 50), cleanText(a.priority, 50), cleanText(a.postedBy, 200)
+          cleanDateString(a.datePosted, 50), cleanText(a.priority, 50), cleanText(a.postedBy, 200),
+          Boolean(a.isArchived), cleanDateString(a.archivedDate, 50), cleanText(a.archivedBy, 200)
         ]);
       }
       console.log('[DB DEBUG] Announcements saved');
@@ -3616,13 +5452,19 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         // A fund code is printed on statements; keep it short and alphanumeric.
         const fundCode = (cleanText(f.code, 50) || fundName).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 50) || 'FUND';
         await client.query(`
-          INSERT INTO organization_funds(id, name, code, initial_fund, current_balance, description, custodian, last_updated, category, source_origin)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          INSERT INTO organization_funds(id, name, code, initial_fund, current_balance, initial_fcct, initial_cash, initial_collectibles, savings_deposit_fcct, cash_on_hand, collectibles, description, custodian, last_updated, category, source_origin)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     code = EXCLUDED.code,
     initial_fund = EXCLUDED.initial_fund,
     current_balance = EXCLUDED.current_balance,
+    initial_fcct = EXCLUDED.initial_fcct,
+    initial_cash = EXCLUDED.initial_cash,
+    initial_collectibles = EXCLUDED.initial_collectibles,
+    savings_deposit_fcct = EXCLUDED.savings_deposit_fcct,
+    cash_on_hand = EXCLUDED.cash_on_hand,
+    collectibles = EXCLUDED.collectibles,
     description = EXCLUDED.description,
     custodian = EXCLUDED.custodian,
     last_updated = EXCLUDED.last_updated,
@@ -3630,10 +5472,17 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     source_origin = EXCLUDED.source_origin;
   `, [
           f.id, fundName, fundCode, cleanNumber(getInitialFund(f)), cleanNumber(f.currentBalance),
+          cleanOptionalSignedNumber(f.initialFcct),
+          cleanOptionalSignedNumber(f.initialCash),
+          cleanOptionalSignedNumber(f.initialCollectibles),
+          cleanOptionalSignedNumber(f.savingsDepositFcct),
+          cleanOptionalSignedNumber(f.cashOnHand),
+          cleanOptionalSignedNumber(f.collectibles),
           cleanText(f.description, 2000) || '', cleanText(f.custodian, 200) || '',
           cleanDateString(f.lastUpdated, 50) || new Date().toISOString().split('T')[0],
           cleanText(f.category, 100), cleanText(f.source, 200)
         ]);
+        await syncFundOpenings(client, f);
       }
       console.log('[DB DEBUG] Organization funds saved');
     }
@@ -3674,9 +5523,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           p.id, cleanText(p.memberId, 100), cleanText(p.memberName, 200) || 'Member',
           cleanText(p.memberIdNumber, 100), year, cleanNumber(p.amount),
           cleanDateString(p.datePaid, 50), cleanText(p.method, 50) || 'Cash', cleanText(p.referenceNo, 100),
-          ['Pending', 'Verified', 'Voided'].includes(String(p.status)) ? p.status : 'Pending',
+          String(p.status) === 'Voided' ? 'Voided' : 'Verified',
           cleanText(p.recordedBy, 200), cleanDateString(p.recordedAt, 50),
-          cleanText(p.verifiedBy, 200), cleanDateString(p.verifiedDate, 50),
+          cleanText(p.verifiedBy, 200) || cleanText(p.recordedBy, 200) || 'Treasurer',
+          cleanDateString(p.verifiedDate, 50) || cleanDateString(p.datePaid, 50),
           cleanText(p.voidedBy, 200), cleanDateString(p.voidedDate, 50),
           cleanText(p.voidReason, 2000), cleanText(p.notes, 2000), cleanText(p.transactionId, 100)
         ]);
@@ -3700,6 +5550,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           JSON.stringify(Array.isArray(snap.unpaidMemberIds) ? snap.unpaidMemberIds : []),
           cleanText(snap.remarks, 2000)
         ]);
+        await syncMembershipYearRoster(client, year, snap.listedMembers, snap.unpaidMemberIds);
       }
     }
 
@@ -3747,6 +5598,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['large_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Large'] ?? null],
           ['xl_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Extra Large (XL)'] ?? null],
           ['jumbo_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Jumbo'] ?? null],
+          ['cracked_price', 'eggSizePrices', (r) => sanitizeEggSizePrices(r.eggSizePrices)?.['Cracked / Slightly Broken'] ?? null],
           ['quantity_available', 'quantityAvailable', (r) => r.quantityAvailable || null], ['stock_status', 'stockStatus', (r) => r.stockStatus],
           ['farmer_name', 'farmerName', (r) => r.farmerName || null], ['farmer_sitio', 'farmerSitio', (r) => r.farmerSitio || null],
           ['farmer_phone', 'farmerPhone', (r) => r.farmerPhone || null], ['contact_person', 'contactPerson', (r) => r.contactPerson || null],
@@ -3807,7 +5659,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       {
         table: 'announcements', deletedIds: deletedAnnouncementIds, fields: [
           ['title', 'title', (r) => r.title], ['category', 'category', (r) => r.category], ['content', 'content', (r) => r.content],
-          ['date_posted', 'datePosted', (r) => r.datePosted], ['priority', 'priority', (r) => r.priority], ['posted_by', 'postedBy', (r) => r.postedBy]
+          ['date_posted', 'datePosted', (r) => r.datePosted], ['priority', 'priority', (r) => r.priority], ['posted_by', 'postedBy', (r) => r.postedBy],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.archivedDate || null],
+          ['archived_by', 'archivedBy', (r) => r.archivedBy || null]
         ]
       },
       {
@@ -3819,7 +5674,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       {
         table: 'organization_funds', deletedIds: deletedFundIds, fields: [
           ['name', 'name', (r) => r.name], ['code', 'code', (r) => r.code], ['initial_fund', 'initialFund', (r) => getInitialFund(r)],
-          ['current_balance', 'currentBalance', (r) => r.currentBalance || 0], ['description', 'description', (r) => r.description || ''],
+          ['current_balance', 'currentBalance', (r) => r.currentBalance || 0],
+          ['initial_fcct', 'initialFcct', (r) => cleanOptionalSignedNumber(r.initialFcct)],
+          ['initial_cash', 'initialCash', (r) => cleanOptionalSignedNumber(r.initialCash)],
+          ['initial_collectibles', 'initialCollectibles', (r) => cleanOptionalSignedNumber(r.initialCollectibles)],
+          ['savings_deposit_fcct', 'savingsDepositFcct', (r) => cleanOptionalSignedNumber(r.savingsDepositFcct)],
+          ['cash_on_hand', 'cashOnHand', (r) => cleanOptionalSignedNumber(r.cashOnHand)],
+          ['collectibles', 'collectibles', (r) => cleanOptionalSignedNumber(r.collectibles)],
+          ['description', 'description', (r) => r.description || ''],
           ['custodian', 'custodian', (r) => r.custodian || ''], ['last_updated', 'lastUpdated', (r) => r.lastUpdated || new Date().toISOString().split('T')[0]],
           ['category', 'category', (r) => r.category || null], ['source_origin', 'source', (r) => r.source || null]
         ]
@@ -3874,7 +5736,94 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           };
         });
       }
-      if (Array.isArray(rows)) await saveEntity(client, rows, mapping);
+      if (Array.isArray(rows)) {
+        await saveEntity(client, rows, mapping);
+        if (mapping.table === 'members') {
+          await syncBulkMemberCrops(client, rows, deletedMemberIds);
+          for (const m of rows) {
+            if (!m?.id || deletedMemberIds.has(m.id)) continue;
+            if (Array.isArray(m.affiliations) && m.affiliations.length > 0) {
+              await syncMemberAffiliations(client, m.id, m.affiliations);
+            }
+          }
+        } else if (mapping.table === 'delegation_requests') {
+          for (const dr of rows) {
+            if (!dr?.id || deletedDelegationIds.has(dr.id)) continue;
+            if (Array.isArray(dr.scopes)) {
+              await syncDelegationRequestScopes(client, dr.id, dr.scopes);
+            }
+          }
+        }
+      }
+    }
+
+    // Keep normalized Foreign Key links synchronized for touched entities
+    if (Array.isArray(state.financialTransactions || state.transactions) || Array.isArray(state.organizationFunds || state.funds)) {
+      await client.query(`
+        UPDATE financial_transactions ft
+        SET fund_id = f.id
+        FROM organization_funds f
+        WHERE ft.fund_source IS NOT NULL AND trim(ft.fund_source) <> ''
+          AND (
+            lower(trim(ft.fund_source)) = lower(trim(f.id))
+            OR lower(trim(ft.fund_source)) = lower(trim(f.code))
+            OR lower(trim(ft.fund_source)) = lower(trim(f.name))
+            OR lower(trim(ft.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+          )
+          AND (ft.fund_id IS DISTINCT FROM f.id);
+      `);
+    }
+    if (state.livestockIgp || Array.isArray(state.organizationFunds || state.funds)) {
+      await client.query(`
+        UPDATE afa_igp_expenses t
+        SET fund_id = f.id
+        FROM organization_funds f
+        WHERE t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+          AND (
+            lower(trim(t.fund_source)) = lower(trim(f.id))
+            OR lower(trim(t.fund_source)) = lower(trim(f.code))
+            OR lower(trim(t.fund_source)) = lower(trim(f.name))
+            OR lower(trim(t.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+          )
+          AND (t.fund_id IS DISTINCT FROM f.id);
+      `);
+      await client.query(`
+        UPDATE afa_igp_sales t
+        SET fund_id = f.id
+        FROM organization_funds f
+        WHERE t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+          AND (
+            lower(trim(t.fund_source)) = lower(trim(f.id))
+            OR lower(trim(t.fund_source)) = lower(trim(f.code))
+            OR lower(trim(t.fund_source)) = lower(trim(f.name))
+            OR lower(trim(t.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+          )
+          AND (t.fund_id IS DISTINCT FROM f.id);
+      `);
+    }
+    if (Array.isArray(state.members) || Array.isArray(state.users)) {
+      await client.query(`
+        UPDATE users u
+        SET member_id = m.id
+        FROM members m
+        WHERE u.member_id IS NULL AND m.id = u.id;
+      `);
+    }
+    if (Array.isArray(state.products) || Array.isArray(state.members)) {
+      await client.query(`
+        UPDATE products p
+        SET seller_member_id = NULL
+        WHERE p.seller_member_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = p.seller_member_id);
+      `);
+      await client.query(`
+        UPDATE products p
+        SET seller_member_id = m.id
+        FROM members m
+        WHERE p.seller_member_id IS NULL
+          AND p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
+          AND lower(trim(p.farmer_name)) = lower(trim(m.name));
+      `);
     }
 
     console.log('[DB DEBUG] Committing transaction...');

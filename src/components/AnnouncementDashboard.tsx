@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Announcement } from '../types';
-import { useLanguage } from '../i18n/LanguageContext';
-import {  getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { escapeHtml, triggerPrintWindow } from '../utils/htmlEscape';
+import { getSecureItem, setSecureItem } from '../utils/secureStorage';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import {
   Megaphone, Search, Bell, Calendar, Tag, CloudSun,
   AlertTriangle, BookOpen, User, Phone,
@@ -20,7 +19,6 @@ export default function AnnouncementDashboard({
   onMarkAllAsRead,
   isOfficerMode = false
 }: AnnouncementDashboardProps) {
-  const { isEnglish: en } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedPriority, setSelectedPriority] = useState<string>('All');
@@ -88,20 +86,23 @@ export default function AnnouncementDashboard({
   const getCategoryLabel = (category: string) => {
     switch (category) {
       case 'Meeting':
-        return { en: 'Meeting Notice', ceb: 'Pahibalo sa Tigom' };
+        return 'Meeting Notice';
       case 'Assistance':
-        return { en: 'Farmer Assistance', ceb: 'Tabang sa Mag-uuma' };
+        return 'Farmer Assistance';
       case 'Weather':
-        return { en: 'Weather Warning', ceb: 'Pahidaan sa Panahon' };
+        return 'Weather Warning';
       case 'Price Advisory':
-        return { en: 'Crop Price Advisory', ceb: 'Presyo sa Merkado' };
+        return 'Crop Price Advisory';
       default:
-        return { en: 'General Bulletin', ceb: 'Kinatibuk-ang Pahibalo' };
+        return 'General Bulletin';
     }
   };
 
+  // Active (non-archived) announcements only for member / general board view
+  const activeAnnouncements = announcements.filter(ann => !ann.isArchived);
+
   // Filter logic
-  const filteredAnnouncements = announcements.filter(ann => {
+  const filteredAnnouncements = activeAnnouncements.filter(ann => {
     const matchesSearch = ann.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
                           ann.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
                           ann.postedBy.toLowerCase().includes(searchQuery.toLowerCase());
@@ -113,11 +114,11 @@ export default function AnnouncementDashboard({
   });
 
   // Calculate statistics for the dashboard highlights
-  const totalCount = announcements.length;
-  const unreadCount = announcements.filter(ann => !readIds.includes(ann.id)).length;
-  const highPriorityCount = announcements.filter(ann => ann.priority === 'High').length;
-  const assistanceCount = announcements.filter(ann => ann.category === 'Assistance').length;
-  const priceAdvisoryCount = announcements.filter(ann => ann.category === 'Price Advisory').length;
+  const totalCount = activeAnnouncements.length;
+  const unreadCount = activeAnnouncements.filter(ann => !readIds.includes(ann.id)).length;
+  const highPriorityCount = activeAnnouncements.filter(ann => ann.priority === 'High').length;
+  const assistanceCount = activeAnnouncements.filter(ann => ann.category === 'Assistance').length;
+  const priceAdvisoryCount = activeAnnouncements.filter(ann => ann.category === 'Price Advisory').length;
 
   // Colors based on theme mode
   const theme = {
@@ -134,14 +135,12 @@ export default function AnnouncementDashboard({
   };
 
   const handlePrintAnnouncement = (ann: Announcement) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    
     const catLabel = getCategoryLabel(ann.category);
     const priorityClass = ['high', 'medium', 'low'].includes(String(ann.priority).toLowerCase())
       ? String(ann.priority).toLowerCase()
       : 'low';
-    printWindow.document.write(`
+    openPrintDocument(`
+      <!DOCTYPE html>
       <html>
         <head>
           <title>AFA Bulletin - ${escapeHtml(ann.title)}</title>
@@ -168,12 +167,12 @@ export default function AnnouncementDashboard({
           
           <div class="meta-grid">
             <div>
-              <div class="meta-item"><strong>Category:</strong> ${escapeHtml(catLabel.en)} (${escapeHtml(catLabel.ceb)})</div>
+              <div class="meta-item"><strong>Category:</strong> ${escapeHtml(catLabel)}</div>
               <div class="meta-item"><strong>Priority:</strong> <span class="badge ${priorityClass}">${escapeHtml(ann.priority)} Priority</span></div>
             </div>
             <div style="text-align: right;">
-              <div class="meta-item"><strong>Date Posted (Adlaw):</strong> ${escapeHtml(ann.datePosted)}</div>
-              <div class="meta-item"><strong>Posted By (Nag-post):</strong> ${escapeHtml(ann.postedBy)}</div>
+              <div class="meta-item"><strong>Date Posted:</strong> ${escapeHtml(ann.datePosted)}</div>
+              <div class="meta-item"><strong>Posted By:</strong> ${escapeHtml(ann.postedBy)}</div>
             </div>
           </div>
 
@@ -188,8 +187,6 @@ export default function AnnouncementDashboard({
         </body>
       </html>
     `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow);
   };
 
   return (
@@ -211,7 +208,7 @@ export default function AnnouncementDashboard({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer bg-[#EAF4EC] hover:bg-[#D8F3DC] text-[#1B4332] border-[#2D6A4F]/25"
           >
             <Check className="w-3.5 h-3.5" />
-            <span>Basahon Tanan (Mark All as Read)</span>
+            <span>Mark All as Read</span>
           </button>
         )}
       </div>
@@ -296,7 +293,7 @@ export default function AnnouncementDashboard({
           <input
             id="bulletin-search-input"
             type="text"
-            placeholder="Pangitaa ang anunsyo o balita... (Search titles or details...)"
+            placeholder="Search announcement titles or details..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className={`w-full pl-9 pr-4 py-2.5 text-xs sm:text-sm rounded-xl focus:outline-none focus:ring-1 focus:ring-emerald-600/30 ${theme.inputBg}`}
@@ -323,7 +320,7 @@ export default function AnnouncementDashboard({
 
         {/* Priority Filter */}
         <div className="space-y-1 w-full md:w-44">
-          <label className="block text-[9px] font-black text-[#1B4332] uppercase">Lebel sa Importansya (Priority)</label>
+          <label className="block text-[9px] font-black text-[#1B4332] uppercase">Priority</label>
           <select
             id="priority-filter-select"
             value={selectedPriority}
@@ -347,7 +344,7 @@ export default function AnnouncementDashboard({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {filteredAnnouncements.map((ann) => {
                 const isRead = readIds.includes(ann.id);
-                const cebLabel = getCategoryLabel(ann.category).ceb;
+                const categoryLabel = getCategoryLabel(ann.category);
                 
                 // Priority specific classes
                 const priorityStyles = {
@@ -371,20 +368,20 @@ export default function AnnouncementDashboard({
                         <div className="flex items-center gap-1.5">
                           {getCategoryIcon(ann.category)}
                           <span className="text-[10px] font-black uppercase tracking-wider block text-[#455C50]">
-                            {cebLabel}
+                            {categoryLabel}
                           </span>
                         </div>
                         
                         <div className="flex items-center gap-1.5">
                           {ann.priority === 'High' && (
                             <span className="bg-red-100 text-red-800 border border-red-300 text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider">
-                              DINALIAN
+                              URGENT
                             </span>
                           )}
                           {!isRead && (
                             <span className="bg-amber-600 text-white font-black text-[8px] px-1.5 py-0.5 rounded uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
                               <span className="w-1 h-1 rounded-full bg-white animate-ping" />
-                              Bag-o
+                              New
                             </span>
                           )}
                         </div>
@@ -407,9 +404,9 @@ export default function AnnouncementDashboard({
 
                     {/* Footer Row */}
                     <div className="mt-5 pt-3.5 border-t border-[#E9E4D9] flex justify-between items-center text-[10px] text-[#455C50]">
-                      <span className="font-semibold">Ni: {ann.postedBy}</span>
+                      <span className="font-semibold">By: {ann.postedBy}</span>
                       <span className="text-[#1B4332] font-extrabold group-hover:underline flex items-center gap-0.5">
-                        Basaha <span className="text-xs">→</span>
+                        Read <span className="text-xs">→</span>
                       </span>
                     </div>
                   </div>
@@ -421,7 +418,7 @@ export default function AnnouncementDashboard({
               <Megaphone className="w-10 h-10 text-[#455C50] mx-auto mb-3" />
               <h3 className="font-bold text-[#1B4332] text-sm">No announcements found</h3>
               <p className="text-xs text-[#455C50] max-w-sm mx-auto mt-1">
-                Sulayi pag-usab ang imong mga filters o pag-search og laing pulong.
+                Try adjusting your filters or searching with different keywords.
               </p>
             </div>
           )}
@@ -434,7 +431,7 @@ export default function AnnouncementDashboard({
           <div className={`p-5 rounded-3xl border ${theme.cardBg} space-y-4 shadow-sm`}>
             <h3 className="text-xs font-black text-[#455C50] uppercase tracking-wider flex items-center gap-1.5 border-b border-[#E9E4D9] pb-2.5">
               <User className="w-4.5 h-4.5 text-[#2D6A4F]" />
-              <span>Public Information & Media Desk</span>
+              <span>Public Information &amp; Media Desk</span>
             </h3>
 
             <div className="space-y-3.5 text-xs">
@@ -449,7 +446,7 @@ export default function AnnouncementDashboard({
               </div>
 
               <p className={`leading-relaxed text-[11.5px] ${theme.subText}`}>
-                Ako ang inyong tig-balita sa asosasyon. Kung duna moy pangutana mahitungod sa semilya, abono, o tabang agrikultura gikan sa munisipyo sa Tuburan, mahimo ninyo akong tawgan o pakit-on sa akong opisina sa barangay.
+                I serve as the association&apos;s public information officer. If you have questions about seeds, fertilizers, or agricultural assistance from the Municipality of Tuburan, you may call me or visit the barangay office.
               </p>
 
               <div className="space-y-2 pt-1">
@@ -469,7 +466,7 @@ export default function AnnouncementDashboard({
                 >
                   <Info className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                   <p className="text-[#33473d] leading-normal">
-                    <strong className="text-[#1B4332]">Pahinumdom:</strong> Ang tinuod nga presyo sa Copra ug Mais mag-agad sa matag semana nga advisory gikan sa Departamento sa Agrikultura (DA).
+                    <strong className="text-[#1B4332]">Note:</strong> Actual market prices for Copra and Corn follow the weekly advisory from the Department of Agriculture (DA).
                   </p>
                 </div>
               </div>
@@ -495,7 +492,7 @@ export default function AnnouncementDashboard({
               <div className="flex items-center gap-2">
                 {getCategoryIcon(selectedAnnouncement.category, "w-5 h-5")}
                 <span className="text-[11px] font-black tracking-widest text-[#1B4332] uppercase">
-                  {getCategoryLabel(selectedAnnouncement.category).en}
+                  {getCategoryLabel(selectedAnnouncement.category)}
                 </span>
               </div>
               <button

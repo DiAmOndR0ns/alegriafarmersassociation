@@ -1,18 +1,23 @@
-import React, { useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, AlertTriangle, CheckCircle, FileText, Filter, ShieldCheck, Wallet, Package, Pencil, Boxes, Search, Wrench, ShoppingBag, PackageMinus, XCircle, Camera, Clock, Printer, Receipt, Upload, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, AlertTriangle, Check, CheckCircle, ChevronDown, FileText, Filter, ShieldCheck, Wallet, Package, Pencil, Boxes, Search, Wrench, ShoppingBag, PackageMinus, XCircle, Camera, Clock, Printer, Receipt, Upload, X } from 'lucide-react';
 import { FinancialTransaction, FinancialAuditChecklist, LivestockIgpState, InventoryItem, InventoryAssetType, Product, AssociationActivity, Meeting, User } from '../types';
 import { getTotalAvailableEggCount } from '../utils/eggInventory';
 import {
+  FinancialApprovalGroup,
   LIQUIDATION_WINDOW_DAYS,
   computeBudgetVariance,
   computeReceiptFingerprint,
+  formatApprovalDateRange,
   getLiquidationCountdown,
   getTransactionReceiptUrls,
+  getUnauditedReadyForAuditTransactions,
+  groupUnauditedTransactionsForAudit,
   hasAttachedReceipts,
   isAuditChecklistComplete,
 } from '../utils/financialAudit';
 import { compressImageFile } from '../utils/imageUpload';
 import { resolveOfficerPrefixed } from '../utils/officers';
+import { openPrintDocument, safePrintImageUrl } from '../utils/htmlEscape';
 import {
   getAvailableInventoryQuantity,
   getInventoryAssetType,
@@ -36,6 +41,14 @@ interface AuditorViewProps {
       receiptImageUrl?: string;
       additionalReceiptUrls?: string[];
       liquidatedAmount?: number;
+      checklist?: FinancialAuditChecklist;
+    }
+  ) => void;
+  onAuditTransactionsBatch?: (
+    ids: string[],
+    notes: string,
+    options?: {
+      groupLabel?: string;
       checklist?: FinancialAuditChecklist;
     }
   ) => void;
@@ -64,6 +77,7 @@ export default function AuditorView({
   meetings = [],
   livestockIgp,
   onAuditTransaction,
+  onAuditTransactionsBatch,
   onSubmitReceipt,
   onOpenReportModal,
   inventory = [],
@@ -89,6 +103,26 @@ export default function AuditorView({
     amountAndVarianceVerified: false,
   });
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+
+  // Compiled group audit verification state (groups unaudited income + receipt-attached expenses by Type + Category)
+  const [expandedAuditGroups, setExpandedAuditGroups] = useState<Record<string, boolean>>({});
+  const [batchAuditTarget, setBatchAuditTarget] = useState<{
+    title: string;
+    subtitle: string;
+    groupLabel: string;
+    transactions: FinancialTransaction[];
+    totalIncome: number;
+    totalExpense: number;
+    dateRange: string;
+    includesExpenses: boolean;
+  } | null>(null);
+  const [batchAuditNotes, setBatchAuditNotes] = useState('');
+  const [batchAuditError, setBatchAuditError] = useState('');
+  const [batchAuditChecklist, setBatchAuditChecklist] = useState<FinancialAuditChecklist>({
+    receiptLegible: false,
+    vendorAndDateMatch: false,
+    amountAndVarianceVerified: false,
+  });
 
   // Inventory inspection state (Auditor inspects Treasurer-purchased assets; no manual add/delete)
   const [inventoryTab, setInventoryTab] = useState<'audit' | 'inventory' | 'eggs'>('audit');
@@ -139,6 +173,124 @@ export default function AuditorView({
   });
   const [visibleTransactionCount, setVisibleTransactionCount] = useState(10);
   const visibleTransactions = filteredTransactions.slice(0, visibleTransactionCount);
+
+  const readyForAuditTx = useMemo(
+    () => getUnauditedReadyForAuditTransactions(transactions),
+    [transactions]
+  );
+  const readyForAuditGroups = useMemo(
+    () => groupUnauditedTransactionsForAudit(readyForAuditTx),
+    [readyForAuditTx]
+  );
+  const readyAuditTotals = useMemo(() => {
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const tx of readyForAuditTx) {
+      if (tx.type === 'income') totalIncome += Number(tx.amount) || 0;
+      else totalExpense += Number(tx.amount) || 0;
+    }
+    return {
+      totalIncome: Math.round(totalIncome * 100) / 100,
+      totalExpense: Math.round(totalExpense * 100) / 100,
+    };
+  }, [readyForAuditTx]);
+
+  const toggleAuditGroupExpanded = (groupKey: string) => {
+    setExpandedAuditGroups(prev => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  };
+
+  const openGroupBatchAudit = (group: FinancialApprovalGroup) => {
+    setBatchAuditTarget({
+      title: `${group.category} (${group.type === 'income' ? 'Income' : 'Expense'})`,
+      subtitle: `${group.count} unaudited ${group.count === 1 ? 'record' : 'records'} ready for verification`,
+      groupLabel: group.category,
+      transactions: group.transactions,
+      totalIncome: group.type === 'income' ? group.totalAmount : 0,
+      totalExpense: group.type === 'expense' ? group.totalAmount : 0,
+      dateRange: formatApprovalDateRange(group.earliestDate, group.latestDate),
+      includesExpenses: group.type === 'expense',
+    });
+    setBatchAuditNotes('');
+    setBatchAuditError('');
+    setBatchAuditChecklist({
+      receiptLegible: false,
+      vendorAndDateMatch: false,
+      amountAndVarianceVerified: false,
+    });
+  };
+
+  const openVerifyAllReadyAudit = () => {
+    if (readyForAuditTx.length === 0) return;
+    const dates = readyForAuditTx
+      .map(tx => String(tx.date || '').slice(0, 10))
+      .filter(Boolean)
+      .sort();
+    const includesExpenses = readyForAuditTx.some(tx => tx.type === 'expense');
+    setBatchAuditTarget({
+      title: 'All Ready-to-Audit Financial Records',
+      subtitle: `${readyForAuditTx.length} unaudited ${readyForAuditTx.length === 1 ? 'record' : 'records'} across ${readyForAuditGroups.length} ${readyForAuditGroups.length === 1 ? 'group' : 'groups'}`,
+      groupLabel: 'compiled financial',
+      transactions: readyForAuditTx,
+      totalIncome: readyAuditTotals.totalIncome,
+      totalExpense: readyAuditTotals.totalExpense,
+      dateRange: formatApprovalDateRange(dates[0] || '', dates[dates.length - 1] || ''),
+      includesExpenses,
+    });
+    setBatchAuditNotes('');
+    setBatchAuditError('');
+    setBatchAuditChecklist({
+      receiptLegible: false,
+      vendorAndDateMatch: false,
+      amountAndVarianceVerified: false,
+    });
+  };
+
+  const handleConfirmBatchAudit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!batchAuditTarget) return;
+
+    if (batchAuditTarget.includesExpenses && !isAuditChecklistComplete(batchAuditChecklist)) {
+      setBatchAuditError(
+        'Complete all 3 verification checklist items before verifying a batch that includes expense records.'
+      );
+      return;
+    }
+
+    const ids = batchAuditTarget.transactions.map(tx => tx.id);
+    const defaultNote = batchAuditTarget.includesExpenses
+      ? 'Verified compiled records against attached official receipts and 3-point audit checklist.'
+      : 'Verified and approved compiled income records.';
+    const finalNotes = batchAuditNotes.trim() || defaultNote;
+
+    if (onAuditTransactionsBatch) {
+      onAuditTransactionsBatch(ids, finalNotes, {
+        groupLabel: batchAuditTarget.groupLabel,
+        checklist: batchAuditTarget.includesExpenses ? batchAuditChecklist : undefined,
+      });
+    } else {
+      for (const tx of batchAuditTarget.transactions) {
+        const urls = getTransactionReceiptUrls(tx);
+        onAuditTransaction(
+          tx.id,
+          'Audited',
+          finalNotes,
+          tx.type === 'expense'
+            ? {
+                receiptNumber: tx.receiptNumber,
+                receiptImageUrl: urls[0],
+                additionalReceiptUrls: urls.slice(1),
+                liquidatedAmount: tx.liquidatedAmount ?? tx.amount,
+                checklist: batchAuditChecklist,
+              }
+            : undefined
+        );
+      }
+    }
+
+    setBatchAuditTarget(null);
+    setBatchAuditNotes('');
+    setBatchAuditError('');
+  };
 
   const openAudit = (transaction: FinancialTransaction, status: 'Audited' | 'Flagged') => {
     setSelectedTransaction(transaction);
@@ -248,7 +400,7 @@ export default function AuditorView({
   </table>
   ${receipts.length > 0
         ? `<h3 style="font-size:12px;text-transform:uppercase;color:#1B4332;margin-bottom:6px;">Attached Official Receipt Photo(s) (${receipts.length})</h3>
-         <div class="receipts">${receipts.map((u, idx) => `<img src="${esc(u)}" alt="Receipt ${idx + 1}" />`).join('')}</div>`
+         <div class="receipts">${receipts.map((u, idx) => { const safeUrl = safePrintImageUrl(u); return safeUrl ? `<img src="${esc(safeUrl)}" alt="Receipt ${idx + 1}" />` : ''; }).join('')}</div>`
         : `<p style="font-size:11px;color:#8D2300;font-weight:bold;">No digital receipt photo attached to this record.</p>`
       }
   <div class="sigs">
@@ -259,13 +411,7 @@ export default function AuditorView({
 </body>
 </html>`;
 
-    const win = window.open('', '_blank', 'width=880,height=740');
-    if (!win) return;
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    setTimeout(() => win.print(), 250);
+    openPrintDocument(html, { features: 'width=880,height=740', waitForImages: receipts.length > 0 });
   };
 
   const resolveAcquisitionLink = (activityId?: string, meetingId?: string): string | null => {
@@ -840,6 +986,164 @@ export default function AuditorView({
               </div>
             </div>
           </section>
+
+          {readyForAuditGroups.length > 0 && (
+            <section className="rounded-2xl border border-emerald-300 bg-white shadow-sm overflow-hidden text-left" aria-label="Compiled group verification">
+              <div className="bg-[#1B4332] text-[#F4EFE6] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                  <ShieldCheck className="h-5 w-5 text-[#D8F3DC] shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-white">Compiled Group Verification</h3>
+                    <p className="text-[11px] text-[#B7E4C7] font-medium">
+                      {readyForAuditTx.length} unaudited {readyForAuditTx.length === 1 ? 'record' : 'records'} ready to verify across {readyForAuditGroups.length} {readyForAuditGroups.length === 1 ? 'group' : 'groups'}
+                      {pendingReceiptsCount > 0 ? ` • ${pendingReceiptsCount} expense${pendingReceiptsCount === 1 ? '' : 's'} still awaiting receipts` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-3 text-xs font-mono font-black">
+                    {readyAuditTotals.totalIncome > 0 && (
+                      <span className="text-[#D8F3DC]">+ PHP {readyAuditTotals.totalIncome.toLocaleString()}</span>
+                    )}
+                    {readyAuditTotals.totalExpense > 0 && (
+                      <span className="text-rose-200">- PHP {readyAuditTotals.totalExpense.toLocaleString()}</span>
+                    )}
+                  </div>
+                  {readyForAuditTx.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={openVerifyAllReadyAudit}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-white shadow-sm transition-all cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Verify All Ready ({readyForAuditTx.length})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 space-y-3 bg-[#FAF8F5]">
+                {readyForAuditGroups.map((group) => {
+                  const isExpanded = Boolean(expandedAuditGroups[group.key]);
+                  const dateRangeLabel = formatApprovalDateRange(group.earliestDate, group.latestDate);
+                  return (
+                    <div
+                      key={group.key}
+                      className="rounded-2xl border border-[#D5CFC1] bg-white overflow-hidden hover:border-emerald-600/60 transition-all"
+                    >
+                      <div className="p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`text-base font-black font-mono ${group.type === 'income' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {group.type === 'income' ? '+' : '-'} PHP {group.totalAmount.toLocaleString()}
+                            </span>
+                            <span className={`text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full border ${
+                              group.type === 'income'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-rose-50 text-rose-800 border-rose-200'
+                            }`}>
+                              {group.type === 'income' ? 'Income' : 'Expense'}
+                            </span>
+                            <span className="text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200">
+                              {group.count} {group.count === 1 ? 'record' : 'records'}
+                            </span>
+                            <span className="text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 border border-sky-300">
+                              {group.type === 'expense' ? 'Receipts Attached' : 'Ready to Verify'}
+                            </span>
+                          </div>
+                          <p className="text-sm font-extrabold text-[#1B4332]">{group.category}</p>
+                          <p className="text-[11px] text-[#4A5F57] font-medium">
+                            {dateRangeLabel}
+                            {group.fundSources.length > 0 ? ` • ${group.fundSources.join(', ')}` : ''}
+                            {group.recordedByList.length > 0 ? ` • Logged by ${group.recordedByList.join(', ')}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+                          <button
+                            type="button"
+                            onClick={() => toggleAuditGroupExpanded(group.key)}
+                            aria-expanded={isExpanded}
+                            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] hover:bg-[#EFEBE2] px-3 py-2 text-xs font-bold text-[#1B4332] transition-all cursor-pointer"
+                          >
+                            <span>{isExpanded ? 'Hide Details' : 'View Details'}</span>
+                            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openGroupBatchAudit(group)}
+                            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] px-4 py-2 text-xs font-extrabold text-white shadow-sm transition-all cursor-pointer"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <span>{group.count === 1 ? 'Verify & Audit' : `Verify Group (${group.count})`}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="border-t border-[#E9E4D9] bg-[#FAF8F5] px-4 py-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-black uppercase tracking-wider text-[#4A5F57] px-1">
+                            <span>Individual Records in This Group ({group.count})</span>
+                            <span>Inspect or flag individually before verifying the rest</span>
+                          </div>
+                          <div className="divide-y divide-[#E9E4D9] max-h-64 overflow-y-auto pr-1">
+                            {group.transactions.map((tx) => {
+                              const receipts = getTransactionReceiptUrls(tx);
+                              return (
+                                <div key={tx.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className={`text-xs font-black font-mono ${tx.type === 'income' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                        {tx.type === 'income' ? '+' : '-'} PHP {tx.amount.toLocaleString()}
+                                      </span>
+                                      <span className="text-xs font-bold text-[#1B4332] truncate">{tx.description}</span>
+                                    </div>
+                                    <p className="text-[10px] text-[#4A5F57] font-medium">
+                                      {tx.date} • Logged by {tx.recordedBy}
+                                      {tx.receiptNumber ? ` • OR #${tx.receiptNumber}` : ''}
+                                      {receipts.length > 0 ? ` • ${receipts.length} receipt photo${receipts.length === 1 ? '' : 's'}` : ''}
+                                    </p>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    {receipts.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewReceiptUrl(receipts[0])}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100 cursor-pointer"
+                                      >
+                                        <Receipt className="h-3 w-3" />
+                                        <span>Receipt</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openAudit(tx, 'Flagged')}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                                    >
+                                      <AlertTriangle className="h-3 w-3" />
+                                      <span>Flag</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openAudit(tx, 'Audited')}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#D5CFC1] bg-white px-2.5 py-1 text-[11px] font-bold text-[#1B4332] hover:bg-[#EAF4EE] cursor-pointer"
+                                    >
+                                      <ShieldCheck className="h-3 w-3" />
+                                      <span>Inspect</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           <section className="space-y-4" aria-label="Transaction audit queue">
             <div className="flex flex-col gap-3 rounded-xl border border-bafa-neutral-300 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1484,6 +1788,150 @@ export default function AuditorView({
                     }`}
                 >
                   {auditStatus === 'Flagged' ? 'Submit Flag Decision' : 'Submit Audited Verdict'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* COMPILED GROUP AUDIT VERIFICATION MODAL */}
+      {batchAuditTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs text-left" role="presentation">
+          <div role="dialog" aria-modal="true" aria-labelledby="batch-audit-modal-title" className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#D5CFC1] bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#D5CFC1] bg-[#1B4332] px-5 py-4 text-white">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5 text-[#D8F3DC]" />
+                <h2 id="batch-audit-modal-title" className="text-sm font-extrabold">Verify &amp; Audit Compiled Records</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchAuditTarget(null)}
+                aria-label="Close compiled audit modal"
+                className="rounded-lg bg-[#2D6A4F] p-1 text-[#D8F3DC] hover:bg-[#40916C] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmBatchAudit} className="space-y-4 p-5">
+              <div className="rounded-2xl border border-[#E9E4D9] bg-[#FAF8F5] p-4 space-y-1.5">
+                <p className="text-sm font-black text-[#1B4332]">{batchAuditTarget.title}</p>
+                <p className="text-xs font-semibold text-[#4A5F57]">{batchAuditTarget.subtitle}</p>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {batchAuditTarget.totalIncome > 0 && (
+                    <span className="text-sm font-black font-mono text-emerald-700">
+                      Income: + PHP {batchAuditTarget.totalIncome.toLocaleString()}
+                    </span>
+                  )}
+                  {batchAuditTarget.totalExpense > 0 && (
+                    <span className="text-sm font-black font-mono text-rose-700">
+                      Expense: - PHP {batchAuditTarget.totalExpense.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#4A5F57] font-medium">{batchAuditTarget.dateRange}</p>
+              </div>
+
+              <div className="rounded-2xl border border-[#E9E4D9] overflow-hidden">
+                <div className="bg-[#FAF8F5] px-3.5 py-2 border-b border-[#E9E4D9] text-[10px] font-black uppercase tracking-wider text-[#4A5F57]">
+                  Records Included ({batchAuditTarget.transactions.length})
+                </div>
+                <div className="divide-y divide-[#EFEBE2] max-h-40 overflow-y-auto px-3.5">
+                  {batchAuditTarget.transactions.map((tx) => (
+                    <div key={tx.id} className="py-2 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0">
+                        <p className="font-bold text-[#1B4332] truncate">{tx.description}</p>
+                        <p className="text-[10px] text-[#4A5F57]">{tx.date} • {tx.category}</p>
+                      </div>
+                      <span className={`font-black font-mono shrink-0 ${tx.type === 'income' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {tx.type === 'income' ? '+' : '-'} PHP {tx.amount.toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {batchAuditTarget.includesExpenses && (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-emerald-900">
+                    Required 3-Point Expense Receipt Checklist
+                  </p>
+                  <label className="flex items-start gap-2 text-xs text-[#1B4332] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={batchAuditChecklist.receiptLegible}
+                      onChange={e => {
+                        setBatchAuditChecklist(prev => ({ ...prev, receiptLegible: e.target.checked }));
+                        setBatchAuditError('');
+                      }}
+                      className="mt-0.5 rounded border-emerald-400 accent-emerald-700"
+                    />
+                    <span>Attached official receipt photos are clear, legible, and untampered.</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-[#1B4332] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={batchAuditChecklist.vendorAndDateMatch}
+                      onChange={e => {
+                        setBatchAuditChecklist(prev => ({ ...prev, vendorAndDateMatch: e.target.checked }));
+                        setBatchAuditError('');
+                      }}
+                      className="mt-0.5 rounded border-emerald-400 accent-emerald-700"
+                    />
+                    <span>Vendor details, OR numbers, and dates match the logged expense entries.</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-[#1B4332] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={batchAuditChecklist.amountAndVarianceVerified}
+                      onChange={e => {
+                        setBatchAuditChecklist(prev => ({ ...prev, amountAndVarianceVerified: e.target.checked }));
+                        setBatchAuditError('');
+                      }}
+                      className="mt-0.5 rounded border-emerald-400 accent-emerald-700"
+                    />
+                    <span>Logged amounts and any liquidation variances have been verified.</span>
+                  </label>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-[#4A5F57] mb-1">
+                  Audit Verification Remarks (optional — applied to all {batchAuditTarget.transactions.length} records)
+                </label>
+                <textarea
+                  rows={2}
+                  value={batchAuditNotes}
+                  onChange={e => setBatchAuditNotes(e.target.value)}
+                  placeholder="Add verification notes for this compiled batch..."
+                  className="w-full rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] px-3.5 py-2 text-xs text-[#1B4332] focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              {batchAuditError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                  {batchAuditError}
+                </p>
+              )}
+
+              <div className="flex gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchAuditTarget(null);
+                    setBatchAuditNotes('');
+                    setBatchAuditError('');
+                  }}
+                  className="flex-1 rounded-xl border border-[#D5CFC1] bg-white px-3 py-2.5 text-xs font-bold text-[#1B4332] hover:bg-[#FAF8F5] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3 py-2.5 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  Verify &amp; Audit {batchAuditTarget.transactions.length} {batchAuditTarget.transactions.length === 1 ? 'Record' : 'Records'}
                 </button>
               </div>
             </form>

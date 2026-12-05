@@ -5,7 +5,7 @@
 .pr-toolbar button { font: inherit; padding: 8px 16px; border: 1px solid #111; background: #fff; cursor: pointer; font-weight: 600; }
 .pr-toolbar button:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
 
-.pr-page { width: 210mm; max-width: 100%; min-height: 296mm; box-sizing: border-box; margin: 0 auto 12px; padding: 16mm 20mm 14mm; background: #fff; display: flex; flex-direction: column; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 11.5pt; }
+.pr-page { width: 210mm; max-width: 100%; min-height: 279mm; box-sizing: border-box; margin: 0 auto 12px; padding: 16mm 20mm 22mm; background: #fff; display: flex; flex-direction: column; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 11.5pt; }
 
 /* Letterhead */
 .pr-head { position: relative; text-align: center; line-height: 1.35; min-height: 26mm; }
@@ -36,8 +36,8 @@
 .pr-table .col-key { width: 42%; font-weight: 600; }
 .pr-table .col-nowrap { white-space: nowrap; }
 
-/* Signature block pinned to page bottom */
-.pr-sign { margin-top: auto; padding-top: 12mm; display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; break-inside: avoid; }
+/* Signature block with generous footer breathing room */
+.pr-sign { margin-top: auto; padding-top: 12mm; padding-bottom: 6mm; display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; break-inside: avoid; }
 .pr-sign > div { flex: 1 1 0; min-width: 0; }
 .pr-sign .role { margin-top: 0; font-size: 10pt; }
 .pr-sign .space { height: 14mm; }
@@ -46,10 +46,12 @@
 .pr-sign .center { text-align: center; }
 .pr-sign .right { text-align: right; }
 
-@page { size: A4; margin: 0; }
+@page { size: letter portrait; margin: 14mm 18mm 20mm; }
 @media print {
-  .pr-root { background: #fff; padding: 0; }
-  .pr-toolbar { display: none; }
-  .pr-page { margin: 0; box-shadow: none; break-after: page; }
+  .pr-root, .pr-root * { visibility: visible !important; }
+  .pr-root { background: #fff !important; padding: 0 !important; }
+  .pr-toolbar { display: none !important; }
+  .pr-page { width: 100%; min-height: 0; height: auto; margin: 0; padding: 0; display: block; box-shadow: none; break-after: page; }
   .pr-page:last-child { break-after: auto; }
+  .pr-sign { margin-top: 18mm; padding-bottom: 8mm; }
 }

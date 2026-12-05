@@ -53,6 +53,16 @@ export default function PasswordChangePrompt({ user, forced, warningDays, onSubm
         </ul>
 
         <div className="space-y-3">
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value={user.username || ''}
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
+            className="sr-only"
+          />
           <div className="space-y-1">
             <label htmlFor="new-password-input" className="block text-sm font-bold text-[#1B4332]">
               New password

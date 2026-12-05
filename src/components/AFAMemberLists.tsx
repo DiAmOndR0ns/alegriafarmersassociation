@@ -20,11 +20,13 @@
  * The officers list and member rosters are built from the LIVE system accounts
  * and member records — no hardcoded officers or members.
  */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Member, User, OfficerRole, MembershipPayment } from "../types";
 import { resolveOfficerName, OFFICER_ROLES, OFFICER_ROLE_LABELS } from "../utils/officers";
 import { getSurname } from "../utils/names";
 import { getDerivedMemberStatus } from "../utils/membership";
+import { printElementAsDocument } from "../utils/htmlEscape";
+import { downloadElementAsPdf } from "../utils/pdfExport";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -192,7 +194,7 @@ export function buildDefaultPages(
       : chunks.map((c, i) => ({
         kind: "members" as const,
         title: `${titleBase}${chunks.length > 1 ? ` (cont. ${i + 1})` : ""}`,
-        columnHeaders: i === 0,
+        columnHeaders: true,
         rows: c,
       }))),
   ];
@@ -203,7 +205,7 @@ export function buildDefaultPages(
 /* ------------------------------------------------------------------ */
 
 const buildCss = ({ w, h }: { w: string; h: string }) => `
-@page { size: ${w} ${h}; margin: 0; }
+@page { size: ${w} ${h}; margin: 12mm 15mm 18mm; }
 
 .afa-root {
   --pw: ${w};
@@ -260,7 +262,7 @@ const buildCss = ({ w, h }: { w: string; h: string }) => `
   width: var(--pw);
   min-height: var(--ph);
   margin: 0 auto 24px;
-  padding: 10mm 16mm 0;
+  padding: 12mm 16mm 18mm;
   display: flex;
   flex-direction: column;
   background: #fff;
@@ -285,21 +287,29 @@ const buildCss = ({ w, h }: { w: string; h: string }) => `
 .afa-colon { display: inline-block; width: 3.5mm; }
 
 /* Signatures */
-.afa-foot { display: flex; justify-content: space-between; margin-top: auto; padding: 0 6mm; }
-.afa-who { display: inline-flex; flex-direction: column; align-items: center; margin-top: 15mm; }
+.afa-foot { display: flex; justify-content: space-between; margin-top: auto; padding: 12mm 6mm 6mm; break-inside: avoid; page-break-inside: avoid; }
+.afa-who { display: inline-flex; flex-direction: column; align-items: center; margin-top: 14mm; }
 
 @media print {
   html, body { margin: 0; background: #fff !important; }
   .no-print { display: none !important; }
+  .afa-root, .afa-root * { visibility: visible !important; }
   .afa-stage { padding: 0; background: none; overflow: visible; }
   .afa-sheet {
+    width: 100%;
+    min-height: 0;
+    height: auto;
     margin: 0;
+    padding: 0;
+    display: block;
     box-shadow: none;
-    height: calc(var(--ph) - 0.5mm); /* avoids a blank trailing page from rounding */
+    break-after: page;
+    page-break-after: always;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  .afa-sheet:last-child { break-after: auto; }
+  .afa-sheet:last-child { break-after: auto; page-break-after: auto; }
+  .afa-foot { margin-top: 18mm; padding: 0 6mm 8mm; }
 }
 `;
 
@@ -356,9 +366,7 @@ function MembersTable({ rows, columnHeaders }: { rows: MemberRow[]; columnHeader
       {columnHeaders && (
         <thead>
           <tr>
-            <th>Names</th>
-            <th />
-            <th />
+            <th colSpan={3}>Names</th>
             <th>Date of Birth</th>
             <th>Contact Number</th>
             <th>Status</th>
@@ -444,7 +452,7 @@ export default function AFAMemberLists({
   members = [],
   membershipPayments = [],
   membershipYear: requestedYear,
-  paper: initialPaper = "a4",
+  paper: initialPaper = "letter",
   certifiedBy,
   attestedBy,
   onClose,
@@ -470,9 +478,11 @@ export default function AFAMemberLists({
 
   const membershipYear = requestedYear ?? new Date().getFullYear();
   const resolvedPages = pages ?? buildDefaultPages(users, members, membershipPayments, membershipYear, statusFilter);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   return (
-    <div className="afa-root">
+    <div ref={rootRef} className="afa-root">
       <style>{buildCss(PAPER[paper])}</style>
 
       <div className="afa-toolbar no-print">
@@ -494,7 +504,18 @@ export default function AFAMemberLists({
             <option value="Inactive">Excluded from DOLE Roster (Unpaid Before Jan 31)</option>
           </select>
         </label>
-        <button type="button" onClick={() => window.print()}>
+        <button
+          type="button"
+          onClick={() =>
+            downloadElementAsPdf(stageRef.current, `AFA-DOLE-Member-Rosters-${membershipYear}`, {
+              orientation: "portrait",
+              title: `AFA DOLE Officers & Member Rosters (${membershipYear})`,
+            })
+          }
+        >
+          Export PDF
+        </button>
+        <button type="button" onClick={() => printElementAsDocument(rootRef.current, `AFA-DOLE-Member-Rosters-${membershipYear}`)}>
           Print
         </button>
         {onClose && (
@@ -509,7 +530,7 @@ export default function AFAMemberLists({
         )}
       </div>
 
-      <div className="afa-stage">
+      <div ref={stageRef} className="afa-stage">
         {resolvedPages.map((page, i) => (
           <Sheet
             key={i}

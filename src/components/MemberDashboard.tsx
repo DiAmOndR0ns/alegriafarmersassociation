@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { User, Announcement, LivestockIgpState, EggHarvestLog, Member, Product, AssociationActivity, MemberAffiliation, MembershipPayment } from '../types';
+import { User, Announcement, LivestockIgpState, EggHarvestLog, LivestockMortalityLog, Member, Product, AssociationActivity, MemberAffiliation, MembershipPayment } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import {
   ANNUAL_MEMBERSHIP_FEE,
@@ -29,7 +29,7 @@ import {
   isEggCatalogProduct
 } from '../utils/eggInventory';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { compressImageFile } from '../utils/imageUpload';
+import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
 
 interface MemberDashboardProps {
   currentUser: User;
@@ -40,7 +40,8 @@ interface MemberDashboardProps {
   livestockIgpState: LivestockIgpState;
   members: Member[];
   onSubmitEggHarvest: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
-  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'sign' | 'return', remarks?: string) => void;
+  onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
+  onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
   products?: Product[];
   activities?: AssociationActivity[];
   users?: User[];
@@ -87,6 +88,7 @@ export default function MemberDashboard({
   livestockIgpState,
   members,
   onSubmitEggHarvest,
+  onAddMortality,
   onUpdateEggHarvestStatus,
   products = [],
   activities = [],
@@ -175,7 +177,7 @@ export default function MemberDashboard({
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      toast('Palihug isulod ang imong ngalan (Name is required).', 'error');
+      toast('Name is required.', 'error');
       return;
     }
 
@@ -189,7 +191,7 @@ export default function MemberDashboard({
     });
 
     setIsEditing(false);
-    toast('Naluwas na ang bag-ong detalye sa imong profile (Profile saved)!', 'success');
+    toast('Profile details saved!', 'success');
   };
 
   const handleCropToggle = (crop: string) => {
@@ -212,9 +214,9 @@ export default function MemberDashboard({
         ...currentUser,
         avatarUrl: compressedDataUrl
       });
-      toast('Nabag-o ug naluwas na ang imong hulagway (Profile photo saved)!', 'success');
+      toast('Profile photo saved!', 'success');
     } catch (error: any) {
-      toast(error?.message || 'Palihug pagpili og tinuod nga hulagway (PNG/JPG).', 'error');
+      toast(error?.message || 'Please select a valid image file (PNG/JPG).', 'error');
     }
   };
 
@@ -231,7 +233,7 @@ export default function MemberDashboard({
       ...currentUser,
       avatarUrl: url
     });
-    toast('Nahi-select ang hulagway!', 'success');
+    toast('Profile photo selected!', 'success');
   };
 
   const removeAvatar = () => {
@@ -239,23 +241,25 @@ export default function MemberDashboard({
       ...currentUser,
       avatarUrl: undefined
     });
-    toast('Natangtang ang hulagway.', 'info');
+    toast('Profile photo removed.', 'info');
   };
 
   const handlePrintCredentials = () => {
     const originalTitle = document.title;
     const printArea = document.querySelector('.member-credentials-print');
     if (!printArea) return;
+    let fallbackTimer: number | undefined;
     const restore = () => {
       printArea.classList.add('hidden');
       document.title = originalTitle;
       window.removeEventListener('afterprint', restore);
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
     };
     document.title = `AFA_ID_${currentUser.name.replace(/\s+/g, '_')}`;
     printArea.classList.remove('hidden');
     window.addEventListener('afterprint', restore, { once: true });
+    fallbackTimer = window.setTimeout(restore, 60_000);
     window.print();
-    window.setTimeout(restore, 1500);
   };
 
   useEffect(() => {
@@ -267,7 +271,7 @@ export default function MemberDashboard({
   }, [products]);
 
   const publishedProductsCount = products.filter(p => p.isPublished).length;
-  const unreadAnnouncementsCount = announcements.filter(ann => !readAnnouncements.includes(ann.id)).length;
+  const unreadAnnouncementsCount = announcements.filter(ann => !ann.isArchived && !readAnnouncements.includes(ann.id)).length;
 
   return (
     <div id="member-dashboard-root" className="space-y-4 sm:space-y-5 text-[#163327]">
@@ -296,7 +300,7 @@ export default function MemberDashboard({
             </span>
           </div>
           <h2 className="text-xl sm:text-2xl md:text-3xl font-bold text-[#1B4332] font-display break-words leading-tight">
-            Maayong Pag-abot, {currentUser.name}!
+            Welcome, {currentUser.name}!
           </h2>
         </div>
       </div>
@@ -316,7 +320,7 @@ export default function MemberDashboard({
               }`}
           >
             <UserIcon className="w-4 h-4 shrink-0" />
-            <span>Akong Profile & ID</span>
+            <span>Profile & ID</span>
           </button>
 
           {isMemberPortalMode && (
@@ -329,7 +333,7 @@ export default function MemberDashboard({
                 }`}
             >
               <Megaphone className="w-4 h-4 shrink-0" />
-              <span>Mga Pahibalo</span>
+              <span>Announcements</span>
               {unreadAnnouncementsCount > 0 && (
                 <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono ${activeTab === 'announcements' ? 'bg-[#F4C76D] text-[#163327]' : 'bg-[#C2410C] text-white'
                   }`}>
@@ -363,7 +367,7 @@ export default function MemberDashboard({
                 }`}
             >
               <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span>Merkado / Abot</span>
+              <span>Market / Produce</span>
               {publishedProductsCount > 0 && (
                 <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono ${activeTab === 'products' ? 'bg-[#D6EFD9] text-[#1B4332]' : 'bg-[#EAF4EC] text-[#1B4332]'
                   }`}>
@@ -382,7 +386,7 @@ export default function MemberDashboard({
               }`}
           >
             <Calendar className="w-4 h-4 shrink-0" />
-            <span>Kalihokan</span>
+            <span>Activities</span>
             {activities.length > 0 && (
               <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono ${activeTab === 'activities' ? 'bg-[#D6EFD9] text-[#1B4332]' : 'bg-[#EAF4EC] text-[#1B4332]'
                 }`}>
@@ -390,22 +394,6 @@ export default function MemberDashboard({
               </span>
             )}
           </button>
-
-          {onOpenApprovedLedger && (
-            <button
-              id="member-open-approved-ledger-btn"
-              type="button"
-              onClick={onOpenApprovedLedger}
-              className="flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 bg-[#EAF4EC] text-[#1B4332] border border-[#7EC79F] hover:bg-[#1B4332] hover:text-white ml-auto"
-              title="Tan-awa ang mga transaksyon nga gi-audit sa Auditor ug gi-aprobahan sa Presidente"
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Approved Financial Ledger</span>
-              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full font-mono bg-[#1B4332] text-[#FFF0C2]">
-                {approvedTransactionsCount}
-              </span>
-            </button>
-          )}
         </div>
       </nav>
 
@@ -420,7 +408,7 @@ export default function MemberDashboard({
             <div className="bg-white border border-[#E9E4D9] hover:border-[#1B4332] hover:shadow-md transition-all duration-200 rounded-3xl p-5 space-y-4 shadow-sm">
               <h3 className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5 border-b border-[#F0EBE1] pb-2">
                 <ImageIcon className="w-4.5 h-4.5 text-[#1B4332]" />
-                <span>Imong Hulagway (Official Photograph)</span>
+                <span>Official Photograph</span>
               </h3>
 
               <div className="flex flex-col sm:flex-row items-center gap-4">
@@ -477,13 +465,13 @@ export default function MemberDashboard({
                       className="hidden"
                     />
                     <Upload className="w-4 h-4 text-[#85947E] mx-auto mb-1" />
-                    <p className="text-[10px] text-[#1B4332] font-extrabold">Pindota diri para mag-upload</p>
-                    <p className="text-[8px] text-[#85947E] mt-0.5">PNG, JPG, o WebP • Awtomatikong gi-compress.</p>
+                    <p className="text-[10px] text-[#1B4332] font-extrabold">Press here to upload</p>
+                    <p className="text-[8px] text-[#85947E] mt-0.5">PNG, JPG, or WebP.</p>
                   </div>
 
                   {/* Preset selectors for easier testing */}
                   <div className="space-y-1">
-                    <p className="text-[9px] text-[#85947E] font-bold text-center">O pagpili og dali nga hulagway sa ubos:</p>
+                    <p className="text-[9px] text-[#85947E] font-bold text-center">Or quickly select an image below:</p>
                     <div className="flex justify-center gap-1.5">
                       {PRESET_AVATARS.map((url, i) => (
                         <button
@@ -506,7 +494,7 @@ export default function MemberDashboard({
               <div className="flex justify-between items-center border-b border-[#F0EBE1] pb-2">
                 <h3 className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5">
                   <FileText className="w-4.5 h-4.5 text-[#1B4332]" />
-                  <span>Rehistro sa imong Uma (Agricultural Registry)</span>
+                  <span>Agricultural Registry</span>
                 </h3>
 
                 {!isEditing && (
@@ -520,7 +508,7 @@ export default function MemberDashboard({
                     }}
                     className="text-xs text-[#E65100] hover:underline font-extrabold cursor-pointer"
                   >
-                    Usaba (Edit)
+                    Edit
                   </button>
                 )}
               </div>
@@ -528,7 +516,7 @@ export default function MemberDashboard({
               {isEditing ? (
                 <form onSubmit={handleSaveProfile} className="space-y-3.5 text-left">
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Tibuok Ngalan (Full Name)</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Full Name</label>
                     <input
                       type="text"
                       required
@@ -539,7 +527,7 @@ export default function MemberDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Telepono (Contact Number)</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Contact Number</label>
                     <input
                       type="text"
                       value={contact}
@@ -550,7 +538,7 @@ export default function MemberDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Sitio / Lokasyon</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase">Sitio / Location</label>
                     <select
                       value={sitio}
                       onChange={(e) => setSitio(e.target.value)}
@@ -563,7 +551,7 @@ export default function MemberDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase mb-1">Unsay imong Gipananom / Buhi?</label>
+                    <label className="block text-[10px] font-bold text-[#4F5E46] uppercase mb-1">Type of Crops/Livestock</label>
                     <div className="grid grid-cols-2 gap-1.5 bg-[#FAF8F5] p-2.5 rounded-xl border border-[#D5CFC1] max-h-28 overflow-y-auto">
                       {CROPS_AND_LIVESTOCK.map((crop) => (
                         <label key={crop} className="flex items-center gap-1.5 cursor-pointer text-xs text-[#2D3A22] hover:text-[#1B4332] select-none font-medium">
@@ -592,14 +580,14 @@ export default function MemberDashboard({
                       type="submit"
                       className="flex-1 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm text-center"
                     >
-                      I-save Detalye
+                      Save Details
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsEditing(false)}
                       className="px-4 py-2 bg-white border border-[#D5CFC1] hover:bg-[#FAF8F5] text-[#85947E] rounded-xl text-xs font-bold transition-all cursor-pointer text-center"
                     >
-                      Kansela
+                      Cancel
                     </button>
                   </div>
                 </form>
@@ -607,12 +595,12 @@ export default function MemberDashboard({
                 <div className="space-y-4 text-left text-sm">
                   <div className="grid grid-cols-2 gap-4 bg-[#FAF8F5] p-4 rounded-2xl border border-[#D5CFC1]">
                     <div>
-                      <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider mb-1">Ngalan sa Mag-uuma (Name)</span>
+                      <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider mb-1">Name</span>
                       <span className="font-extrabold text-[#1B4332] text-base">{currentUser.name}</span>
                     </div>
                     <div>
                       <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider mb-1">Contact Number</span>
-                      <span className="font-bold text-slate-900 text-sm">{currentUser.contactNumber || 'Walay Telepono'}</span>
+                      <span className="font-bold text-slate-900 text-sm">{currentUser.contactNumber || 'No Telephone Number'}</span>
                     </div>
                   </div>
 
@@ -620,7 +608,7 @@ export default function MemberDashboard({
                     <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#D5CFC1]">
                       <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider flex items-center gap-1 mb-1">
                         <MapPin className="w-3.5 h-3.5 text-[#1B4332]" />
-                        Sitio / Dapit
+                        Sitio / Location
                       </span>
                       <span className="font-bold text-slate-900 text-sm">{currentUser.farmLocation}</span>
                     </div>
@@ -640,7 +628,7 @@ export default function MemberDashboard({
                     <div className="flex items-center justify-between">
                       <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider flex items-center gap-1">
                         <Award className="w-3.5 h-3.5 text-[#1B4332]" />
-                        Ubang mga ID ug Organisasyon
+                        Other IDs and Organizations
                       </span>
                       {(!currentUser.affiliations || currentUser.affiliations.length === 0) && (
                         <button
@@ -656,7 +644,7 @@ export default function MemberDashboard({
                           className="text-[10px] font-black text-[#1B4332] hover:underline flex items-center gap-0.5 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>Magdugang (Add)</span>
+                          <span>Add</span>
                         </button>
                       )}
                     </div>
@@ -670,14 +658,14 @@ export default function MemberDashboard({
                                 ID: {aff.idNumber}
                               </span>
                             ) : (
-                              <span className="text-[10px] text-slate-500 font-semibold mt-0.5">Miyembro / Rehistrado</span>
+                              <span className="text-[10px] text-slate-500 font-semibold mt-0.5">Member / Registered</span>
                             )}
                           </div>
                         ))}
                       </div>
                     ) : (
                       <p className="text-xs text-slate-600 italic font-medium">
-                        Wala pay dugang nga ID o organisasyon. I-click ang "Usaba" aron makadugang.
+                        No additional IDs or organizations.
                       </p>
                     )}
                   </div>
@@ -685,7 +673,7 @@ export default function MemberDashboard({
                   <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#D5CFC1] space-y-2">
                     <span className="block text-xs text-[#2D3A22] uppercase font-black tracking-wider flex items-center gap-1 mb-1">
                       <Tag className="w-3.5 h-3.5 text-[#1B4332]" />
-                      Mga Produkto nga Gipang-uma
+                      Agricultural Product
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {currentUser.primaryCrops && currentUser.primaryCrops.length > 0 ? (
@@ -695,19 +683,19 @@ export default function MemberDashboard({
                           </span>
                         ))
                       ) : (
-                        <span className="text-slate-700 italic font-medium">Wala pay natala nga produkto.</span>
+                        <span className="text-slate-700 italic font-medium">No agricultural products listed.</span>
                       )}
                     </div>
                   </div>
 
                   <div className="bg-[#FFF8E1] border border-[#FFE082] p-4 rounded-2xl text-xs text-[#5D4037] space-y-2">
-                    <span className="font-black text-[#5D4037] block text-xs">Koda sa Membership (ID Code):</span>
+                    <span className="font-black text-[#5D4037] block text-xs">ID Code:</span>
                     <div className="bg-white px-3 py-2 rounded-lg border border-[#FFE082] font-mono text-sm text-center text-[#BF360C] select-all font-black shadow-inner">
                       {memberCode}
                     </div>
                     <div className="flex items-center gap-1.5 mt-1 text-xs text-[#5D4037] font-semibold">
                       <Calendar className="w-4 h-4 text-[#BF360C]" />
-                      <span>Nagsugod: {currentUser.joinedDate}</span>
+                      <span>Joined: {currentUser.joinedDate}</span>
                     </div>
                   </div>
                 </div>
@@ -723,16 +711,16 @@ export default function MemberDashboard({
             <div className="bg-[#FFF8E1] border border-[#FFE082] p-4 rounded-2xl flex gap-3 text-left">
               <AlertCircle className="w-5.5 h-5.5 text-[#FFB300] shrink-0 mt-0.5" />
               <div className="space-y-1 text-xs text-[#5D4037]">
-                <h4 className="font-black">Tinuig nga Amot ug DOLE Official Roster (January 1 – January 31 Cutoff)</h4>
+                <h4 className="font-black">Annual Contribution and DOLE Official Roster (January 1 – January 31 Cutoff)</h4>
                 <p className="leading-relaxed text-[#6D4C41]">
-                  Ang membership ug pagkolekta sa tinuig nga amot abli lamang matag <strong>Enero (Enero 1 hangtod Enero 31)</strong> tungod kay ang asosasyon mosumite sa opisyal nga report ug listahan sa mga miyembro ngadto sa <strong>Department of Labor and Employment (DOLE) matag Enero 31</strong>. Ang atong Tesorero ({resolveOfficerName(users, 'Treasurer')}) mangolekta og **PHP {duesAmount.toLocaleString()}.00** (**PHP {ANNUAL_MEMBERSHIP_FEE}.00** tinuig nga membership fee + **PHP {ANNUAL_SINKING_FUND}.00** sinking fund nga tag-PHP {MONTHLY_SINKING_FUND}.00 matag bulan). Ang asosasyon dili manirado, apan kung dili ka makabayad sa imong amot sa dili pa ang <strong>Enero 31</strong>, ang imong ngalan <strong>dili maapil sa opisyal nga listahan sa mga miyembro (Official Roster of Members) nga isumite ngadto sa DOLE</strong>.
+                  Membership and the collection of annual contributions are open only every <strong>January (January 1 to January 31)</strong> because the association submits its official report and list of members to the <strong>Department of Labor and Employment (DOLE) every January 31</strong>. Our Treasurer ({resolveOfficerName(users, 'Treasurer')}) collects **PHP {duesAmount.toLocaleString()}.00** (**PHP {ANNUAL_MEMBERSHIP_FEE}.00** annual membership fee + **PHP {ANNUAL_SINKING_FUND}.00** sinking fund at PHP {MONTHLY_SINKING_FUND}.00 per month). The association will not close, but if you fail to pay your contribution before <strong>January 31</strong>, your name <strong>will not be included in the official list of members (Official Roster of Members) submitted to DOLE</strong>.
                 </p>
                 <div className={`pt-1 text-[10px] font-black flex items-center gap-1 uppercase ${membershipStanding === 'Paid' ? 'text-[#1B4332]' : 'text-rose-800'}`}>
                   <span className={`w-2 h-2 rounded-full inline-block ${membershipStanding === 'Paid' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                   <span>
                     {membershipStanding === 'Paid'
-                      ? `Karon nga Status: Bayad na • Apil sa ${currentMembershipYear} Official DOLE Roster${myPayment ? ` · OR ${myPayment.referenceNo || myPayment.id}` : ''}`
-                      : `Karon nga Status: Wala pa mabayran sa dili pa ang Enero 31 — Dili maapil sa ${currentMembershipYear} Official DOLE Roster hangtod mabayran sa Tesorero`}
+                      ? `Current Status: Paid • Included in ${currentMembershipYear} Official DOLE Roster${myPayment ? ` · OR ${myPayment.referenceNo || myPayment.id}` : ''}`
+                      : `Current Status: Not yet paid before January 31 — Will not be included in ${currentMembershipYear} Official DOLE Roster until paid to the Treasurer`}
                   </span>
                 </div>
               </div>
@@ -744,7 +732,7 @@ export default function MemberDashboard({
                 <div className="text-left">
                   <h3 className="text-xs font-black text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5">
                     <Award className="w-4.5 h-4.5 text-[#1B4332]" />
-                    <span>Imong Opisyal nga ID ug Sertipiko</span>
+                    <span>Your Official ID and Certificate</span>
                   </h3>
                 </div>
 
@@ -753,7 +741,7 @@ export default function MemberDashboard({
                   className="flex items-center gap-1.5 px-4.5 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl shadow-md transition-all cursor-pointer shrink-0"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>I-print ang mga Dokumento</span>
+                  <span>Print Documents</span>
                 </button>
               </div>
 
@@ -822,10 +810,10 @@ export default function MemberDashboard({
                     {/* BACK OF THE ID CARD */}
                     <div className="bg-white border border-[#E9E4D9] rounded-2xl p-4 flex flex-col justify-between h-[54mm] text-[6px] leading-relaxed text-[#5D6B54] shadow-md text-left">
                       <div className="space-y-1">
-                        <p className="font-black text-[#1B4332] border-b border-[#F0EBE1] pb-1 text-[7px] uppercase tracking-wider">Kasabutan ug Lagda</p>
-                        <p>1. Kini nga ID nagpamatud-an nga ang tag-iya usa ka rehistradong mag-uuma sa Brgy. Alegria, Tuburan, Cebu.</p>
-                        <p>2. Ang amot nga PHP {duesAmount.toLocaleString()} (PHP {ANNUAL_MEMBERSHIP_FEE} membership + PHP {ANNUAL_SINKING_FUND} sinking fund) kinahanglan mabayran sa dili pa ang Enero 31 aron maapil sa Official Roster nga isumite sa DOLE.</p>
-                        <p>3. Dili kini pwedeng ipahulam sa uban o gamiton sa dautang buhat.</p>
+                        <p className="font-black text-[#1B4332] border-b border-[#F0EBE1] pb-1 text-[7px] uppercase tracking-wider">Terms &amp; Guidelines</p>
+                        <p>1. This ID certifies that the holder is a registered farmer member of Brgy. Alegria, Tuburan, Cebu.</p>
+                        <p>2. Annual dues of PHP {duesAmount.toLocaleString()} (PHP {ANNUAL_MEMBERSHIP_FEE} membership + PHP {ANNUAL_SINKING_FUND} sinking fund) must be paid before January 31 to be included in the Official Roster submitted to DOLE.</p>
+                        <p>3. This ID is non-transferable and may not be lent to others or misused.</p>
                       </div>
 
                       <div className="grid grid-cols-2 gap-4 text-center mt-2 pt-1.5 border-t border-[#F0EBE1] text-[5.5px]">
@@ -901,6 +889,7 @@ export default function MemberDashboard({
             onAddExpense={() => { }}
             onAddSale={() => { }}
             onSubmitEggHarvest={onSubmitEggHarvest}
+            onAddMortality={onAddMortality}
             onUpdateEggHarvestStatus={onUpdateEggHarvestStatus}
             isTreasurerOrOfficer={false}
             isTreasurer={false}
@@ -921,11 +910,11 @@ export default function MemberDashboard({
             <div>
               <h3 className="text-xl font-black text-[#1B4332] font-display flex items-center gap-2">
                 <ShoppingBag className="w-6 h-6 text-[#1B4332]" />
-                <span>Mga Produkto ug Abot sa Asosasyon (Association Produce & Products)</span>
+                <span>Association Produce & Products</span>
               </h3>
             </div>
             <div className="bg-[#D8F3DC] text-[#1B4332] px-3.5 py-1.5 rounded-xl text-xs font-black border border-[#1B4332]/20">
-              {publishedProducts.length} Ka Produkto
+              {publishedProducts.length} Agricultural Products
             </div>
           </div>
 
@@ -964,9 +953,6 @@ export default function MemberDashboard({
                           <h4 className="text-sm sm:text-base md:text-lg font-black text-[#1B4332] font-display leading-snug break-words">
                             {prod.name}
                           </h4>
-                          <span className="text-xs text-slate-600 font-extrabold leading-snug break-words block mt-0.5">
-                            {prod.cebName || prod.name}
-                          </span>
                         </div>
                       </div>
                       <button
@@ -987,7 +973,7 @@ export default function MemberDashboard({
                     <div className="pt-3 border-t border-[#D5CFC1] space-y-3 mt-3">
                       <div className="flex items-center justify-between text-xs font-black">
                         <div>
-                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Presyo / Yunit:</span>
+                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Price / Unit:</span>
                           <span className="text-[#BF360C] font-black font-mono text-base">
                             {isEggCatalogProduct(prod)
                               ? formatEggPriceDisplay(prod, 'PHP ')
@@ -996,7 +982,7 @@ export default function MemberDashboard({
                         </div>
 
                         <div className="text-right">
-                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Magamit nga Kadaghanon:</span>
+                          <span className="text-[10px] text-slate-500 uppercase font-extrabold block">Available Quantity:</span>
                           <span className="text-[#1B4332] font-black text-xs">{prod.quantityAvailable || 'In Stock'}</span>
                         </div>
                       </div>
@@ -1006,13 +992,19 @@ export default function MemberDashboard({
                           {EGG_SIZES.map((size) => {
                             const count = prod.eggSizeBreakdown?.[size] || 0;
                             const sizePrice = getEggSizePrice(prod, size);
+                            const isCracked = size === 'Cracked / Slightly Broken';
                             return (
                               <span
                                 key={size}
+                                title={isCracked ? 'Cracked / Slightly Broken (Discounted)' : size}
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-black border ${
-                                  count > 0
-                                    ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
-                                    : 'bg-[#F4F1EA] text-slate-500 border-[#D5CFC1]'
+                                  isCracked
+                                    ? count > 0
+                                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                      : 'bg-[#F4F1EA] text-slate-500 border-[#D5CFC1]'
+                                    : count > 0
+                                      ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
+                                      : 'bg-[#F4F1EA] text-slate-500 border-[#D5CFC1]'
                                 }`}
                               >
                                 <span>{EGG_SIZE_SHORT_LABELS[size]}:</span>
@@ -1034,7 +1026,7 @@ export default function MemberDashboard({
 
                       <div className="bg-[#EAF4EC] border border-[#1B4332]/20 p-2.5 rounded-xl space-y-1 text-xs">
                         <span className="block text-[10px] text-[#1B4332] uppercase font-black tracking-wider">
-                          Mag-uuma nga Nagbaligya (Selling Farmer):
+                          Selling Farmer:
                         </span>
                         <div className="font-extrabold text-[#1B4332] flex items-center justify-between flex-wrap gap-1">
                           <span>{prod.farmerName || prod.contactPerson || 'AFA Member Farmer'}</span>
@@ -1042,7 +1034,7 @@ export default function MemberDashboard({
                         </div>
                         {(prod.farmerPhone || prod.contactPerson) && (
                           <div className="text-xs font-mono font-black text-[#BF360C] pt-0.5">
-                            📞 Kontak: {prod.farmerPhone || prod.contactPerson}
+                            📞 Contact: {prod.farmerPhone || prod.contactPerson}
                           </div>
                         )}
                       </div>
@@ -1054,7 +1046,7 @@ export default function MemberDashboard({
           ) : (
             <div className="text-center py-12 bg-[#FAF8F5] border-2 border-dashed border-[#D5CFC1] rounded-2xl">
               <ShoppingBag className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-black text-slate-600">Walay produkto nga gi-publish sa pagkakaron.</p>
+              <p className="text-sm font-black text-slate-600">No agricultural products listed.</p>
             </div>
           )}
         </div>
@@ -1067,14 +1059,11 @@ export default function MemberDashboard({
             <div>
               <h3 className="text-xl font-black text-[#1B4332] font-display flex items-center gap-2">
                 <Calendar className="w-6 h-6 text-[#1B4332]" />
-                <span>Mga Katilingbanong Kalihokan (Activities)</span>
+                <span>Activities</span>
               </h3>
-              <p className="text-xs text-slate-600 mt-1 font-semibold">
-                Susiha ang mga gieskedyul nga bayanihan, tigum, pagbansay, ug mga aktibidad sa atong asosasyon sa Tuburan.
-              </p>
             </div>
             <div className="bg-[#D8F3DC] text-[#1B4332] px-3.5 py-1.5 rounded-xl text-xs font-black border border-[#1B4332]/20">
-              {activities.length} Ka Kalihokan
+              {activities.length} Activity
             </div>
           </div>
 
@@ -1111,17 +1100,32 @@ export default function MemberDashboard({
                     <p className="text-xs text-slate-700 leading-relaxed font-semibold">{act.description}</p>
                   </div>
 
+                  {hasAttachedImage(act.imageUrl) && (
+                    <div className="overflow-hidden rounded-xl border border-[#D5CFC1] bg-white">
+                      <img
+                        src={act.imageUrl}
+                        alt={`${act.title} documentation photo`}
+                        className="w-full max-h-56 object-cover"
+                      />
+                    </div>
+                  )}
+
                   <div className="pt-2 flex flex-wrap items-center justify-between text-xs font-extrabold text-slate-600 gap-2">
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5 text-[#1B4332]" />
-                      Lugar: {act.location}
+                      Location: {act.location}
                     </span>
-                    <span className="text-slate-500">Gi-organisar ni: {act.organizer}</span>
+                    <div className="flex items-center gap-3">
+                      {typeof act.attendeesCount === 'number' && act.attendeesCount > 0 && (
+                        <span className="text-[#1B4332]">{act.attendeesCount} attendees</span>
+                      )}
+                      <span className="text-slate-500">Organized by: {act.organizer}</span>
+                    </div>
                   </div>
 
                   {act.documentedNotes && (
                     <div className="bg-[#EAF4EC] border-l-4 border-[#1B4332] p-3 rounded-r-xl text-xs text-slate-800 mt-2">
-                      <strong className="block text-[#1B4332] font-black">Dokumentasyon / Note:</strong>
+                      <strong className="block text-[#1B4332] font-black">Documentation / Note:</strong>
                       {act.documentedNotes}
                     </div>
                   )}
@@ -1132,7 +1136,7 @@ export default function MemberDashboard({
           ) : (
             <div className="text-center py-12 bg-[#FAF8F5] border-2 border-dashed border-[#D5CFC1] rounded-2xl">
               <Calendar className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-black text-slate-600">Walay gieskedyul nga kalihokan sa pagkakaron.</p>
+              <p className="text-sm font-black text-slate-600">No scheduled activities for the current date.</p>
             </div>
           )}
         </div>
@@ -1141,10 +1145,13 @@ export default function MemberDashboard({
       {/* ========================================================================================= */}
       {/* EXCLUSIVELY FOR PRINT SHEET (HIDDEN IN APP VIEW, VISIBLE IN HARDCOPY PRINTING) */}
       {/* ========================================================================================= */}
-      <div className="print-area-root member-credentials-print hidden bg-white text-slate-900 w-[210mm] min-h-[297mm] p-[15mm] text-left leading-relaxed font-serif relative">
+      <div className="print-area-root member-credentials-print hidden bg-white text-slate-900 w-full max-w-[196mm] mx-auto p-[10mm] text-left leading-relaxed font-serif relative">
 
-        {/* CERTIFICATE PRINT OUT SECTION */}
-        <div className="border-4 border-double border-emerald-800 p-[10mm] text-center space-y-6 flex flex-col justify-between min-h-[135mm]">
+        {/* PAGE 1: CERTIFICATE PRINT OUT SECTION */}
+        <div
+          className="border-4 border-double border-emerald-800 p-[10mm] text-center space-y-5 flex flex-col justify-between"
+          style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+        >
 
           <div className="flex justify-between items-center border-b-2 border-slate-800 pb-4">
             <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-12 h-12 object-cover rounded-md border border-slate-300 shrink-0" />
@@ -1167,11 +1174,11 @@ export default function MemberDashboard({
           </div>
 
           <p className="text-sm text-slate-800 leading-loose text-justify indent-10 font-serif">
-            This is to certify that <strong className="text-black font-sans font-black uppercase text-base underline decoration-1 underline-offset-4">{currentUser.name}</strong>, of legal age, residing at <strong className="text-black font-sans font-bold">{currentUser.farmLocation}</strong>, Tuburan, Cebu, is a registered active member in good standing of the Alegria Farmers Association (AFA) for membership year {currentMembershipYear}{duesSettled ? '' : ' (dues for the coming year are still outstanding)'}.
+            This is to certify that <strong className="text-black font-sans font-black uppercase text-base underline decoration-1 underline-offset-4">{currentUser.name}</strong>, of legal age, residing at <strong className="text-black font-sans font-bold">{currentUser.farmLocation?.trim() || 'Barangay Alegria'}</strong>, Tuburan, Cebu, is a registered active member in good standing of the Alegria Farmers Association (AFA) for membership year {currentMembershipYear}{duesSettled ? '' : ' (dues for the coming year are still outstanding)'}.
           </p>
 
           <p className="text-sm text-slate-800 leading-loose text-justify indent-10 font-serif">
-            Records indicate that the certified member actively engages in agricultural production in <strong className="text-black font-sans font-bold">{currentUser.farmLocation}</strong>, with primary focus on producing crops and livestock commodities including: <strong className="text-slate-800 font-sans font-semibold italic">{currentUser.primaryCrops?.join(', ') || 'No crops or livestock listed'}</strong>.
+            Records indicate that the certified member actively engages in agricultural production in <strong className="text-black font-sans font-bold">{currentUser.farmLocation?.trim() || 'Barangay Alegria'}</strong>, with primary focus on producing crops and livestock commodities including: <strong className="text-slate-800 font-sans font-semibold italic">{currentUser.primaryCrops?.join(', ') || 'No crops or livestock listed'}</strong>.
           </p>
 
           <p className="text-sm text-slate-800 leading-loose text-justify indent-10 font-serif">
@@ -1207,16 +1214,27 @@ export default function MemberDashboard({
           </div>
         </div>
 
-        {/* SPACING */}
-        <div className="h-[25mm] border-t border-dashed border-slate-300 mt-8 pt-4 text-center text-slate-400 text-xs font-sans no-print">
-          --- Cut Here for Official ID Card Insert ---
-        </div>
+        {/* PAGE 2: PRINT ID CARD SHEET (always starts cleanly on a new page so cards never split in half) */}
+        <div
+          className="pt-[10mm]"
+          style={{ breakBefore: 'page', pageBreakBefore: 'always', breakInside: 'avoid', pageBreakInside: 'avoid' }}
+        >
+          <div className="text-center font-sans mb-5 pb-3 border-b border-dashed border-slate-300">
+            <p className="text-xs font-bold uppercase tracking-widest text-emerald-900">
+              Official Member Identification Card (Front &amp; Back)
+            </p>
+            <p className="text-[10px] text-slate-500 mt-0.5">
+              Cut along the outer border and fold or laminate together.
+            </p>
+          </div>
 
-        {/* PRINT ID CARD SHEET */}
-        <div className="grid grid-cols-2 gap-[10mm] max-w-[170mm] mx-auto mt-6">
+          <div className="grid grid-cols-2 gap-[10mm] max-w-[176mm] mx-auto">
 
           {/* FRONT */}
-          <div className="border-2 border-emerald-800 bg-white p-4 h-[54mm] flex flex-col justify-between font-sans relative overflow-hidden text-slate-900 rounded-lg shadow-sm">
+          <div
+            className="border-2 border-emerald-800 bg-white p-4 h-[56mm] flex flex-col justify-between font-sans relative overflow-hidden text-slate-900 rounded-lg shadow-sm"
+            style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+          >
             <div className="flex items-start justify-between border-b border-emerald-800 pb-1.5">
               <div className="flex items-center gap-1">
                 <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-5 h-5 object-cover rounded-sm border border-emerald-800/20 shrink-0" />
@@ -1243,7 +1261,7 @@ export default function MemberDashboard({
                 <h5 className="text-[11px] font-black uppercase text-black leading-none">{currentUser.name}</h5>
                 <p className="text-[8px] text-slate-600 flex items-center gap-0.5">
                   <MapPin className="w-2 h-2 text-emerald-700" />
-                  {currentUser.farmLocation}
+                  {currentUser.farmLocation?.trim() || 'Barangay Alegria'}
                 </p>
                 <p className="text-[7px] text-slate-500">
                   Crops: {currentUser.primaryCrops?.join(', ') || 'Vegetables'}
@@ -1266,7 +1284,10 @@ export default function MemberDashboard({
           </div>
 
           {/* BACK */}
-          <div className="border-2 border-slate-400 bg-white p-4 h-[54mm] flex flex-col justify-between font-sans text-slate-700 text-[7px] leading-relaxed rounded-lg shadow-sm">
+          <div
+            className="border-2 border-slate-400 bg-white p-4 h-[56mm] flex flex-col justify-between font-sans text-slate-700 text-[7px] leading-relaxed rounded-lg shadow-sm"
+            style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
+          >
             <div className="space-y-1">
               <h5 className="font-bold text-black border-b border-slate-300 pb-1 text-[8px]">TERMS OF MEMBERSHIP</h5>
               <p>1. Certified active registered farmer in Barangay Alegria, Tuburan, Cebu.</p>
@@ -1288,6 +1309,7 @@ export default function MemberDashboard({
             </div>
           </div>
 
+          </div>
         </div>
 
       </div>
@@ -1297,10 +1319,10 @@ export default function MemberDashboard({
         <nav aria-label="Member mobile navigation" className="mobile-bottom-dock cols-5 no-print">
           {([
             { id: 'profile' as const, label: 'Profile', icon: UserIcon, badge: 0 },
-            { id: 'announcements' as const, label: 'Pahibalo', icon: Megaphone, badge: unreadAnnouncementsCount },
+            { id: 'announcements' as const, label: 'Notices', icon: Megaphone, badge: unreadAnnouncementsCount },
             { id: 'livestock' as const, label: 'IGP', icon: Sprout, badge: 0 },
-            { id: 'products' as const, label: 'Merkado', icon: ShoppingBag, badge: 0 },
-            { id: 'activities' as const, label: 'Kalihokan', icon: Calendar, badge: 0 }
+            { id: 'products' as const, label: 'Market', icon: ShoppingBag, badge: 0 },
+            { id: 'activities' as const, label: 'Events', icon: Calendar, badge: 0 }
           ]).map(({ id, label, icon: Icon, badge }) => {
             const isActive = activeTab === id;
             return (

@@ -1,11 +1,11 @@
 import React, { useState, useMemo } from 'react';
 import { Member, Meeting, LivestockIgpState, User, MembershipPayment } from '../types';
 import { resolveOfficerName } from '../utils/officers';
-import { getDerivedMemberStatus } from '../utils/membership';
-import { escapeHtml, triggerPrintWindow } from '../utils/htmlEscape';
-import { 
-  DollarSign, Calculator, Printer, CheckCircle, AlertTriangle, 
-  Users, Percent, Calendar, Sparkles, TrendingUp, X, Award, ShieldAlert
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
+import { computeIgpDividendSummary } from '../utils/igpDividends';
+import {
+  Calculator, Printer, FileText, Users, Sparkles, X, AlertTriangle, Briefcase, RefreshCw
 } from 'lucide-react';
 
 interface AttendanceDividendCalculatorModalProps {
@@ -21,132 +21,106 @@ interface AttendanceDividendCalculatorModalProps {
   membershipYear?: number;
 }
 
+const formatPhp = (amount: number) =>
+  `₱${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 export default function AttendanceDividendCalculatorModal({
   isOpen,
   onClose,
   members,
   meetings,
   livestockIgpState,
-  currentUser,
   users = [],
   membershipPayments = [],
   membershipYear
 }: AttendanceDividendCalculatorModalProps) {
   const [selectedProduce, setSelectedProduce] = useState<string>('all');
   const [allowAbsenceThreshold, setAllowAbsenceThreshold] = useState<number>(1); // Minimum required attended meetings
-  const [bonusOtherExpenseAllowance, setBonusOtherExpenseAllowance] = useState<number>(10000); // ₱10,000 association operational allowance
-
-  // Filter financial data
-  const expenses = useMemo(() => {
-    if (selectedProduce === 'all') return livestockIgpState.expenses;
-    return livestockIgpState.expenses.filter(e => (e.produce || 'Livestock') === selectedProduce);
-  }, [livestockIgpState.expenses, selectedProduce]);
-
-  const sales = useMemo(() => {
-    if (selectedProduce === 'all') return livestockIgpState.sales;
-    return livestockIgpState.sales.filter(s => (s.produce || 'Livestock') === selectedProduce);
-  }, [livestockIgpState.sales, selectedProduce]);
 
   const dividendYear = membershipYear ?? new Date().getFullYear();
-  const isActiveMember = (member: Member) =>
-    getDerivedMemberStatus(member, membershipPayments, dividendYear) === 'Active';
 
-  const totalRevenue = useMemo(() => sales.reduce((sum, s) => sum + s.revenue, 0), [sales]);
-  const totalExpenses = useMemo(() => expenses.reduce((sum, e) => sum + e.amount, 0), [expenses]);
-  const netIncome = Math.max(0, totalRevenue - totalExpenses);
+  const summary = useMemo(
+    () =>
+      computeIgpDividendSummary({
+        livestockIgpState,
+        selectedProduce,
+        members,
+        meetings,
+        membershipPayments,
+        dividendYear,
+        minAttendanceRequired: allowAbsenceThreshold,
+      }),
+    [livestockIgpState, selectedProduce, members, meetings, membershipPayments, dividendYear, allowAbsenceThreshold]
+  );
 
-  // FORMULA ALLOCATIONS (From Interview Notes)
-  // 50% Handlers / Raisers
-  const handlersShare = netIncome * 0.50;
-  
-  // 30% FCCT / Cooperative General Membership Deposit (cut in December)
-  const fcctGeneralMembershipPool = netIncome * 0.30;
-  
-  // 20% Association General Fund + ₱10,000 from 8% net income buffer
-  const associationBaseShare = netIncome * 0.20;
-  const associationTotalFund = associationBaseShare + (netIncome > 0 ? bonusOtherExpenseAllowance : 0);
-
-  // 5% Dispersal & Livestock Insurance Pool
-  const dispersalInsurancePool = netIncome * 0.05;
-
-  // MEMBER ATTENDANCE MATRIX
-  // Calculate attendance score per member based on meeting attendance records
-  const memberAttendanceData = useMemo(() => {
-    const totalMeetings = Math.max(1, meetings.length);
-
-    return members.map((m) => {
-      // Count how many meetings this member attended
-      let attendedCount = 0;
-      meetings.forEach((meet) => {
-        if (meet.attendanceRecord && meet.attendanceRecord[m.id] === 'Present') {
-          attendedCount += 1;
-        } else if (meet.attendanceRecord && (meet.attendanceRecord[m.name] === 'Present' || meet.attendanceRecord[m.id] === 'Present')) {
-          attendedCount += 1;
-        } else if (!meet.attendanceRecord && isActiveMember(m)) {
-          // If no granular roll call record exists, default to proportional attendance based on active status
-          attendedCount += 1;
-        }
-      });
-
-      const isEligible = isActiveMember(m) && attendedCount >= allowAbsenceThreshold;
-
-      return {
-        member: m,
-        attendedCount,
-        totalMeetings,
-        attendanceRate: totalMeetings > 0 ? (attendedCount / totalMeetings) * 100 : 0,
-        isEligible
-      };
-    });
-  }, [members, meetings, allowAbsenceThreshold, membershipPayments, dividendYear]);
-
-  // ATTENDANCE-WEIGHTED SHARE & FORFEITED SURPLUS REDISTRIBUTION
-  const calculatedDividendRoster = useMemo(() => {
-    const eligibleMembers = memberAttendanceData.filter(d => d.isEligible);
-    const totalAttendedUnits = eligibleMembers.reduce((sum, d) => sum + d.attendedCount, 0);
-
-    return memberAttendanceData.map(data => {
-      if (!data.isEligible || totalAttendedUnits === 0) {
-        return {
-          ...data,
-          baseShare: 0,
-          attendanceWeight: 0,
-          attendanceBonus: 0,
-          finalDividend: 0,
-          reason: !isActiveMember(data.member) ? 'Inactive Membership (Dues Not Settled)' : 'Excessive Absences / Ineligible'
-        };
-      }
-
-      // Member's weighted proportion of total attended units
-      const proportion = data.attendedCount / totalAttendedUnits;
-      const finalDividend = fcctGeneralMembershipPool * proportion;
-
-      // Calculate the bonus gain received from redistributed forfeited absences
-      const equalShareBaseline = fcctGeneralMembershipPool / members.length;
-      const bonusGain = Math.max(0, finalDividend - equalShareBaseline);
-
-      return {
-        ...data,
-        baseShare: equalShareBaseline,
-        attendanceWeight: proportion * 100,
-        attendanceBonus: bonusGain,
-        finalDividend,
-        reason: 'Qualified (Active & Attending)'
-      };
-    });
-  }, [memberAttendanceData, fcctGeneralMembershipPool, members.length]);
+  const {
+    projects,
+    totalRevenue,
+    totalExpenses,
+    distributableNetIncome,
+    associationRollingFund,
+    handlersSharePool,
+    memberDecemberPool,
+    handlerPayouts,
+    unassignedHandlerProjects,
+    memberRoster,
+    hasDeficitProjects,
+  } = summary;
 
   if (!isOpen) return null;
 
-  const handlePrintPayroll = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
+  const scopeLabel = selectedProduce === 'all' ? 'All IGP Projects' : selectedProduce;
 
-    printWindow.document.write(`
+  const handlePrintPayroll = (downloadPdf = false) => {
+    const handlersSectionHtml = handlerPayouts.length > 0
+      ? `
+          <h3 style="color:#1B4332; font-size:12px; text-transform:uppercase; margin:16px 0 6px;">
+            Part I — 30% IGP Project Handlers Payout Schedule (Equal Split per Project)
+          </h3>
+          <table>
+            <thead>
+              <tr>
+                <th>No.</th>
+                <th>Handler Name</th>
+                <th>IGP Project</th>
+                <th>Duty / Role</th>
+                <th class="text-right">Project Net Income</th>
+                <th class="text-right">Project 30% Cut</th>
+                <th class="text-right">Active Handlers</th>
+                <th class="text-right">Handler Payout (PHP)</th>
+                <th>Signature</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${handlerPayouts.map((row, idx) => `
+                <tr>
+                  <td>${idx + 1}</td>
+                  <td><strong>${escapeHtml(row.handler.memberName)}</strong></td>
+                  <td>${escapeHtml(row.produce)}</td>
+                  <td>${escapeHtml(row.handler.roleLabel || 'Handler')}</td>
+                  <td class="text-right" style="font-family:monospace;">PHP ${row.projectNetIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                  <td class="text-right" style="font-family:monospace;">PHP ${row.projectHandlersPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                  <td class="text-right">${row.activeHandlerCount}</td>
+                  <td class="text-right" style="font-weight:900; font-family:monospace; color:#1B4332;">
+                    PHP ${row.payoutAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </td>
+                  <td style="width:140px;"></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `
+      : `
+          <div class="formula-note" style="background:#FFFBEB; border-left-color:#D97706;">
+            <strong>30% Handlers Cut Notice:</strong> No active project handlers are currently assigned for ${escapeHtml(scopeLabel)}. Assign handlers under the IGP <em>Handlers</em> tab to generate per-handler payout rows.
+          </div>
+        `;
+
+    const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>AFA - Official Net Income & Attendance Dividend Distribution Sheet</title>
+          <title>AFA - Official Net Income & December Dividend Distribution Sheet</title>
           <style>
             @page { size: landscape; margin: 15mm; }
             body { font-family: 'Inter', system-ui, sans-serif; color: #111; line-height: 1.4; padding: 10px; margin: 0; font-size: 11px; }
@@ -157,11 +131,11 @@ export default function AttendanceDividendCalculatorModal({
             .summary-item h5 { margin: 0; font-size: 8px; text-transform: uppercase; color: #666; }
             .summary-item p { margin: 3px 0 0; font-size: 13px; font-weight: 900; color: #1B4332; font-family: monospace; }
             .formula-note { background: #E8F5E9; border-left: 3px solid #2D6A4F; padding: 8px 12px; margin-bottom: 15px; font-size: 10px; }
-            table { width: 100%; border-collapse: collapse; margin-bottom: 25px; }
+            table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
             th, td { border: 1px solid #CCC; padding: 6px 8px; text-align: left; }
             th { background: #1B4332; color: #fff; font-size: 9px; text-transform: uppercase; }
             .text-right { text-align: right; }
-            .signatures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; margin-top: 35px; text-align: center; }
+            .signatures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; margin-top: 30px; text-align: center; }
             .sign-line { border-top: 1px solid #333; margin-top: 35px; padding-top: 4px; font-weight: bold; font-size: 10px; }
             @media print {
               body { padding: 0; }
@@ -172,39 +146,45 @@ export default function AttendanceDividendCalculatorModal({
           <div class="header">
             <h2>Alegria Farmers Association (AFA)</h2>
             <p>Tuburan, Cebu Province • DOLE Registered Rural Workers Association • RSBSA Accredited</p>
-            <p style="font-weight:bold; color:#1B4332; margin-top:4px;">OFFICIAL DECEMBER PATRONAGE DIVIDEND PAYROLL (ATTENDANCE-WEIGHTED)</p>
+            <p style="font-weight:bold; color:#1B4332; margin-top:4px;">OFFICIAL IGP NET INCOME & DECEMBER DIVIDEND PAYROLL (${escapeHtml(scopeLabel.toUpperCase())})</p>
           </div>
 
           <div class="summary-box">
             <div class="summary-item">
               <h5>Total Gross Sales</h5>
-              <p>PHP ${totalRevenue.toLocaleString('en-US')}</p>
+              <p>PHP ${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
             </div>
             <div class="summary-item">
-              <h5>Total Raising Expenses</h5>
-              <p>PHP ${totalExpenses.toLocaleString('en-US')}</p>
+              <h5>Total Project Expenses</h5>
+              <p>PHP ${totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
             </div>
             <div class="summary-item">
-              <h5>Net Income (Tibuok Tubo)</h5>
-              <p>PHP ${netIncome.toLocaleString('en-US')}</p>
+              <h5>Distributable Net Income</h5>
+              <p>PHP ${distributableNetIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
             </div>
             <div class="summary-item">
-              <h5>30% FCCT Membership Pool</h5>
-              <p>PHP ${fcctGeneralMembershipPool.toLocaleString('en-US')}</p>
+              <h5>20% December Member Pool</h5>
+              <p>PHP ${memberDecemberPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
             </div>
           </div>
 
           <div class="formula-note">
-            <strong>BUDGET & CAPITAL ORIGIN (WHERE BUDGET WAS TAKEN FROM):</strong> Revolving Livelihood Capital funded by the <strong>DOLE Integrated Livelihood Program (DILP)</strong> & Municipal Agriculture Assistance. 
-            <br/><br/>
-            <strong>Official Distribution Formula:</strong> 50% Direct Handlers (₱${handlersShare.toLocaleString()}) | 30% FCCT Cooperative Member Pool (₱${fcctGeneralMembershipPool.toLocaleString()}) | 20% Association Fund (₱${associationTotalFund.toLocaleString()}) | 5% Dispersal & Insurance Pool (₱${dispersalInsurancePool.toLocaleString()}). Attendance-weighted distribution allocates higher dividend shares to active members who participate in regular meetings and assemblies.
+            <strong>Official AFA IGP Distribution Formula (100% of Net Income):</strong>
+            <strong>50% Association Rolling Capital</strong> (PHP ${associationRollingFund.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} deposited back for rolling) |
+            <strong>30% Project Handlers Cut</strong> (PHP ${handlersSharePool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} split equally among each project's active handlers) |
+            <strong>20% December Member Dividend Pool</strong> (PHP ${memberDecemberPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} distributed attendance-weighted every December).
           </div>
 
+          ${handlersSectionHtml}
+
+          <h3 style="color:#1B4332; font-size:12px; text-transform:uppercase; margin:16px 0 6px;">
+            Part II — 20% December Member Dividend Payroll (Attendance-Weighted)
+          </h3>
           <table>
             <thead>
               <tr>
                 <th>No.</th>
-                <th>Member Name (Miyembro)</th>
+                <th>Member Name</th>
                 <th>Sitio Location</th>
                 <th>RSBSA Status</th>
                 <th>Attendance</th>
@@ -214,11 +194,11 @@ export default function AttendanceDividendCalculatorModal({
               </tr>
             </thead>
             <tbody>
-              ${calculatedDividendRoster.map((item, idx) => `
+              ${memberRoster.map((item, idx) => `
                 <tr style="${!item.isEligible ? 'background:#FEE2E2;' : ''}">
                   <td>${idx + 1}</td>
-                  <td><strong>${escapeHtml(item.member.name)}</strong></td>
-                  <td>${escapeHtml(item.member.farmLocation)}</td>
+                  <td><strong>${escapeHtml(item.member.name || '')}</strong></td>
+                  <td>${escapeHtml(item.member.farmLocation || 'Unassigned')}</td>
                   <td>${escapeHtml(item.member.isRsbsaRegistered ? (item.member.rsbsaNumber || 'RSBSA Registered') : 'Non-RSBSA')}</td>
                   <td>${item.attendedCount} / ${item.totalMeetings} (${item.attendanceRate.toFixed(0)}%)</td>
                   <td><strong>${escapeHtml(item.reason)}</strong></td>
@@ -244,34 +224,44 @@ export default function AttendanceDividendCalculatorModal({
           </div>
         </body>
       </html>
-    `);
-    printWindow.document.close();
-    triggerPrintWindow(printWindow);
+    `;
+    const filename = `AFA-December-Dividend-Payroll-${dividendYear}`;
+    if (downloadPdf) {
+      downloadHtmlAsPdf(html, filename, {
+        orientation: 'landscape',
+        title: `AFA December Patronage Dividend Payroll (${dividendYear})`,
+      });
+      return;
+    }
+    openPrintDocument(html, { documentTitle: filename });
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-sm animate-fade-in overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl border-2 border-[#1B4332] overflow-hidden text-slate-800">
-        
+
         {/* MODAL HEADER */}
-        <div className="p-4 sm:p-6 bg-[#1B4332] text-white flex justify-between items-center shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-white/10 rounded-2xl">
+        <div className="p-4 sm:p-6 bg-[#1B4332] text-white flex justify-between items-center shrink-0 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 bg-white/10 rounded-2xl shrink-0">
               <Calculator className="w-6 h-6 text-[#95D5B2]" />
             </div>
-            <div>
-              <h3 id="dividend-modal-title" className="text-base sm:text-xl font-bold font-display tracking-wide flex-wrap items-center gap-2">
-                <span>Net Income & Attendance-Weighted Dividend Engine</span>
+            <div className="min-w-0">
+              <h3 id="dividend-modal-title" className="text-base sm:text-xl font-bold font-display tracking-wide flex flex-wrap items-center gap-2">
+                <span>IGP Net Income & December Dividend Calculator</span>
                 <span className="text-[10px] bg-emerald-400 text-slate-950 px-2 py-0.5 rounded-full font-black uppercase">
-                  December Cut
+                  50 / 30 / 20 Split
                 </span>
               </h3>
+              <p className="text-[11px] text-[#D8F3DC] mt-0.5">
+                50% Association Rolling Capital • 30% Project Handlers Cut • 20% December Member Dividends
+              </p>
             </div>
           </div>
           <button
             onClick={onClose}
             aria-label="Close dividend engine"
-            className="p-2 rounded-full transition-colors cursor-pointer text-[#D8F3DC] hover:text-white bg-white/5 border border-[#52B788]/60 hover:bg-white/15"
+            className="p-2 rounded-full transition-colors cursor-pointer text-[#D8F3DC] hover:text-white bg-white/5 border border-[#52B788]/60 hover:bg-white/15 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -280,78 +270,173 @@ export default function AttendanceDividendCalculatorModal({
         {/* MODAL BODY */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6 flex-1 text-xs">
 
+          {/* SCOPE FILTER BAR */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-[#FAF8F5] border border-[#D5CFC1] rounded-2xl px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-[#1B4332]" />
+              <span className="text-[11px] font-black uppercase tracking-wider text-[#1B4332]">IGP Project Scope:</span>
+              <select
+                value={selectedProduce}
+                onChange={(e) => setSelectedProduce(e.target.value)}
+                aria-label="Select IGP project scope"
+                className="bg-white border border-[#B7CDBB] rounded-xl px-3 py-1.5 text-xs font-bold text-[#1B4332] focus:outline-none focus:border-emerald-600 cursor-pointer"
+              >
+                <option value="all">All IGP Projects ({projects.length})</option>
+                {projects.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </div>
+            <div className="text-[11px] text-slate-600 font-semibold">
+              Fiscal Year: <span className="font-mono font-black text-[#1B4332]">{dividendYear}</span>
+              {hasDeficitProjects && selectedProduce === 'all' && (
+                <span className="ml-2 text-amber-800">(Deficit projects contribute ₱0.00 to distributable net)</span>
+              )}
+            </div>
+          </div>
+
           {/* TOP SUMMARY CARDS */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Gross Sales Revenue</span>
-              <div className="text-base sm:text-lg font-black text-emerald-800 font-mono mt-0.5">
-                ₱{totalRevenue.toLocaleString()}
+              <div className="text-base sm:text-lg font-black text-emerald-800 font-mono tabular-nums mt-0.5">
+                {formatPhp(totalRevenue)}
               </div>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl">
-              <span className="text-[10px] font-bold text-slate-500 uppercase block">Total Raising Cost</span>
-              <div className="text-base sm:text-lg font-black text-rose-700 font-mono mt-0.5">
-                ₱{totalExpenses.toLocaleString()}
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">Total Project Expenses</span>
+              <div className="text-base sm:text-lg font-black text-rose-700 font-mono tabular-nums mt-0.5">
+                {formatPhp(totalExpenses)}
               </div>
             </div>
 
-            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl">
-              <span className="text-[10px] font-black text-emerald-900 uppercase block">Net Profit / Tubo</span>
-              <div className="text-base sm:text-lg font-black text-emerald-700 font-mono mt-0.5">
-                ₱{netIncome.toLocaleString()}
-              </div>
-            </div>
-
-            <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl">
-              <span className="text-[10px] font-black text-blue-900 uppercase block">30% FCCT Member Pool</span>
-              <div className="text-base sm:text-lg font-black text-blue-700 font-mono mt-0.5">
-                ₱{fcctGeneralMembershipPool.toLocaleString()}
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl col-span-2 md:col-span-1">
+              <span className="text-[10px] font-black text-emerald-900 uppercase block">Distributable Net Income</span>
+              <div className="text-base sm:text-lg font-black text-emerald-800 font-mono tabular-nums mt-0.5">
+                {formatPhp(distributableNetIncome)}
               </div>
             </div>
           </div>
 
-          {/* 4-TIER FORMULA BREAKDOWN CARDS */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50/70 space-y-1">
+          {/* 3-WAY OFFICIAL ALLOCATION CARDS (50% / 30% / 20% = 100%) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="p-4 rounded-2xl border border-amber-300 bg-amber-50/70 space-y-1">
               <div className="flex justify-between items-center">
-                <span className="text-[10px] font-black text-emerald-900 uppercase">50% Handlers Share</span>
-                <span className="text-[10px] font-mono font-black text-emerald-700">50%</span>
+                <span className="text-[10px] font-black text-amber-900 uppercase flex items-center gap-1">
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Association Rolling Capital
+                </span>
+                <span className="text-[11px] font-mono font-black text-amber-800 bg-amber-200/70 px-2 py-0.5 rounded-full">50%</span>
               </div>
-              <div className="text-base font-black text-emerald-900 font-mono">
-                ₱{handlersShare.toLocaleString()}
+              <div className="text-lg font-black text-amber-950 font-mono tabular-nums">
+                {formatPhp(associationRollingFund)}
               </div>
+              <p className="text-[11px] text-amber-900/80">
+                Deposited back into the association for revolving IGP capital.
+              </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl border border-blue-300 bg-blue-50/70 space-y-1">
+            <div className="p-4 rounded-2xl border border-emerald-300 bg-emerald-50/70 space-y-1">
               <div className="flex justify-between items-center">
-                <span className="text-[10px] font-black text-blue-900 uppercase">30% FCCT Coop Deposit</span>
-                <span className="text-[10px] font-mono font-black text-blue-700">30%</span>
+                <span className="text-[10px] font-black text-emerald-900 uppercase flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5" />
+                  Handlers Separate Cut
+                </span>
+                <span className="text-[11px] font-mono font-black text-emerald-800 bg-emerald-200/70 px-2 py-0.5 rounded-full">30%</span>
               </div>
-              <div className="text-base font-black text-blue-900 font-mono">
-                ₱{fcctGeneralMembershipPool.toLocaleString()}
+              <div className="text-lg font-black text-emerald-950 font-mono tabular-nums">
+                {formatPhp(handlersSharePool)}
               </div>
+              <p className="text-[11px] text-emerald-900/80">
+                Split equally among each project&apos;s assigned active handlers ({handlerPayouts.length} payout{handlerPayouts.length === 1 ? '' : 's'}).
+              </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl border border-amber-300 bg-amber-50/70 space-y-1">
+            <div className="p-4 rounded-2xl border border-blue-300 bg-blue-50/70 space-y-1">
               <div className="flex justify-between items-center">
-                <span className="text-[10px] font-black text-amber-900 uppercase">20% Association Fund</span>
-                <span className="text-[10px] font-mono font-black text-amber-700">20% + ₱10k</span>
+                <span className="text-[10px] font-black text-blue-900 uppercase flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  December Member Pool
+                </span>
+                <span className="text-[11px] font-mono font-black text-blue-800 bg-blue-200/70 px-2 py-0.5 rounded-full">20%</span>
               </div>
-              <div className="text-base font-black text-amber-900 font-mono">
-                ₱{associationTotalFund.toLocaleString()}
+              <div className="text-lg font-black text-blue-950 font-mono tabular-nums">
+                {formatPhp(memberDecemberPool)}
               </div>
+              <p className="text-[11px] text-blue-900/80">
+                Distributed every December to active, attending association members.
+              </p>
+            </div>
+          </div>
+
+          {/* SECTION 1: 30% PROJECT HANDLERS PAYOUT ROSTER */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <h4 className="font-black text-[#1B4332] text-xs uppercase flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-emerald-700" />
+                <span>30% IGP Project Handlers Payout Roster ({handlerPayouts.length} Active Assignment{handlerPayouts.length === 1 ? '' : 's'})</span>
+              </h4>
+              <span className="text-[10px] font-bold text-emerald-900 bg-emerald-100 px-2.5 py-0.5 rounded-full">
+                Equal Split per Project
+              </span>
             </div>
 
-            <div className="p-3.5 rounded-2xl border border-purple-300 bg-purple-50/70 space-y-1">
-              <div className="flex justify-between items-center">
-                <span className="text-[10px] font-black text-purple-900 uppercase">5% Dispersal & Risk Pool</span>
-                <span className="text-[10px] font-mono font-black text-purple-700">5%</span>
+            {unassignedHandlerProjects.length > 0 && (
+              <div className="p-3 rounded-2xl border border-amber-300 bg-amber-50 flex items-start gap-2.5 text-[11px] text-amber-950">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <strong>Unassigned Handlers Cut:</strong> The following profitable project(s) have no active handler assigned yet — assign handlers under the IGP <strong>Handlers</strong> tab:
+                  <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                    {unassignedHandlerProjects.map((p) => (
+                      <li key={p.produce}>
+                        <strong>{p.produce}</strong> — 30% cut pool of <span className="font-mono font-black">{formatPhp(p.handlersPool)}</span> awaiting handler assignment.
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </div>
-              <div className="text-base font-black text-purple-900 font-mono">
-                ₱{dispersalInsurancePool.toLocaleString()}
+            )}
+
+            {handlerPayouts.length === 0 ? (
+              <div className="text-center py-6 bg-[#FAF8F5] border border-dashed border-[#D5CFC1] rounded-2xl px-4">
+                <p className="text-xs font-bold text-[#1B4332]">No active handlers assigned for {scopeLabel}</p>
+                <p className="text-[11px] text-slate-600 mt-1">
+                  Open the <strong>Handlers</strong> tab under each IGP project to assign handlers who will receive that project&apos;s 30% cut.
+                </p>
               </div>
-            </div>
+            ) : (
+              <div className="overflow-x-auto border border-emerald-200 rounded-2xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-emerald-50 font-black text-emerald-950 text-[10px] uppercase border-b border-emerald-200">
+                    <tr>
+                      <th className="p-3">Handler Name</th>
+                      <th className="p-3">IGP Project</th>
+                      <th className="p-3">Duty / Role</th>
+                      <th className="p-3 text-right">Project Net</th>
+                      <th className="p-3 text-right">Project 30% Cut</th>
+                      <th className="p-3 text-center">Split</th>
+                      <th className="p-3 text-right">Handler Payout (PHP)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-semibold">
+                    {handlerPayouts.map((row) => (
+                      <tr key={row.handler.id} className="hover:bg-emerald-50/40">
+                        <td className="p-3 font-bold text-slate-900">{row.handler.memberName}</td>
+                        <td className="p-3 text-slate-700">{row.produce}</td>
+                        <td className="p-3 text-slate-600">{row.handler.roleLabel || 'Handler'}</td>
+                        <td className="p-3 text-right font-mono text-slate-700">{formatPhp(row.projectNetIncome)}</td>
+                        <td className="p-3 text-right font-mono text-emerald-800">{formatPhp(row.projectHandlersPool)}</td>
+                        <td className="p-3 text-center font-mono text-slate-600">1 / {row.activeHandlerCount}</td>
+                        <td className="p-3 text-right font-mono font-black text-sm text-emerald-800">
+                          {formatPhp(row.payoutAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* ATTENDANCE RULE & CONTROLS BANNER */}
@@ -359,11 +444,11 @@ export default function AttendanceDividendCalculatorModal({
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <div className="space-y-0.5">
                 <h4 className="font-black text-[#1B4332] text-xs sm:text-sm uppercase flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-600" />
-                  <span>Attendance-Weighted Member Redistribution Rule</span>
+                  <Sparkles className="w-4 h-4 text-blue-600" />
+                  <span>20% December Member Pool — Attendance-Weighted Rule</span>
                 </h4>
                 <p className="text-[11px] text-slate-600">
-                  Ang mga miyembro nga <strong>absen sa mga tigum o wala makatambong</strong> dili makadawat sa ilang share. Ang ilang bahin <strong>i-apod-apod isip dugang bonus</strong> ngadto sa mga miyembro nga aktibong nitambong!
+                  Members who are <strong>absent from assemblies or did not settle dues</strong> forfeit their share of the 20% December pool. Forfeited shares are <strong>redistributed as an attendance bonus</strong> to active, attending members.
                 </p>
               </div>
 
@@ -383,14 +468,14 @@ export default function AttendanceDividendCalculatorModal({
             </div>
           </div>
 
-          {/* MEMBER DIVIDEND ROSTER TABLE */}
+          {/* SECTION 2: 20% MEMBER DIVIDEND ROSTER TABLE */}
           <div className="space-y-2">
             <div className="flex justify-between items-center">
               <h4 className="font-black text-slate-800 text-xs uppercase">
-                Detailed Member Dividend Payroll Roster ({calculatedDividendRoster.length} Members)
+                20% December Member Dividend Payroll Roster ({memberRoster.length} Members)
               </h4>
-              <span className="text-[10px] text-emerald-800 font-bold bg-emerald-100 px-2 py-0.5 rounded-full">
-                {calculatedDividendRoster.filter(r => r.isEligible).length} Eligible • {calculatedDividendRoster.filter(r => !r.isEligible).length} Ineligible
+              <span className="text-[10px] text-blue-900 font-bold bg-blue-100 px-2 py-0.5 rounded-full">
+                {memberRoster.filter(r => r.isEligible).length} Eligible • {memberRoster.filter(r => !r.isEligible).length} Ineligible
               </span>
             </div>
 
@@ -398,7 +483,7 @@ export default function AttendanceDividendCalculatorModal({
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 font-black text-slate-600 text-[10px] uppercase border-b border-slate-200">
                   <tr>
-                    <th className="p-3">Miyembro (Farmer Name)</th>
+                    <th className="p-3">Member (Farmer Name)</th>
                     <th className="p-3">Sitio Address</th>
                     <th className="p-3">RSBSA Status</th>
                     <th className="p-3">Attendance Record</th>
@@ -407,7 +492,7 @@ export default function AttendanceDividendCalculatorModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-semibold">
-                  {calculatedDividendRoster.map((item) => (
+                  {memberRoster.map((item) => (
                     <tr key={item.member.id} className={`hover:bg-slate-50 ${!item.isEligible ? 'bg-rose-50/50' : ''}`}>
                       <td className="p-3 font-bold text-slate-900">
                         <div className="flex items-center gap-1.5">
@@ -419,7 +504,7 @@ export default function AttendanceDividendCalculatorModal({
                           )}
                         </div>
                       </td>
-                      <td className="p-3 text-slate-600">{item.member.farmLocation}</td>
+                      <td className="p-3 text-slate-600">{item.member.farmLocation || 'Unassigned'}</td>
                       <td className="p-3">
                         <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
                           item.member.isRsbsaRegistered ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
@@ -431,9 +516,9 @@ export default function AttendanceDividendCalculatorModal({
                         <div className="space-y-0.5">
                           <span className="font-mono text-slate-700">{item.attendedCount} / {item.totalMeetings} meetings</span>
                           <div className="w-20 bg-slate-200 h-1.5 rounded-full overflow-hidden">
-                            <div 
-                              className={`h-full ${item.attendanceRate >= 75 ? 'bg-emerald-500' : item.attendanceRate >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`} 
-                              style={{ width: `${item.attendanceRate}%` }} 
+                            <div
+                              className={`h-full ${item.attendanceRate >= 75 ? 'bg-emerald-500' : item.attendanceRate >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`}
+                              style={{ width: `${item.attendanceRate}%` }}
                             />
                           </div>
                         </div>
@@ -446,8 +531,8 @@ export default function AttendanceDividendCalculatorModal({
                         </span>
                       </td>
                       <td className="p-3 text-right font-mono font-black text-sm">
-                        <span className={item.isEligible ? 'text-emerald-700' : 'text-slate-400'}>
-                          ₱{item.finalDividend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        <span className={item.isEligible ? 'text-blue-800' : 'text-slate-400'}>
+                          {formatPhp(item.finalDividend)}
                         </span>
                       </td>
                     </tr>
@@ -460,24 +545,34 @@ export default function AttendanceDividendCalculatorModal({
         </div>
 
         {/* MODAL FOOTER */}
-        <div className="p-4 sm:p-5 bg-[#FAF8F5] border-t border-[#D5CFC1] flex justify-between items-center shrink-0">
+        <div className="p-4 sm:p-5 bg-[#FAF8F5] border-t border-[#D5CFC1] flex justify-between items-center shrink-0 gap-2">
           <div className="text-xs text-slate-500 font-bold">
-            Attendance-Weighted Dividend System • December Release
+            50% Rolling • 30% Handlers • 20% December Members
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={onClose}
               className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
             >
-              I-close
+              Close
             </button>
             <button
-              onClick={handlePrintPayroll}
-              className="px-5 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
+              type="button"
+              onClick={() => handlePrintPayroll(true)}
+              className="px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Export PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePrintPayroll(false)}
+              className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
             >
               <Printer className="w-4 h-4" />
-              <span>I-print ang December Dividend Payroll</span>
+              <span>Print December Dividend Payroll</span>
             </button>
           </div>
         </div>

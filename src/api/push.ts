@@ -34,6 +34,8 @@ export interface PushSyncState {
   membershipPayments?: unknown[];
   membershipYearSnapshots?: unknown[];
   eggHarvests?: unknown[];
+  mortalityLogs?: unknown[];
+  appendMortalityLogs?: boolean;
   livestockIgp?: Record<string, unknown>;
   systemLogs?: unknown[];
   logs?: unknown[];
@@ -168,14 +170,22 @@ async function handleDelegationAction(
       return;
     }
 
+    const requestId = randomUUID();
     const inserted = await pool.query(
       `INSERT INTO delegation_requests
         (id, requested_by, reason, scopes, requested_date, effective_start, effective_end, status)
        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, 'Pending')
        RETURNING id, requested_by, reason, scopes, requested_date, effective_start, effective_end,
                  status, reviewed_by, reviewed_date, remarks`,
-      [randomUUID(), user.id, reason, JSON.stringify(scopes), today, effectiveStart, effectiveEnd]
+      [requestId, user.id, reason, JSON.stringify(scopes), today, effectiveStart, effectiveEnd]
     );
+    const createdId = inserted.rows[0]?.id || requestId;
+    for (const scope of scopes) {
+      await pool.query(
+        'INSERT INTO delegation_request_scopes(request_id, scope) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [createdId, scope]
+      ).catch(() => undefined);
+    }
     sendResponse(res, 200, {
       success: true,
       delegationRequest: toDelegationRequest(inserted.rows[0])
@@ -285,7 +295,7 @@ export function separateEggHarvestsFromFinancialState(
   state: PushSyncState,
   role: string,
   name?: string,
-  hasDelegatedApproval = false
+  _hasDelegatedApproval = false
 ): PushSyncState {
   const safeState: PushSyncState = { ...state };
   const livestockIgp = safeState.livestockIgp;
@@ -294,10 +304,17 @@ export function separateEggHarvestsFromFinancialState(
     : Array.isArray(livestockIgp?.eggHarvests)
       ? livestockIgp.eggHarvests
       : [];
+  const rawMortalityLogs = Array.isArray(safeState.mortalityLogs)
+    ? safeState.mortalityLogs
+    : Array.isArray(livestockIgp?.mortalityLogs)
+      ? livestockIgp.mortalityLogs
+      : [];
   const normalizedRole = role.trim().toLowerCase().replace(/\s+/g, '_');
   const isMember = normalizedRole === 'member';
-  const mayUpdateEggWorkflow = normalizedRole === 'auditor' || normalizedRole === 'president' ||
-    (normalizedRole === 'vice_president' && hasDelegatedApproval);
+  // Auditor verification is final for daily egg harvests (no separate President sign-off).
+  const mayUpdateEggWorkflow = normalizedRole === 'auditor';
+  // Any authenticated officer or member may append finalized mortality logs (append-only; never deleted).
+  const mayManageMortalityLogs = normalizedRole.length > 0;
 
   for (const key of ['transactions', 'financialTransactions', 'funds', 'organizationFunds', 'livestockIgp']) {
     delete safeState[key];
@@ -356,6 +373,39 @@ export function separateEggHarvestsFromFinancialState(
   } else {
     delete safeState.eggHarvests;
     delete safeState.appendEggHarvests;
+  }
+
+  // Mortality logs: Members/Caretakers may append new mortality entries (immediately deducted);
+  // Auditor, President, and Vice President may manage mortality logs directly.
+  const sanitizeMortalityEntry = (entry: any) => {
+    if (!entry || typeof entry !== 'object') return null;
+    const qty = Math.floor(Number(entry.quantity) || 0);
+    if (qty <= 0 || qty > MAX_EGG_COUNT) return null;
+    if (typeof entry.id !== 'string' || !entry.id.trim()) return null;
+    if (typeof entry.produce !== 'string' || !entry.produce.trim()) return null;
+    if (typeof entry.date !== 'string' || !entry.date.trim()) return null;
+    return {
+      id: entry.id.trim().slice(0, 100),
+      produce: entry.produce.trim().slice(0, 200),
+      stage: typeof entry.stage === 'string' && entry.stage.trim() ? entry.stage.trim().slice(0, 100) : 'General',
+      date: entry.date.trim().slice(0, 50),
+      quantity: qty,
+      cause: typeof entry.cause === 'string' && entry.cause.trim() ? entry.cause.trim().slice(0, 200) : undefined,
+      notes: typeof entry.notes === 'string' && entry.notes.trim() ? entry.notes.trim().slice(0, 1000) : undefined,
+      recordedBy: typeof entry.recordedBy === 'string' && entry.recordedBy.trim()
+        ? entry.recordedBy.trim().slice(0, 200)
+        : (name || 'Caretaker')
+    };
+  };
+
+  if (rawMortalityLogs.length > 0 && (isMember || mayManageMortalityLogs)) {
+    safeState.mortalityLogs = rawMortalityLogs
+      .map(sanitizeMortalityEntry)
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    safeState.appendMortalityLogs = true;
+  } else {
+    delete safeState.mortalityLogs;
+    delete safeState.appendMortalityLogs;
   }
   return safeState;
 }
@@ -540,7 +590,8 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
             status: 'Scheduled',
             documentedNotes: typeof record.documentedNotes === 'string' ? record.documentedNotes.slice(0, 5000) : undefined,
             attendeesCount: 0,
-            targetAudience: typeof record.targetAudience === 'string' ? record.targetAudience.slice(0, 500) : undefined
+            targetAudience: typeof record.targetAudience === 'string' ? record.targetAudience.slice(0, 500) : undefined,
+            imageUrl: typeof record.imageUrl === 'string' ? record.imageUrl : undefined
           }));
         }
       }
@@ -630,32 +681,7 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
       const delegatedRecordApproval = isVicePresident && delegationScopes.has('record_approval');
       const presidentApproval = extractPresidentFinancialApproval(state, user.role, delegatedRecordApproval);
       const auditorReview = extractAuditorReview(state, user.role);
-      const canManageIgpProduces =
-        isTreasurerRole(user.role) ||
-        isPresidentRole(user.role) ||
-        (isVicePresident && delegationScopes.size > 0);
-      const incomingIgp = state.livestockIgp && typeof state.livestockIgp === 'object'
-        ? state.livestockIgp as Record<string, unknown>
-        : null;
-      const incomingIgpKeys = incomingIgp ? Object.keys(incomingIgp) : [];
-      const isIgpProducesOnly = Boolean(
-        canManageIgpProduces &&
-        incomingIgp &&
-        incomingIgpKeys.length === 1 &&
-        incomingIgpKeys[0] === 'produces' &&
-        Array.isArray(incomingIgp.produces)
-      );
       safeState = separateEggHarvestsFromFinancialState(safeState, user.role, user.name, delegatedRecordApproval);
-      if (isIgpProducesOnly && incomingIgp) {
-        const cleanProduces = Array.from(
-          new Set(
-            (incomingIgp.produces as unknown[])
-              .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-              .map(p => p.trim().slice(0, 200))
-          )
-        );
-        safeState.livestockIgp = { produces: cleanProduces };
-      }
       if (presidentApproval) {
         safeState.financialTransactions = presidentApproval;
         safeState.presidentApprovalOnly = true;
@@ -667,8 +693,7 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
       const stripped = ['transactions', 'financialTransactions', 'funds', 'organizationFunds', 'livestockIgp']
         .filter((key) =>
           key in state &&
-          !(allowedFinancialWrite && key === 'financialTransactions') &&
-          !(isIgpProducesOnly && key === 'livestockIgp')
+          !(allowedFinancialWrite && key === 'financialTransactions')
         );
       if (stripped.length > 0) {
         console.warn(`[Cloud DB Push] Ignoring financial fields from role "${user.role}": ${stripped.join(', ')}`);
@@ -676,6 +701,22 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
         return sendResponse(res, 403, {
           success: false,
           message: `Only the Treasurer or Assistant Treasurer may update financial records (${stripped.join(', ')}).`,
+        });
+      }
+      const fundDeleteEntity = String(safeState.deleteItem?.entity || '').toLowerCase().replace(/[\s-]/g, '_');
+      const hasFundDeletions =
+        ['fund', 'funds', 'organization_fund', 'organization_funds', 'organizationfund', 'organizationfunds'].includes(fundDeleteEntity) ||
+        Boolean(
+          safeState.deletedIds &&
+          typeof safeState.deletedIds === 'object' &&
+          (['funds', 'organizationFunds', 'organization_funds'] as const).some(
+            (k) => Array.isArray((safeState.deletedIds as Record<string, unknown>)[k]) && ((safeState.deletedIds as Record<string, unknown>)[k] as unknown[]).length > 0
+          )
+        );
+      if (hasFundDeletions && !isPresidentRole(user.role)) {
+        return sendResponse(res, 403, {
+          success: false,
+          message: 'Only the Treasurer or Assistant Treasurer may remove fund sources.',
         });
       }
     }
@@ -739,14 +780,14 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
     };
     const deleteItemEntity = String(safeState.deleteItem?.entity || '').toLowerCase().replace(/[\s-]/g, '_');
 
-    // Never allow deleting delegation requests or system logs via bulk sync.
+    // Never allow deleting delegation requests, system logs, or finalized mortality records via bulk sync.
     if (
-      hasDeletedKey(['delegationRequests', 'delegation_requests', 'systemLogs', 'system_logs', 'logs']) ||
-      ['delegation_request', 'delegation_requests', 'system_log', 'system_logs', 'log', 'logs'].includes(deleteItemEntity)
+      hasDeletedKey(['delegationRequests', 'delegation_requests', 'systemLogs', 'system_logs', 'logs', 'mortalityLogs', 'mortalities', 'afa_igp_mortalities']) ||
+      ['delegation_request', 'delegation_requests', 'system_log', 'system_logs', 'log', 'logs', 'mortality', 'mortalities', 'mortality_log', 'mortality_logs', 'afa_igp_mortality', 'afa_igp_mortalities'].includes(deleteItemEntity)
     ) {
       return sendResponse(res, 403, {
         success: false,
-        message: 'Delegation records and system audit logs cannot be deleted through bulk synchronization.',
+        message: 'Delegation records, system audit logs, and finalized mortality records cannot be deleted through bulk synchronization.',
       });
     }
 

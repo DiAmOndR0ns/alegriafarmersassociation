@@ -10,6 +10,8 @@ import {
   AssociationActivity, AssociationAchievement, User
 } from '../types';
 import { resolveBoardMemberNames, resolveOfficerName, resolveOfficerRoster } from '../utils/officers';
+import { downloadBlobFile } from '../utils/htmlEscape';
+import { hasAttachedImage } from '../utils/imageUpload';
 import {
   EGG_SIZES,
   EGG_SIZE_SHORT_LABELS,
@@ -22,7 +24,6 @@ import {
   sanitizeEggSizeBreakdown,
   sanitizeEggSizePrices
 } from '../utils/eggInventory';
-import { useLanguage } from '../i18n/LanguageContext';
 
 /** Shape returned by GET /api/public/summary (aggregates + officer names only). */
 export interface PublicSummary {
@@ -39,6 +40,7 @@ export type PortalTabId = 'products' | 'announcements' | 'activities' | 'about';
 
 interface GuestPortalProps {
   onEnterLogin: () => void;
+  onOpenAbout?: () => void;
   onOpenPrivacy?: () => void;
   members: Member[];
   livestockIgp: LivestockIgpState;
@@ -78,6 +80,7 @@ const EMPTY_EGG_SIZE_BREAKDOWN = {
   'Large': 0,
   'Extra Large (XL)': 0,
   'Jumbo': 0,
+  'Cracked / Slightly Broken': 0,
 } as const;
 
 export const getPublishedProducts = (products: PublicProduct[], livestockIgp?: LivestockIgpState) => {
@@ -165,13 +168,13 @@ export const getPublishedProducts = (products: PublicProduct[], livestockIgp?: L
   return publishedProducts;
 };
 
-export const formatProductQuantity = (product: PublicProduct, en: boolean): string => {
+export const formatProductQuantity = (product: PublicProduct, _en?: boolean): string => {
   const raw = String(product.quantityAvailable || '').trim();
   if (!raw) {
-    return product.unit || (en ? 'Available' : 'Anaa');
+    return product.unit || 'Available';
   }
   if (/^upcoming harvest$/i.test(raw)) {
-    return en ? 'Upcoming Harvest' : 'Umaabot nga Harvest';
+    return 'Upcoming Harvest';
   }
   if (/^\d+(?:\.\d+)?$/.test(raw)) {
     const formattedNumber = Number(raw).toLocaleString();
@@ -182,11 +185,7 @@ export const formatProductQuantity = (product: PublicProduct, en: boolean): stri
     if (product.unit) {
       return `${formattedNumber} ${product.unit.replace(/^(per|matag)\s+/i, '')}`;
     }
-    return `${formattedNumber} ${en ? 'units' : 'buok'}`;
-  }
-  const eggsMatch = raw.match(/^([\d,]+)\s+eggs available$/i);
-  if (eggsMatch && !en) {
-    return `${eggsMatch[1]} itlog nga anaa`;
+    return `${formattedNumber} units`;
   }
   return raw;
 };
@@ -208,25 +207,24 @@ export const resolveProductArtwork = (product: PublicProduct): string => {
   return '/assets/hero-alegria.jpg';
 };
 
-const CEB_MONTHS = ['ENE', 'PEB', 'MAR', 'ABR', 'MAY', 'HUN', 'HUL', 'AGO', 'SEP', 'OKT', 'NOB', 'DIS'];
 const EN_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
-const parseCalendarLeaf = (dateStr: string | undefined, en: boolean): { month: string; day: string; year: string } => {
-  if (!dateStr) return { month: en ? 'TBA' : 'PETSA', day: '--', year: '' };
+const parseCalendarLeaf = (dateStr: string | undefined): { month: string; day: string; year: string } => {
+  if (!dateStr) return { month: 'TBA', day: '--', year: '' };
   const isoMatch = dateStr.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (isoMatch) {
     const year = isoMatch[1];
     const monthIdx = Math.max(0, Math.min(11, Number(isoMatch[2]) - 1));
     const day = isoMatch[3].padStart(2, '0');
-    return { month: (en ? EN_MONTHS : CEB_MONTHS)[monthIdx], day, year };
+    return { month: EN_MONTHS[monthIdx], day, year };
   }
   const parsed = new Date(dateStr);
   if (!Number.isNaN(parsed.getTime())) {
     const monthIdx = parsed.getMonth();
     const day = String(parsed.getDate()).padStart(2, '0');
-    return { month: (en ? EN_MONTHS : CEB_MONTHS)[monthIdx], day, year: String(parsed.getFullYear()) };
+    return { month: EN_MONTHS[monthIdx], day, year: String(parsed.getFullYear()) };
   }
-  return { month: en ? 'DATE' : 'PETSA', day: dateStr.slice(0, 2), year: '' };
+  return { month: 'DATE', day: dateStr.slice(0, 2), year: '' };
 };
 
 const getInitials = (name: string): string => {
@@ -244,67 +242,48 @@ const SITIO_PROFILES = [
   {
     id: 'Sitio Tapon',
     name: 'Sitio Tapon',
-    tagCeb: 'Sentro & Merkado',
     tagEn: 'Hub & Market',
-    cropsCeb: 'Mais, Lubi, Utanon, ug Baboyan/Manokan (IGP)',
     cropsEn: 'Corn, Coconut, Vegetables & Poultry/Hog IGP',
-    focusCeb: 'Sentro sa tigomanan, bodega sa abangan (lingkoranan ug sako), ug bagsakan sa abot.',
     focusEn: 'Assembly hub, community rental depot (chairs & sacks), and collective harvest trading post.',
-    coordinatorCeb: 'Koordineytor sa Sitio Tapon • AFA Executive Committee',
     coordinatorEn: 'Sitio Tapon Coordinator • AFA Executive Committee'
   },
   {
     id: 'Sitio Pundok 1',
     name: 'Sitio Pundok 1',
-    tagCeb: 'Bukirang Uma',
     tagEn: 'Upland Farms',
-    cropsCeb: 'Saging, Kakaw, Kape, ug Lagutmon',
     cropsEn: 'Banana, Cacao, Coffee & Root Crops',
-    focusCeb: 'Nag-unang tig-suplay sa preskong prutas, saging, ug organikong abot sa kabukiran.',
     focusEn: 'Primary supplier of fresh upland produce, bananas, cacao, and smallholder orchard crops.',
-    coordinatorCeb: 'Koordineytor sa Sitio Pundok 1 • Board Representative',
     coordinatorEn: 'Sitio Pundok 1 Coordinator • Board Representative'
   },
   {
     id: 'Sitio Pundok 2',
     name: 'Sitio Pundok 2',
-    tagCeb: 'Anihan & Kape',
     tagEn: 'Harvest & Crops',
-    cropsCeb: 'Mais, Saging, Kamote, ug Preskong Utanon',
     cropsEn: 'Corn, Banana, Sweet Potato & Fresh Greens',
-    focusCeb: 'Aktibo sa bayani-style nga pag-uma, binhi nga programa, ug pag-andam sa lokal nga Pastil.',
     focusEn: 'Active in bayanihan crop sharing, DA seed dispersal, and local Pastil food processing.',
-    coordinatorCeb: 'Koordineytor sa Sitio Pundok 2 • Board Representative',
     coordinatorEn: 'Sitio Pundok 2 Coordinator • Board Representative'
   },
   {
     id: 'Sitio Lamak',
     name: 'Sitio Lamak',
-    tagCeb: 'Basakan & Tubig',
     tagEn: 'Lowland & Terraces',
-    cropsCeb: 'Humay, Mais, Lubi, ug Itlog sa Manok',
     cropsEn: 'Rice, Corn, Coconut & Free-Range Eggs',
-    focusCeb: 'Tabunok nga basakan ug nagsuporta sa poultry layer ug sustenableng patubig.',
     focusEn: 'Fertile lowland terraces supporting rice production, irrigation stewardship, and poultry layers.',
-    coordinatorCeb: 'Koordineytor sa Sitio Lamak • Board Representative',
     coordinatorEn: 'Sitio Lamak Coordinator • Board Representative'
   },
   {
     id: 'Sitio Patag 1',
     name: 'Sitio Patag 1',
-    tagCeb: 'Patag & Uma',
     tagEn: 'Plains & Farming',
-    cropsCeb: 'Mais, Utanon, Lubi, ug Hayopan',
     cropsEn: 'Corn, Vegetables, Coconut & Livestock',
-    focusCeb: 'Patag nga umahan alang sa produksyon sa mais, utanon, ug komunal nga pag-atiman sa hayopan.',
     focusEn: 'Fertile plains supporting corn cultivation, vegetable farming, and communal livestock raising.',
-    coordinatorCeb: 'Koordineytor sa Sitio Patag 1 • Board Representative',
     coordinatorEn: 'Sitio Patag 1 Coordinator • Board Representative'
   }
 ] as const;
 
 export default function GuestPortal({
   onEnterLogin,
+  onOpenAbout,
   onOpenPrivacy,
   members,
   livestockIgp,
@@ -318,7 +297,6 @@ export default function GuestPortal({
   cachedProducts = null,
   onPublicDataLoaded
 }: GuestPortalProps) {
-  const { isEnglish: en, setLanguage, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<PortalTabId>('products');
   const [selectedSitioId, setSelectedSitioId] = useState<string>(SITIO_PROFILES[0].id);
   const [announcementFilter, setAnnouncementFilter] = useState<string>('All');
@@ -523,7 +501,7 @@ export default function GuestPortal({
     ? summary.officers.map(officer => ({ title: officer.role, name: officer.name }))
     : resolveOfficerRoster(users);
 
-  // Fix "Presidente nga si AFA President": read from summary.officers first!
+  // Read President name from summary.officers first.
   const presidentName = useMemo(() => {
     const fromSummary = summary?.officers?.find(o => o.role.trim().toLowerCase() === 'president')?.name;
     if (fromSummary && fromSummary.trim()) return fromSummary.trim();
@@ -536,52 +514,52 @@ export default function GuestPortal({
     const normalized = roleTitle.trim().toLowerCase().replace(/[\s_-]+/g, '_');
     switch (normalized) {
       case 'president':
-        return t('Presidente', 'President');
+        return 'President';
       case 'vice_president':
-        return t('Bise-Presidente', 'Vice President');
+        return 'Vice President';
       case 'secretary':
-        return t('Kalihim', 'Secretary');
+        return 'Secretary';
       case 'assistant_secretary':
-        return t('Katabang nga Kalihim', 'Assistant Secretary');
+        return 'Assistant Secretary';
       case 'treasurer':
-        return t('Mamahandi', 'Treasurer');
+        return 'Treasurer';
       case 'assistant_treasurer':
-        return t('Katabang nga Mamahandi', 'Assistant Treasurer');
+        return 'Assistant Treasurer';
       case 'auditor':
-        return t('Tig-audit', 'Auditor');
+        return 'Auditor';
       case 'pio':
-        return t('PIO (Tigpahibalo)', 'PIO');
+        return 'PIO';
       default:
         return roleTitle;
     }
   };
 
   const localizePriority = (priority: string): string => {
-    if (priority === 'High') return t('TAAS NGA PRAYORIDAD', 'HIGH PRIORITY');
-    if (priority === 'Medium') return t('TUNGATUNGA', 'MEDIUM PRIORITY');
-    return t('UBOS NGA PRAYORIDAD', 'LOW PRIORITY');
+    if (priority === 'High') return 'HIGH PRIORITY';
+    if (priority === 'Medium') return 'MEDIUM PRIORITY';
+    return 'LOW PRIORITY';
   };
 
   const localizeActivityStatus = (status: string): string => {
-    if (status === 'Completed') return t('Nahuman', 'Completed');
-    if (status === 'In Progress') return t('Nagpadayon', 'In Progress');
-    if (status === 'Postponed') return t('Gibalhin', 'Postponed');
-    if (status === 'Cancelled') return t('Gikansela', 'Cancelled');
-    return t('Naka-eskedyul', 'Scheduled');
+    if (status === 'Completed') return 'Completed';
+    if (status === 'In Progress') return 'In Progress';
+    if (status === 'Postponed') return 'Postponed';
+    if (status === 'Cancelled') return 'Cancelled';
+    return 'Scheduled';
   };
 
   const localizeStockStatus = (product: PublicProduct): string => {
     if (/^upcoming harvest$/i.test(String(product.quantityAvailable || ''))) {
-      return t('Umaabot nga Harvest', 'Upcoming Harvest');
+      return 'Upcoming Harvest';
     }
     if (product.category?.includes('Rental')) {
-      return t('Abangan sa Tanan', 'Open to Everyone');
+      return 'Open to Everyone';
     }
     const status = String(product.stockStatus || '').toLowerCase();
-    if (status.includes('out')) return t('Nahurot na', 'Out of Stock');
-    if (status.includes('low') || status.includes('limited')) return t('Gamay na lang', 'Low Stock');
-    if (status.includes('pre')) return t('Umaabot nga Harvest', 'Pre-Order');
-    return t('Anaa sa Stock', 'In Stock');
+    if (status.includes('out')) return 'Out of Stock';
+    if (status.includes('low') || status.includes('limited')) return 'Low Stock';
+    if (status.includes('pre')) return 'Pre-Order';
+    return 'In Stock';
   };
 
   const handleCopyText = async (formattedText: string) => {
@@ -598,17 +576,17 @@ export default function GuestPortal({
         document.execCommand('copy');
         document.body.removeChild(helper);
       }
-      notifyPortal(t('Nakopya na para sa Messenger / SMS!', 'Copied for Messenger / SMS!'));
+      notifyPortal('Copied for Messenger / SMS!');
     } catch {
-      notifyPortal(t('Dili makakopya karon. Palihug sulayi pag-usab.', 'Unable to copy right now. Please try again.'));
+      notifyPortal('Unable to copy right now. Please try again.');
     }
   };
 
   const handleCopyAnnouncement = (ann: Announcement) => {
     const msg = [
-      `[AFA PAHIBALO / NOTICE]`,
+      `[AFA NOTICE]`,
       `${ann.title}`,
-      `${t('Petsa', 'Date')}: ${ann.datePosted} | ${localizePriority(ann.priority)}`,
+      `Date: ${ann.datePosted} | ${localizePriority(ann.priority)}`,
       '',
       ann.content,
       '',
@@ -621,11 +599,11 @@ export default function GuestPortal({
     const dateVal = act.scheduledDate || act.dateScheduled || '';
     const timeVal = act.scheduledTime || act.timeScheduled || '';
     const msg = [
-      `[AFA KALIHOKAN / ACTIVITY]`,
-      `${act.title}${act.cebTitle ? ` (${act.cebTitle})` : ''}`,
-      `${t('Petsa ug Oras', 'Date & Time')}: ${dateVal}${timeVal ? ` • ${timeVal}` : ''}`,
-      `${t('Lugar', 'Location')}: ${act.location}`,
-      act.targetAudience ? `${t('Kinsa ang apil', 'Audience')}: ${act.targetAudience}` : '',
+      `[AFA ACTIVITY]`,
+      `${act.title}`,
+      `Date & Time: ${dateVal}${timeVal ? ` • ${timeVal}` : ''}`,
+      `Location: ${act.location}`,
+      act.targetAudience ? `Audience: ${act.targetAudience}` : '',
       '',
       act.description,
       '',
@@ -663,45 +641,38 @@ export default function GuestPortal({
       'END:VCALENDAR'
     ].join('\r\n');
 
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `afa-${act.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'activity'}.ics`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    notifyPortal(t('Gi-download na ang kalendaryo (.ics)!', 'Calendar file (.ics) downloaded!'));
+    const filename = `afa-${act.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'activity'}.ics`;
+    downloadBlobFile(ics, filename, 'text/calendar;charset=utf-8');
+    notifyPortal('Calendar file (.ics) downloaded!');
   };
 
   const desktopTabs: { id: PortalTabId; label: string; icon: typeof Sparkles }[] = [
-    { id: 'products', label: t('Merkado', 'Market'), icon: ShoppingBag },
-    { id: 'announcements', label: t('Pahibalo', 'Notices'), icon: Megaphone },
-    { id: 'activities', label: t('Kalihokan', 'Events'), icon: Calendar },
-    { id: 'about', label: t('Bahin', 'About'), icon: BookOpen }
+    { id: 'products', label: 'Market', icon: ShoppingBag },
+    { id: 'announcements', label: 'Notices', icon: Megaphone },
+    { id: 'activities', label: 'Events', icon: Calendar }
   ];
 
   const announcementFilters = [
-    { id: 'All', label: t('Tanan', 'All') },
-    { id: 'High', label: t('Importante', 'High Priority') },
-    { id: 'Meeting', label: t('Miting', 'Meeting') },
-    { id: 'Assistance', label: t('Tabang', 'Assistance') },
-    { id: 'Weather', label: t('Panahon', 'Weather') },
-    { id: 'Price Advisory', label: t('Presyo', 'Prices') }
+    { id: 'All', label: 'All' },
+    { id: 'High', label: 'High Priority' },
+    { id: 'Meeting', label: 'Meeting' },
+    { id: 'Assistance', label: 'Assistance' },
+    { id: 'Weather', label: 'Weather' },
+    { id: 'Price Advisory', label: 'Prices' }
   ];
 
   const filteredAnnouncements = useMemo(() => {
-    if (announcementFilter === 'All') return displayAnnouncements;
-    if (announcementFilter === 'High') return displayAnnouncements.filter(a => a.priority === 'High');
-    return displayAnnouncements.filter(a => a.category === announcementFilter);
+    const active = displayAnnouncements.filter(a => !a.isArchived);
+    if (announcementFilter === 'All') return active;
+    if (announcementFilter === 'High') return active.filter(a => a.priority === 'High');
+    return active.filter(a => a.category === announcementFilter);
   }, [displayAnnouncements, announcementFilter]);
 
   const activityFilters = [
-    { id: 'All', label: t('Tanan', 'All') },
-    { id: 'Scheduled', label: t('Naka-eskedyul', 'Scheduled') },
-    { id: 'In Progress', label: t('Nagpadayon', 'In Progress') },
-    { id: 'Completed', label: t('Nahuman', 'Completed') }
+    { id: 'All', label: 'All' },
+    { id: 'Scheduled', label: 'Scheduled' },
+    { id: 'In Progress', label: 'In Progress' },
+    { id: 'Completed', label: 'Completed' }
   ];
 
   const filteredActivities = useMemo(() => {
@@ -724,6 +695,12 @@ export default function GuestPortal({
 
   const activeSitio = SITIO_PROFILES.find(s => s.id === selectedSitioId) || SITIO_PROFILES[0];
 
+  const handleAboutClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!onOpenAbout) return;
+    event.preventDefault();
+    onOpenAbout();
+  };
+
   const handlePrivacyClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!onOpenPrivacy) return;
     event.preventDefault();
@@ -735,13 +712,13 @@ export default function GuestPortal({
 
       {/* COMPACT SINGLE-ROW STICKY HEADER */}
       <header className="portal-sticky-header no-print">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-[62px] sm:h-[66px] flex items-center justify-between gap-2 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 min-h-[76px] sm:min-h-[88px] flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => selectTab('products', false)}
-            className="flex items-center gap-2 sm:gap-3 min-w-0 text-left cursor-pointer bg-transparent border-0 p-0"
+            className="flex items-center gap-3 sm:gap-4 min-w-0 text-left cursor-pointer bg-transparent border-0 p-0"
           >
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white p-0.5 shadow-sm border-2 border-[#1B4332]/80 shrink-0 overflow-hidden">
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white p-0.5 shadow-sm border-2 border-[#1B4332]/80 shrink-0 overflow-hidden">
               <img
                 src="/afa-logo.png"
                 alt="Alegria Farmers Association official emblem"
@@ -756,39 +733,13 @@ export default function GuestPortal({
           </button>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {/* Recessed Inline CEB | EN Segmented Control */}
-            <div
-              role="group"
-              aria-label={t('Pinulongan sa portal', 'Portal language')}
-              className="recessed-control inline-flex items-center p-0.5 rounded-xl"
-            >
-              <button
-                type="button"
-                onClick={() => setLanguage('mixed')}
-                aria-pressed={!en}
-                className={`min-h-[38px] px-2.5 sm:px-3 py-1 rounded-[10px] text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${!en ? 'recessed-pill-active' : 'text-[#455C50] hover:text-[#1B4332]'
-                  }`}
-              >
-                CEB
-              </button>
-              <button
-                type="button"
-                onClick={() => setLanguage('en')}
-                aria-pressed={en}
-                className={`min-h-[38px] px-2.5 sm:px-3 py-1 rounded-[10px] text-xs sm:text-sm font-extrabold transition-all cursor-pointer ${en ? 'recessed-pill-active' : 'text-[#455C50] hover:text-[#1B4332]'
-                  }`}
-              >
-                EN
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={onEnterLogin}
               className="btn-bevel-terracotta px-3 sm:px-4 py-2 rounded-xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{t('Pagsulod', 'Log In')}</span>
+              <span>Log In</span>
             </button>
           </div>
         </div>
@@ -815,18 +766,12 @@ export default function GuestPortal({
             <div className="heritage-pill">
               <Sprout className="w-4 h-4 heritage-pill-icon" aria-hidden="true" />
               <span>
-                {t(
-                  'DOLE Reg. No. 2315 • FAMS Portal • Barangay Alegria, Tuburan',
-                  'DOLE Reg. No. 2315 • FAMS Portal • Barangay Alegria, Tuburan'
-                )}
+                DOLE Reg. No. 2315 • FAMS Portal • Barangay Alegria, Tuburan
               </span>
             </div>
 
             <h2 className="font-display text-2xl sm:text-4xl md:text-[2.65rem] font-bold tracking-tight leading-[1.15] text-white drop-shadow-xs">
-              {t(
-                'Magkauban sa Pag-uma ug Pagpalambo sa Atong Yutang Natawhan',
-                'Growing Together for a Resilient Barangay Alegria'
-              )}
+              Growing Together for a Resilient Barangay Alegria
             </h2>
 
 
@@ -837,7 +782,7 @@ export default function GuestPortal({
                 onClick={() => selectTab('products', true)}
                 className="btn-bevel-gold px-4 sm:px-6 py-3 rounded-xl font-extrabold text-sm sm:text-base flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <span>{t('Merkado', 'Market')}</span>
+                <span>Market</span>
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </button>
               <button
@@ -846,7 +791,7 @@ export default function GuestPortal({
                 className="btn-bevel-ghost px-4 sm:px-6 py-3 rounded-xl font-extrabold text-sm sm:text-base flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Megaphone className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{t('Mga Pahibalo', 'Notices')}</span>
+                <span>Notices</span>
               </button>
             </div>
           </div>
@@ -857,7 +802,7 @@ export default function GuestPortal({
       </section>
 
       {/* DESKTOP TAB BAR (Hidden <768px to avoid duplicating mobile bottom dock) */}
-      <nav aria-label={t('Pangunang menu', 'Main menu')} className="tab-nav-wrapper no-print">
+      <nav aria-label="Main menu" className="tab-nav-wrapper no-print">
         <div className="max-w-7xl mx-auto px-4 py-2">
           <div className="flex items-center justify-center gap-2">
             {desktopTabs.map((tab) => {
@@ -886,7 +831,7 @@ export default function GuestPortal({
       {/* MAIN PORTAL CONTENT */}
       <main id="portal-main" ref={mainRef} className="flex-1 px-3.5 sm:px-6 py-5 sm:py-8 max-w-7xl mx-auto w-full space-y-6 sm:space-y-8 min-w-0">
 
-        {/* TAB 2: ANNOUNCEMENTS (PAHIBALO) */}
+        {/* TAB 2: ANNOUNCEMENTS */}
         {activeTab === 'announcements' && (
           <div className="space-y-5 sm:space-y-6 text-left min-w-0 animate-fade-in">
             <div className="dim-card rounded-3xl p-4 sm:p-6 space-y-4">
@@ -896,12 +841,12 @@ export default function GuestPortal({
                 </div>
                 <div>
                   <h3 className="font-display text-xl sm:text-2xl font-bold text-[#1B4332]">
-                    {t('Opisyal nga mga Pahibalo', 'Official Announcements')}
+                    Official Announcements
                   </h3>
                 </div>
               </div>
 
-              <div className="filter-bar" role="group" aria-label={t('Salain ang mga pahibalo', 'Filter announcements')}>
+              <div className="filter-bar" role="group" aria-label="Filter announcements">
                 {announcementFilters.map(filter => {
                   const active = announcementFilter === filter.id;
                   return (
@@ -934,7 +879,7 @@ export default function GuestPortal({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
                 {filteredAnnouncements.map((ann) => {
-                  const leaf = parseCalendarLeaf(ann.datePosted, en);
+                  const leaf = parseCalendarLeaf(ann.datePosted);
                   return (
                     <article key={ann.id} className="dim-card dim-card-interactive rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
                       <div className="flex items-start gap-3.5">
@@ -961,7 +906,7 @@ export default function GuestPortal({
 
                       <div className="pt-3 border-t border-[#E3EFE6] flex flex-wrap items-center justify-between gap-2.5">
                         <span className="portal-meta text-sm font-semibold text-[#455C50]">
-                          {t('Gipatik ni:', 'Posted by:')} <strong className="text-[#1B4332]">{ann.postedBy}</strong>
+                          Posted by: <strong className="text-[#1B4332]">{ann.postedBy}</strong>
                         </span>
                         <button
                           type="button"
@@ -969,7 +914,7 @@ export default function GuestPortal({
                           className="btn-bevel-secondary px-3.5 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          <span>{t('Kopyaha sa Messenger / SMS', 'Copy for Messenger / SMS')}</span>
+                          <span>Copy for Messenger / SMS</span>
                         </button>
                       </div>
                     </article>
@@ -977,7 +922,7 @@ export default function GuestPortal({
                 })}
                 {filteredAnnouncements.length === 0 && (
                   <div className="col-span-full dim-card rounded-3xl p-8 text-center text-[#455C50] font-semibold">
-                    {t('Walay opisyal nga pahibalo sa maong kategoriya karon.', 'There are no official notices in this category right now.')}
+                    There are no official notices in this category right now.
                   </div>
                 )}
               </div>
@@ -985,7 +930,7 @@ export default function GuestPortal({
           </div>
         )}
 
-        {/* TAB 3: ACTIVITIES (KALIHOKAN) */}
+        {/* TAB 3: ACTIVITIES */}
         {activeTab === 'activities' && (
           <div className="space-y-5 sm:space-y-6 text-left min-w-0 animate-fade-in">
             <div className="dim-card rounded-3xl p-4 sm:p-6 space-y-4">
@@ -995,12 +940,12 @@ export default function GuestPortal({
                 </div>
                 <div>
                   <h3 className="font-display text-xl sm:text-2xl font-bold text-[#1B4332]">
-                    {t('Kalihokan sa Komunidad', 'Community Activities')}
+                    Community Activities
                   </h3>
                 </div>
               </div>
 
-              <div className="filter-bar" role="group" aria-label={t('Salain ang mga kalihokan', 'Filter activities')}>
+              <div className="filter-bar" role="group" aria-label="Filter activities">
                 {activityFilters.map(filter => {
                   const active = activityFilter === filter.id;
                   return (
@@ -1035,7 +980,7 @@ export default function GuestPortal({
                 {filteredActivities.map((act) => {
                   const dateVal = act.scheduledDate || act.dateScheduled;
                   const timeVal = act.scheduledTime || act.timeScheduled;
-                  const leaf = parseCalendarLeaf(dateVal, en);
+                  const leaf = parseCalendarLeaf(dateVal);
                   return (
                     <article key={act.id} className="dim-card dim-card-interactive rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
                       <div className="flex items-start gap-3.5">
@@ -1054,13 +999,27 @@ export default function GuestPortal({
                           </div>
                           <div>
                             <h4 className="font-display text-lg font-bold text-[#1B4332] leading-snug">{act.title}</h4>
-                            {act.cebTitle && (
-                              <span className="portal-meta block text-sm font-semibold text-[#455C50] mt-0.5">{act.cebTitle}</span>
-                            )}
                           </div>
                           <p className="text-sm sm:text-base text-[#264136] leading-relaxed">{act.description}</p>
                         </div>
                       </div>
+
+                      {hasAttachedImage(act.imageUrl) && (
+                        <div className="overflow-hidden rounded-2xl border border-[#D5CFC1] bg-[#FAF8F5]">
+                          <img
+                            src={act.imageUrl}
+                            alt={`${act.title} documentation photo`}
+                            className="w-full h-48 object-cover"
+                          />
+                        </div>
+                      )}
+
+                      {act.documentedNotes && (
+                        <div className="rounded-2xl bg-[#F4FBF6] border border-[#CBE4D2] px-4 py-3 text-sm text-[#1E3A2F] leading-relaxed">
+                          <strong className="block text-xs uppercase tracking-wider text-[#1B4332] mb-1">Documentation Notes</strong>
+                          {act.documentedNotes}
+                        </div>
+                      )}
 
                       <div className="space-y-3 pt-3 border-t border-[#E3EFE6]">
                         <div className="portal-meta flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm font-semibold text-[#354B40]">
@@ -1072,10 +1031,16 @@ export default function GuestPortal({
                             <MapPin className="w-4 h-4 text-[#C2410C] shrink-0" aria-hidden="true" />
                             <span>{act.location}</span>
                           </span>
+                          {typeof act.attendeesCount === 'number' && act.attendeesCount > 0 && (
+                            <span className="inline-flex items-center gap-1.5 text-[#1B4332]">
+                              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>{act.attendeesCount} attendees</span>
+                            </span>
+                          )}
                         </div>
                         {act.targetAudience && (
                           <p className="portal-meta text-sm font-semibold text-[#455C50]">
-                            {t('Kinsa ang apil:', 'Audience:')} <strong className="text-[#1B4332]">{act.targetAudience}</strong>
+                            Audience: <strong className="text-[#1B4332]">{act.targetAudience}</strong>
                           </p>
                         )}
                         <div className="flex flex-wrap gap-2 pt-1">
@@ -1085,7 +1050,7 @@ export default function GuestPortal({
                             className="btn-bevel-forest px-3.5 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <CalendarPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>{t('I-save (.ics)', 'Add to Calendar (.ics)')}</span>
+                            <span>Add to Calendar (.ics)</span>
                           </button>
                           <button
                             type="button"
@@ -1093,7 +1058,7 @@ export default function GuestPortal({
                             className="btn-bevel-secondary px-3.5 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            <span>{t('Kopyaha sa Messenger / SMS', 'Copy for Messenger / SMS')}</span>
+                            <span>Copy for Messenger / SMS</span>
                           </button>
                         </div>
                       </div>
@@ -1102,7 +1067,7 @@ export default function GuestPortal({
                 })}
                 {filteredActivities.length === 0 && (
                   <div className="col-span-full dim-card rounded-3xl p-8 text-center text-[#455C50] font-semibold">
-                    {t('Walay natala nga kalihokan sa maong kategoriya karon.', 'There are no activities listed in this category right now.')}
+                    There are no activities listed in this category right now.
                   </div>
                 )}
               </div>
@@ -1110,7 +1075,7 @@ export default function GuestPortal({
           </div>
         )}
 
-        {/* TAB 4: PRODUCTS ("MERKADO SA MAG-UUMA") */}
+        {/* TAB 4: PRODUCTS */}
         {activeTab === 'products' && (
           <div className="space-y-5 sm:space-y-6 text-left min-w-0 animate-fade-in">
             <div className="dim-card rounded-3xl p-4 sm:p-6 space-y-4">
@@ -1120,13 +1085,13 @@ export default function GuestPortal({
                 </div>
                 <div>
                   <h3 className="font-display text-xl sm:text-2xl font-bold text-[#1B4332]">
-                    {t('Merkado sa Mag-uuma', 'Farmers’ Market & Rentals')}
+                    Farmers’ Market &amp; Rentals
                   </h3>
                 </div>
               </div>
 
               {productCategories.length > 1 && (
-                <div className="filter-bar" role="group" aria-label={t('Kategoriya sa produkto', 'Product categories')}>
+                <div className="filter-bar" role="group" aria-label="Product categories">
                   {productCategories.map(cat => {
                     const active = productFilter === cat;
                     return (
@@ -1139,7 +1104,7 @@ export default function GuestPortal({
                           : 'bg-[#FAF8F5] text-[#1B4332] border-[#D5CFC1] hover:bg-[#EAF6EE]'
                           }`}
                       >
-                        {cat === 'All' ? t('Tanan', 'All') : cat}
+                        {cat}
                       </button>
                     );
                   })}
@@ -1152,14 +1117,14 @@ export default function GuestPortal({
                 const isUpcoming = /^upcoming harvest$/i.test(String(prod.quantityAvailable || ''));
                 const isRental = Boolean(prod.category?.includes('Rental'));
                 const artwork = resolveProductArtwork(prod);
-                const qtyText = formatProductQuantity(prod, en);
+                const qtyText = formatProductQuantity(prod);
 
                 return (
                   <button
                     key={prod.id}
                     type="button"
                     onClick={() => setSelectedProductModal(prod)}
-                    aria-label={`${t('Tan-awa ang detalye sa', 'View details for')} ${prod.name}`}
+                    aria-label={`View details for ${prod.name}`}
                     className="dim-card dim-card-interactive group w-full text-left rounded-3xl p-3.5 sm:p-4 flex flex-col justify-between gap-3 cursor-pointer"
                   >
                     <div className="space-y-3 w-full">
@@ -1181,9 +1146,6 @@ export default function GuestPortal({
                             <h4 className="font-display text-base sm:text-lg font-bold text-[#1B4332] leading-snug group-hover:text-[#2D6A4F] transition-colors">
                               {prod.name}
                             </h4>
-                            {prod.cebName && (
-                              <span className="portal-meta block text-sm font-semibold text-[#455C50]">{prod.cebName}</span>
-                            )}
                           </div>
                           <span className="font-mono text-base sm:text-lg font-extrabold text-[#C2410C] shrink-0">
                             {isEggCatalogProduct(prod)
@@ -1199,18 +1161,24 @@ export default function GuestPortal({
                         {(isEggCatalogProduct(prod) || prod.eggSizeBreakdown) && (
                           <div
                             className="flex flex-wrap items-center gap-1.5 pt-1"
-                            aria-label={t('Mga gidak-on sa itlog nga anaa', 'Available egg sizes')}
+                            aria-label="Available egg sizes"
                           >
                             {EGG_SIZES.map((size) => {
                               const count = prod.eggSizeBreakdown?.[size] || 0;
                               const sizePrice = getEggSizePrice(prod, size);
+                              const isCracked = size === 'Cracked / Slightly Broken';
                               return (
                                 <span
                                   key={size}
+                                  title={isCracked ? 'Cracked / Slightly Broken (Discounted)' : size}
                                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-extrabold border ${
-                                    count > 0
-                                      ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
-                                      : 'bg-[#F4F1EA] text-[#6E7E75] border-[#D5CFC1]'
+                                    isCracked
+                                      ? count > 0
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                        : 'bg-[#F4F1EA] text-[#6E7E75] border-[#D5CFC1]'
+                                      : count > 0
+                                        ? 'bg-[#EAF4EC] text-[#1B4332] border-[#1B4332]/25'
+                                        : 'bg-[#F4F1EA] text-[#6E7E75] border-[#D5CFC1]'
                                   }`}
                                 >
                                   <span>{EGG_SIZE_SHORT_LABELS[size]}:</span>
@@ -1223,7 +1191,7 @@ export default function GuestPortal({
                             })}
                             {(prod.unsegregatedEggCount || 0) > 0 && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-extrabold bg-[#FFF0C2] text-[#7A4904] border border-[#E9B34A]">
-                                <span>{t('Wala ma-size:', 'Unclassified:')}</span>
+                                <span>Unclassified:</span>
                                 <span className="font-mono">{Number(prod.unsegregatedEggCount).toLocaleString()}</span>
                               </span>
                             )}
@@ -1237,7 +1205,7 @@ export default function GuestPortal({
                         {qtyText}
                       </span>
                       <span className="inline-flex items-center gap-1 text-sm font-extrabold text-[#1B4332] shrink-0">
-                        {t('Detalye', 'Details')}
+                        Details
                         <ArrowRight className="w-4 h-4" aria-hidden="true" />
                       </span>
                     </div>
@@ -1247,7 +1215,7 @@ export default function GuestPortal({
 
               {filteredProducts.length === 0 && (
                 <div className="col-span-full dim-card rounded-3xl p-8 text-center text-[#455C50] font-semibold">
-                  {t('Walay produkto nga gilista sa maong kategoriya karon.', 'No products are listed in this category right now.')}
+                  No products are listed in this category right now.
                 </div>
               )}
             </div>
@@ -1255,7 +1223,7 @@ export default function GuestPortal({
         )}
 
         {/* TAB 4: ABOUT (KPI STATS, 5-SITIO MAP, HISTORY, ACHIEVEMENTS & OFFICERS) */}
-        {activeTab === 'about' && (
+        {false && activeTab === 'about' && (
           <div className="space-y-6 text-left min-w-0 animate-fade-in">
             {/* HISTORY, MISSION & CORE VALUES */}
             <div className="dim-card rounded-3xl p-5 sm:p-7 space-y-6">
@@ -1265,51 +1233,32 @@ export default function GuestPortal({
                 </div>
                 <div>
                   <h3 className="font-display text-xl sm:text-2xl font-bold text-[#1B4332]">
-                    {t('Atong Kasaysayan ug Liderato', 'Our History & Leadership')}
+                    Our History &amp; Leadership
                   </h3>
                   <p className="portal-meta text-sm text-[#455C50]">
-                    {t('DOLE Reg. No. 2315 • Barangay Alegria, Tuburan, Cebu', 'DOLE Reg. No. 2315 • Barangay Alegria, Tuburan, Cebu')}
+                    DOLE Reg. No. 2315 • Barangay Alegria, Tuburan, Cebu
                   </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 <div className="lg:col-span-7 space-y-4 text-sm sm:text-base text-[#264136] leading-relaxed">
-                  {en ? (
-                    <>
-                      <p>
-                        <strong className="text-[#1B4332]">Alegria Farmers Association (AFA)</strong> began as a small group of farmers in Barangay Alegria, Tuburan, Cebu.
-                        Before the association was established, farmers struggled to sell their harvest because markets were far away and middlemen offered low prices.
-                      </p>
-                      <p>
-                        In 2000, with support from the local government and the Department of Agriculture (DA), the association was officially registered and established.
-                        Its goal was to bring together Alegria’s five sitios (Tapon, Pundok 1, Pundok 2, Lamak, and Patag 1) so farmers could speak and work together.
-                        The association is currently led by President <strong className="text-[#1B4332]">{presidentName}</strong>.
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <p>
-                        Ang <strong className="text-[#1B4332]">Alegria Farmers Association (AFA)</strong> nagsugod isip usa ka gamay nga grupo sa mga mag-uuma sa Barangay Alegria, Tuburan, Cebu.
-                        Sa wala pa matukod ang asosasyon, naglisod ang mga mag-uuma sa pagbaligya sa ilang abot tungod kay layo ang merkado ug ubos ang presyo nga gitanyag sa mga mamalitay.
-                      </p>
-                      <p>
-                        Niadtong 2000, uban sa suporta sa lokal nga kagamhanan ug Department of Agriculture (DA), opisyal nga natukod ug narehistro ang asosasyon.
-                        Tumong niini nga mahiusa ang lima ka sitio sa Alegria (Tapon, Pundok 1, Pundok 2, Lamak, ug Patag 1) aron magtinabangay ug maghiusa ang mga mag-uuma.
-                        Gipangulohan karon sa Presidente nga si <strong className="text-[#1B4332]">{presidentName}</strong> ang asosasyon.
-                      </p>
-                    </>
-                  )}
+                  <p>
+                    <strong className="text-[#1B4332]">Alegria Farmers Association (AFA)</strong> began as a small group of farmers in Barangay Alegria, Tuburan, Cebu.
+                    Before the association was established, farmers struggled to sell their harvest because markets were far away and middlemen offered low prices.
+                  </p>
+                  <p>
+                    In 2000, with support from the local government and the Department of Agriculture (DA), the association was officially registered and established.
+                    Its goal was to bring together Alegria’s five sitios (Tapon, Pundok 1, Pundok 2, Lamak, and Patag 1) so farmers could speak and work together.
+                    The association is currently led by President <strong className="text-[#1B4332]">{presidentName}</strong>.
+                  </p>
 
                   <div className="dim-card-warm border-l-4 border-l-[#1B4332] p-4 sm:p-5 rounded-r-2xl space-y-1.5">
                     <h4 className="font-extrabold text-[#1B4332] text-sm uppercase tracking-wider">
-                      {t('Atong Misyon', 'Our Mission')}
+                      Our Mission
                     </h4>
                     <p className="text-sm sm:text-base text-[#18372D] italic leading-relaxed">
-                      {t(
-                        '"Paghatag og kasaligan, malungtaron, ug de-kalidad nga suporta sa matag mag-uuma pinaagi sa pundo, makinarya, libreng liso, ug modernong kahibalo aron masiguro ang kauswagan sa matag pamilya sa Alegria."',
-                        '"To provide reliable, sustainable, and quality support to every farmer through funding, equipment, seeds, and modern knowledge, helping every family in Alegria prosper."'
-                      )}
+                      &ldquo;To provide reliable, sustainable, and quality support to every farmer through funding, equipment, seeds, and modern knowledge, helping every family in Alegria prosper.&rdquo;
                     </p>
                   </div>
                 </div>
@@ -1319,20 +1268,20 @@ export default function GuestPortal({
                   <div className="dim-card-warm rounded-2xl p-5 space-y-3.5">
                     <h4 className="font-display font-bold text-[#1B4332] text-base flex items-center gap-2 border-b border-[#E5DEC9] pb-2.5">
                       <Heart className="w-5 h-5 text-[#C2410C] shrink-0" aria-hidden="true" />
-                      <span>{t('Atong mga Prinsipyo', 'Our Core Values')}</span>
+                      <span>Our Core Values</span>
                     </h4>
                     <div className="space-y-3 text-sm text-[#264136]">
                       <div>
-                        <strong className="text-[#1B4332] block font-extrabold">{t('1. Pagkahiusa', '1. Unity')}</strong>
-                        <p className="text-[#455C50]">{t('Usa ka pamilya, usa ka tinguha para sa tanan.', 'One community, working toward shared goals.')}</p>
+                        <strong className="text-[#1B4332] block font-extrabold">1. Unity</strong>
+                        <p className="text-[#455C50]">One community, working toward shared goals.</p>
                       </div>
                       <div>
-                        <strong className="text-[#1B4332] block font-extrabold">{t('2. Kamatinud-anon', '2. Transparency')}</strong>
-                        <p className="text-[#455C50]">{t('Limpyo ug bukas nga pagdumala sa kwarta ug pundo.', 'Managing money and resources honestly and openly.')}</p>
+                        <strong className="text-[#1B4332] block font-extrabold">2. Transparency</strong>
+                        <p className="text-[#455C50]">Managing money and resources honestly and openly.</p>
                       </div>
                       <div>
-                        <strong className="text-[#1B4332] block font-extrabold">{t('3. Kakugi', '3. Diligence')}</strong>
-                        <p className="text-[#455C50]">{t('Walay hunong nga pagpaningkamot sa yuta ug uma.', 'Working steadily to care for our land and farms.')}</p>
+                        <strong className="text-[#1B4332] block font-extrabold">3. Diligence</strong>
+                        <p className="text-[#455C50]">Working steadily to care for our land and farms.</p>
                       </div>
                     </div>
                   </div>
@@ -1348,10 +1297,10 @@ export default function GuestPortal({
                 </div>
                 <div>
                   <h3 className="font-display text-xl sm:text-2xl font-bold text-[#1B4332]">
-                    {t('Mga Pasidungog ug Kalampusan', 'Awards & Key Milestones')}
+                    Awards &amp; Key Milestones
                   </h3>
                   <p className="portal-meta text-sm text-[#455C50]">
-                    {t('Mga proyekto, rehistro, ug kalamboan sa Alegria Farmers Association sukad 2000.', 'Recognitions, grants, and milestones of the Alegria Farmers Association since 2000.')}
+                    Recognitions, grants, and milestones of the Alegria Farmers Association since 2000.
                   </p>
                 </div>
               </div>
@@ -1376,7 +1325,7 @@ export default function GuestPortal({
                           {item.year}
                         </span>
                         <h4 className="font-display text-lg font-bold text-[#1B4332] leading-snug">
-                          {en ? item.title : (item.cebTitle || item.title)}
+                          {item.title}
                         </h4>
                         <p className="text-sm sm:text-base text-[#354B40] leading-relaxed">
                           {item.description}
@@ -1386,7 +1335,7 @@ export default function GuestPortal({
                   })}
                 {displayAchievements.length === 0 && (
                   <div className="dim-card rounded-2xl p-6 text-sm text-[#455C50] font-semibold">
-                    {t('Wala pay gipatik nga pasidungog o kalampusan ang asosasyon.', 'The association has not published any achievements yet.')}
+                    The association has not published any achievements yet.
                   </div>
                 )}
               </div>
@@ -1397,7 +1346,7 @@ export default function GuestPortal({
               <div className="flex items-center gap-2.5 border-b border-[#1B4332]/15 pb-3">
                 <Users className="w-5 h-5 text-[#1B4332] shrink-0" aria-hidden="true" />
                 <h4 className="font-display text-lg sm:text-xl font-bold text-[#1B4332]">
-                  {t('Mga Opisyales sa AFA (2026)', 'AFA Officers (2026)')}
+                  AFA Officers (2026)
                 </h4>
               </div>
 
@@ -1427,13 +1376,13 @@ export default function GuestPortal({
                 </div>
               ) : (
                 <p className="text-sm text-[#455C50] font-semibold">
-                  {t('Nagkarga sa listahan sa mga opisyales...', 'Loading officer roster...')}
+                  Loading officer roster...
                 </p>
               )}
 
               <div className="pt-2 space-y-3">
                 <h5 className="font-display text-base sm:text-lg font-bold text-[#1B4332]">
-                  {t('Lupon sa mga Direktor (BOD)', 'Board of Directors (BOD)')}
+                  Board of Directors (BOD)
                 </h5>
                 {boardMemberNames.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1448,7 +1397,7 @@ export default function GuestPortal({
                         <div className="min-w-0">
                           <span className="block text-sm font-extrabold text-[#163327] truncate">{name}</span>
                           <span className="portal-meta block text-xs font-semibold text-[#455C50]">
-                            {t('Miyembro sa Lupon (BOD)', 'Board Member (BOD)')}
+                            Board Member (BOD)
                           </span>
                         </div>
                       </div>
@@ -1456,7 +1405,7 @@ export default function GuestPortal({
                   </div>
                 ) : (
                   <p className="text-sm font-semibold text-[#455C50]">
-                    {t('Wala pay natudlong miyembro sa lupon.', 'No board members have been designated yet.')}
+                    No board members have been designated yet.
                   </p>
                 )}
               </div>
@@ -1473,29 +1422,38 @@ export default function GuestPortal({
               FAMS — Alegria Farmers Association (AFA)
             </span>
             <span className="block text-sm text-[#D6EFD9]">
-              {t('Farmers Association Management System • Barangay Alegria, Tuburan, Cebu', 'Farmers Association Management System • Barangay Alegria, Tuburan, Cebu')}
+              Farmers Association Management System • Barangay Alegria, Tuburan, Cebu
             </span>
           </div>
           <div className="flex flex-col items-center md:items-end gap-2 shrink-0">
-            <span className="inline-flex items-center gap-2 bg-[#123326] px-3.5 py-1.5 rounded-xl border border-[#7EC79F]/30 text-sm font-bold text-[#FFF0C2]">
-              <span className="w-2 h-2 rounded-full bg-[#7EC79F]" aria-hidden="true" />
-              <span>DOLE Reg. No. 2315 • LGU & DA</span>
-            </span>
+          <span className="inline-flex items-center gap-2 bg-[#123326] px-3.5 py-1.5 rounded-xl border border-[#7EC79F]/30 text-sm font-bold text-[#FFF0C2]">
+            <span className="w-2 h-2 rounded-full bg-[#7EC79F]" aria-hidden="true" />
+            <span>DOLE Reg. No. 2315 • LGU &amp; DA</span>
+          </span>
+          <div className="flex items-center justify-center gap-4">
+            <a
+              href="/about"
+              onClick={handleAboutClick}
+              className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4"
+            >
+              About
+            </a>
             <a
               href="/privacy"
               onClick={handlePrivacyClick}
               className="inline-flex items-center text-sm font-bold text-[#D6EFD9] hover:text-white underline underline-offset-4"
             >
-              {t('Palisiya sa Pagkapribado (Privacy Policy)', 'Privacy Policy')}
+              Privacy Policy
             </a>
           </div>
         </div>
+        </div>
       </footer>
 
-      {/* FIXED 4-TAB MOBILE BOTTOM DOCK (<768px) */}
+      {/* FIXED 3-TAB MOBILE BOTTOM DOCK (<768px) */}
       <nav
-        aria-label={t('Nabigasyon sa mobile', 'Mobile navigation')}
-        className="mobile-bottom-dock cols-4 no-print"
+        aria-label="Mobile navigation"
+        className="mobile-bottom-dock cols-3 no-print"
       >
         {desktopTabs.map((tab) => {
           const Icon = tab.icon;
@@ -1533,12 +1491,10 @@ export default function GuestPortal({
       {selectedProductModal && (() => {
         const cleanPhone = String(selectedProductModal.farmerPhone || '').replace(/[^\d+]/g, '');
         const smsBody = encodeURIComponent(
-          en
-            ? `Hello AFA! I would like to inquire about "${selectedProductModal.name}" listed on the FAMS Portal.`
-            : `Maayong adlaw AFA! Gusto unta ko mangutana bahin sa "${selectedProductModal.name}" nga nakalista sa FAMS Portal.`
+          `Hello AFA! I would like to inquire about "${selectedProductModal.name}" listed on the FAMS Portal.`
         );
         const artwork = resolveProductArtwork(selectedProductModal);
-        const qtyDisplay = formatProductQuantity(selectedProductModal, en);
+        const qtyDisplay = formatProductQuantity(selectedProductModal);
 
         return (
           <div
@@ -1562,7 +1518,7 @@ export default function GuestPortal({
                   type="button"
                   onClick={() => setSelectedProductModal(null)}
                   className="absolute top-3 right-3 min-w-11 min-h-11 flex items-center justify-center rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
-                  aria-label={t('Sirad-i ang mga detalye sa produkto', 'Close product details')}
+                  aria-label="Close product details"
                 >
                   <X className="w-5 h-5" aria-hidden="true" />
                 </button>
@@ -1570,7 +1526,7 @@ export default function GuestPortal({
                 <div className="pr-12 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="portal-badge px-2.5 py-0.5 rounded-full bg-white/15 text-[#FFF0C2] font-bold">
-                      {selectedProductModal.category || t('Kinatibuk-an', 'General')}
+                      {selectedProductModal.category || 'General'}
                     </span>
                     <span className="portal-badge px-2.5 py-0.5 rounded-full bg-[#F4C76D] text-[#163327] font-extrabold">
                       {localizeStockStatus(selectedProductModal)}
@@ -1592,7 +1548,7 @@ export default function GuestPortal({
                 <div className="grid grid-cols-2 gap-3">
                   <div className="dim-card-warm rounded-2xl px-4 py-3">
                     <span className="portal-meta block text-sm font-bold text-[#7A4904]">
-                      {t('Presyo', 'Price')}
+                      Price
                     </span>
                     <span className="block text-xl sm:text-2xl font-extrabold font-mono text-[#C2410C] mt-0.5 leading-tight">
                       {isEggCatalogProduct(selectedProductModal)
@@ -1608,7 +1564,7 @@ export default function GuestPortal({
 
                   <div className="dim-card-mint rounded-2xl px-4 py-3">
                     <span className="portal-meta block text-sm font-bold text-[#2D6A4F]">
-                      {t('Anaa', 'Availability')}
+                      Availability
                     </span>
                     <span className="block text-base sm:text-lg font-extrabold text-[#1B4332] mt-1 leading-snug">
                       {qtyDisplay}
@@ -1620,35 +1576,49 @@ export default function GuestPortal({
                 {(isEggCatalogProduct(selectedProductModal) || selectedProductModal.eggSizeBreakdown) && (
                   <div className="space-y-2">
                     <h4 className="portal-meta text-sm font-extrabold uppercase tracking-wider text-[#455C50]">
-                      {t('Mga Gidak-on ug Presyo sa Itlog', 'Egg Sizes, Availability & Prices')}
+                      Egg Sizes, Availability &amp; Prices
                     </h4>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {EGG_SIZES.map((size) => {
                         const count = selectedProductModal.eggSizeBreakdown?.[size] || 0;
                         const sizePrice = getEggSizePrice(selectedProductModal, size);
+                        const isCracked = size === 'Cracked / Slightly Broken';
                         return (
                           <div
                             key={size}
                             className={`rounded-xl px-3 py-2 text-center border ${
-                              count > 0
-                                ? 'bg-[#EAF4EC] border-[#1B4332]/25'
-                                : 'bg-[#FAF8F5] border-[#E5DEC9] opacity-80'
+                              isCracked
+                                ? count > 0
+                                  ? 'bg-amber-50 border-amber-300'
+                                  : 'bg-[#FAF8F5] border-[#E5DEC9] opacity-80'
+                                : count > 0
+                                  ? 'bg-[#EAF4EC] border-[#1B4332]/25'
+                                  : 'bg-[#FAF8F5] border-[#E5DEC9] opacity-80'
                             }`}
                           >
                             <span className={`block text-[11px] font-extrabold uppercase ${
-                              count > 0 ? 'text-[#2D6A4F]' : 'text-[#6E7E75]'
+                              isCracked
+                                ? count > 0 ? 'text-amber-900' : 'text-[#6E7E75]'
+                                : count > 0 ? 'text-[#2D6A4F]' : 'text-[#6E7E75]'
                             }`}>
-                              {size}
+                              {isCracked ? 'Cracked / Slightly Broken' : size}
                             </span>
+                            {isCracked && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-black uppercase tracking-wider">
+                                Discounted
+                              </span>
+                            )}
                             {sizePrice !== undefined && (
                               <span className="block text-sm font-extrabold font-mono text-[#C2410C] mt-0.5">
                                 ₱{sizePrice.toLocaleString()}
                               </span>
                             )}
                             <span className={`block text-xs font-extrabold font-mono mt-0.5 ${
-                              count > 0 ? 'text-[#1B4332]' : 'text-[#6E7E75]'
+                              isCracked
+                                ? count > 0 ? 'text-amber-950' : 'text-[#6E7E75]'
+                                : count > 0 ? 'text-[#1B4332]' : 'text-[#6E7E75]'
                             }`}>
-                              {count.toLocaleString()} {t('buok', 'pcs')}
+                              {count.toLocaleString()} pcs
                             </span>
                           </div>
                         );
@@ -1656,9 +1626,9 @@ export default function GuestPortal({
                     </div>
                     {(selectedProductModal.unsegregatedEggCount || 0) > 0 && (
                       <div className="bg-[#FFF8E1] border border-[#E9B34A] rounded-xl px-3.5 py-2 flex items-center justify-between text-xs font-extrabold text-[#7A4904]">
-                        <span>{t('Assorted / Wala ma-segregate sa gidak-on:', 'Assorted / Unclassified by size:')}</span>
+                        <span>Assorted / Unclassified by size:</span>
                         <span className="font-mono text-sm">
-                          {Number(selectedProductModal.unsegregatedEggCount).toLocaleString()} {t('buok', 'pcs')}
+                          {Number(selectedProductModal.unsegregatedEggCount).toLocaleString()} pcs
                           {Number(selectedProductModal.price) > 0 ? ` • ₱${Number(selectedProductModal.price).toLocaleString()}` : ''}
                         </span>
                       </div>
@@ -1670,7 +1640,7 @@ export default function GuestPortal({
                 {selectedProductModal.description && (
                   <div className="space-y-1">
                     <h4 className="portal-meta text-sm font-extrabold uppercase tracking-wider text-[#455C50]">
-                      {t('Deskripsyon', 'Description')}
+                      Description
                     </h4>
                     <p className="text-sm sm:text-base text-[#18372D] leading-relaxed">
                       {selectedProductModal.description}
@@ -1681,7 +1651,7 @@ export default function GuestPortal({
                 {selectedProductModal.specs && (
                   <div className="space-y-1">
                     <h4 className="portal-meta text-sm font-extrabold uppercase tracking-wider text-[#455C50]">
-                      {t('Detalye', 'Specifications')}
+                      Specifications
                     </h4>
                     <p className="text-sm font-semibold text-[#18372D] bg-[#FAF8F5] border border-[#E5DEC9] rounded-xl px-3.5 py-2.5">
                       {selectedProductModal.specs}
@@ -1694,10 +1664,10 @@ export default function GuestPortal({
                   <div className="space-y-1">
                     <h4 className="portal-meta text-sm font-extrabold uppercase tracking-wider text-[#455C50] flex items-center gap-1.5">
                       <Users className="w-4 h-4 text-[#1B4332]" aria-hidden="true" />
-                      <span>{t('Magtatag-iya / Custodian', 'Custodian / Seller')}</span>
+                      <span>Custodian / Seller</span>
                     </h4>
                     <p className="text-base font-extrabold text-[#1B4332]">
-                      {selectedProductModal.farmerName || selectedProductModal.contactPerson || t('Komite sa AFA', 'AFA Committee')}
+                      {selectedProductModal.farmerName || selectedProductModal.contactPerson || 'AFA Committee'}
                     </p>
                     {selectedProductModal.farmerSitio && (
                       <p className="portal-meta text-sm font-semibold text-[#455C50] flex items-center gap-1.5">
@@ -1714,22 +1684,19 @@ export default function GuestPortal({
                         className="btn-bevel-forest px-4 py-2.5 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 no-underline"
                       >
                         <Phone className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>{t('Tawag:', 'Call:')} {selectedProductModal.farmerPhone}</span>
+                        <span>Call: {selectedProductModal.farmerPhone}</span>
                       </a>
                       <a
                         href={`sms:${cleanPhone}?body=${smsBody}`}
                         className="btn-bevel-terracotta px-4 py-2.5 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 no-underline"
                       >
                         <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span>{t('Mag-text (SMS Inquiry)', 'Send SMS Inquiry')}</span>
+                        <span>Send SMS Inquiry</span>
                       </a>
                     </div>
                   ) : (
                     <p className="text-sm text-[#455C50] font-medium">
-                      {t(
-                        'Kontaka ang opisina sa AFA sa Barangay Alegria aron magpa-reserba o mopalit.',
-                        'Visit or contact the AFA barangay hall office in Barangay Alegria to inquire or reserve.'
-                      )}
+                      Visit or contact the AFA barangay hall office in Barangay Alegria to inquire or reserve.
                     </p>
                   )}
                 </div>
@@ -1742,7 +1709,7 @@ export default function GuestPortal({
                   onClick={() => setSelectedProductModal(null)}
                   className="btn-bevel-secondary w-full py-2.5 rounded-xl text-base font-extrabold cursor-pointer"
                 >
-                  {t('Sirad-i', 'Close')}
+                  Close
                 </button>
               </div>
             </div>

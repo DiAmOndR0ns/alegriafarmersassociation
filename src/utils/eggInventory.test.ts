@@ -38,13 +38,13 @@ describe('getAvailableEggCount', () => {
     expect(getAvailableEggCount([harvest('h1', 300)], [sale('s1', 100)], 'Poultry Raising (RTL)')).toBe(200);
   });
 
-  it('does not count pending, returned, or un-signed harvests as available stock', () => {
+  it('counts Audited (and legacy Signed) harvests as available stock while excluding Pending Audit and Returned', () => {
     expect(getAvailableEggCount([
       harvest('h1', 100, 'Pending Audit'),
       harvest('h2', 75, 'Returned'),
       harvest('h3', 40, 'Audited'),
       harvest('h4', 60, 'Signed')
-    ], [], 'Poultry Raising (RTL)')).toBe(60);
+    ], [], 'Poultry Raising (RTL)')).toBe(100);
   });
 
   it('does not deduct poultry birds sold from egg inventory', () => {
@@ -173,9 +173,43 @@ describe('getAvailableEggCount', () => {
       'Medium': 1,
       'Large': 1,
       'Extra Large (XL)': 1,
-      'Jumbo': 1
+      'Jumbo': 1,
+      'Cracked / Slightly Broken': 0
     });
     expect(getAvailableEggCount([newSegregatedHarvest], [oldOrphanedSale], 'Poultry Raising (RTL)')).toBe(5);
     expect(getTotalAvailableEggCount([newSegregatedHarvest], [oldOrphanedSale])).toBe(5);
+  });
+
+  it('tracks Cracked / Slightly Broken eggs separately and supports discounted pricing', () => {
+    const h: EggHarvestLog = {
+      ...harvest('h-cracked', 56, 'Signed'),
+      sizeBreakdown: {
+        'Medium': 50,
+        'Cracked / Slightly Broken': 6
+      }
+    };
+    const crackedSale: IgpSale = {
+      ...sale('s-cracked', 4, 'Eggs'),
+      eggSize: 'Cracked / Slightly Broken',
+      revenue: 16
+    };
+
+    const stock = getAvailableEggsBySize([h], [crackedSale], 'Poultry Raising (RTL)');
+    expect(stock.bySize['Medium']).toBe(50);
+    expect(stock.bySize['Cracked / Slightly Broken']).toBe(2);
+    expect(stock.total).toBe(52);
+    expect(formatEggSizeBreakdown(h.sizeBreakdown)).toBe('M: 50 • Cracked: 6');
+
+    const prices = sanitizeEggSizePrices({ Medium: 185, 'Cracked / Slightly Broken': 90 });
+    expect(prices).toEqual({ Medium: 185, 'Cracked / Slightly Broken': 90 });
+    expect(getEggSizePrice({ price: 185, eggSizePrices: prices }, 'Cracked / Slightly Broken')).toBe(90);
+    expect(extractEggSizePricesFromRow({ medium_price: 185, cracked_price: 90 })).toEqual({
+      Medium: 185,
+      'Cracked / Slightly Broken': 90
+    });
+    expect(extractEggSizeBreakdownFromRow({ medium_count: 50, cracked_count: 6 })).toEqual({
+      Medium: 50,
+      'Cracked / Slightly Broken': 6
+    });
   });
 });

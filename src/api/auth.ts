@@ -6,6 +6,7 @@ import { verifyTotpCode } from '../utils/totp';
 import type { Pool } from 'pg';
 import { getPool, ensureDatabaseSchema, isDatabaseConfigured } from './db';
 import { sendResponse, parseRequestBody } from './helper';
+import { cleanDateString, cleanText, cleanTextList } from './sanitize';
 import { getActiveDelegationScopes } from '../utils/delegation';
 import type { DelegationRequest, DelegationScope } from '../types';
 import {
@@ -16,6 +17,7 @@ import {
 
 const SESSION_COOKIE = 'fams_session';
 const SESSION_SECONDS = 8 * 60 * 60;
+const MAX_SESSION_LIFETIME_SECONDS = 24 * 60 * 60;
 const CHALLENGE_SECONDS = 15 * 60;
 const TOTP_STEP_SECONDS = 30;
 
@@ -42,6 +44,9 @@ type TokenClaims = {
   kind: 'session' | 'mfa-login' | 'mfa-setup';
   sub: string;
   exp: number;
+  iat?: number;
+  /** Session version on `users.session_version`; bumped on logout, password change/reset, and MFA reset. */
+  sv?: number;
   nonce?: string;
   /** True only when the token was issued by bootstrap (one-time enrolment). */
   bootstrap?: boolean;
@@ -126,7 +131,13 @@ export function rejectCrossOriginMutation(req: any): boolean {
   const fetchSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
   if (fetchSite === 'cross-site') return true;
   const origin = req.headers?.origin;
-  if (!origin) return false;
+  if (!origin) {
+    // In production, fail closed if a mutation omits both Origin and Sec-Fetch-Site.
+    if (process.env.NODE_ENV === 'production' && !process.env.VITEST && fetchSite !== 'same-origin') {
+      return true;
+    }
+    return false;
+  }
   try {
     const originUrl = new URL(String(origin));
     const configured = process.env.APP_ORIGIN;
@@ -165,24 +176,50 @@ async function hasPresidentAccount(): Promise<boolean | null> {
   }
 }
 
-async function readAuthenticatedUser(req: any): Promise<SafeUser | null> {
-  // Check session cookie first
+const USER_PROFILE_SELECT = `SELECT u.*,
+  COALESCE(m.name, u.username) AS name,
+  m.joined_date, m.farm_location, m.primary_crops, m.contact_number,
+  m.status, m.avatar_url, m.member_id_number, m.rsbsa_number, m.is_rsbsa_registered
+FROM users u
+LEFT JOIN members m ON m.id = u.member_id`;
+
+function issueSessionToken(user: { id: string; session_version?: unknown }, existingIat?: number): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const iat = typeof existingIat === 'number' && Number.isFinite(existingIat) ? existingIat : nowSec;
+  const maxExp = iat + MAX_SESSION_LIFETIME_SECONDS;
+  const exp = Math.min(nowSec + SESSION_SECONDS, maxExp);
+  const sv = Number(user.session_version || 0);
+  return signToken({ kind: 'session', sub: user.id, exp, iat, sv });
+}
+
+async function readAuthenticatedSession(req: any): Promise<{ user: SafeUser; claims: TokenClaims; sessionVersion: number } | null> {
   const token = getCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const claims = verifyToken(token);
   if (!claims || claims.kind !== 'session') return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof claims.iat === 'number' && nowSec - claims.iat > MAX_SESSION_LIFETIME_SECONDS) return null;
   if (!isDatabaseConfigured()) return null;
   const pool = getPool();
   await ensureDatabaseSchema(pool);
-  const result = await pool.query('SELECT * FROM users WHERE id = $1', [claims.sub]);
-  return result.rows[0] ? safeUser(result.rows[0]) : null;
+  const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [claims.sub]);
+  const row = result.rows[0];
+  if (!row) return null;
+  const dbVersion = Number(row.session_version || 0);
+  if (typeof claims.sv === 'number' && claims.sv !== dbVersion) return null;
+  return { user: safeUser(row), claims, sessionVersion: dbVersion };
+}
+
+async function readAuthenticatedUser(req: any): Promise<SafeUser | null> {
+  const session = await readAuthenticatedSession(req);
+  return session ? session.user : null;
 }
 
 function safeUser(row: any): SafeUser {
   return {
     id: row.id,
     username: row.username,
-    name: row.name,
+    name: row.name || row.username,
     role: row.role,
     isApproved: Boolean(row.is_approved),
     joinedDate: row.joined_date || undefined,
@@ -369,12 +406,13 @@ function enrollmentPayload(user: any, secret: string, challengeToken: string) {
   return { success: true, mfaSetupRequired: true, challengeToken, secret, otpauthUrl };
 }
 
-/** Clears every TOTP field so the account must (re-)enrol an authenticator. */
+/** Clears every TOTP field and revokes existing sessions so the account must (re-)enrol. */
 async function clearEnrollment(pool: Pool, userId: string): Promise<string> {
   const secret = encodeBase32(randomBytes(20));
   await pool.query(
     `UPDATE users SET totp_secret = NULL, pending_totp_secret = $2, mfa_enabled = FALSE,
-       totp_last_used_step = NULL, failed_login_attempts = 0, locked_until = NULL
+       totp_last_used_step = NULL, failed_login_attempts = 0, locked_until = NULL,
+       session_version = COALESCE(session_version, 0) + 1
      WHERE id = $1`,
     [userId, secret]
   );
@@ -413,8 +451,11 @@ const authRateBuckets = new Map<string, number[]>();
 
 function isAuthRateLimited(req: any, bucket: string): boolean {
   if (process.env.VITEST || process.env.NODE_ENV === 'test') return false;
+  // Prefer Vercel's trusted edge header before falling back to x-forwarded-for.
+  const vercelIp = String(req?.headers?.['x-vercel-forwarded-for'] || '').split(',')[0].trim();
+  const realIp = String(req?.headers?.['x-real-ip'] || '').trim();
   const forwarded = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
-  const ip = forwarded || String(req?.socket?.remoteAddress || req?.ip || 'unknown');
+  const ip = vercelIp || realIp || forwarded || String(req?.socket?.remoteAddress || req?.ip || 'unknown');
   const key = `${bucket}:${ip}`;
   const now = Date.now();
   const cutoff = now - AUTH_RATE_LIMIT_WINDOW_MS;
@@ -454,7 +495,7 @@ export async function loginHandler(req: any, res: any) {
     return errorResponse(res, 401, 'Invalid username or password.');
   }
   try {
-    const result = await pool.query('SELECT * FROM users WHERE lower(username) = lower($1) LIMIT 1', [body.username.trim()]);
+    const result = await pool.query(`${USER_PROFILE_SELECT} WHERE lower(u.username) = lower($1) LIMIT 1`, [body.username.trim()]);
     const user = result.rows[0];
     if (!user) return errorResponse(res, 401, 'Invalid username or password.');
     if (!user.is_approved) return errorResponse(res, 401, 'Invalid username or password.');
@@ -521,7 +562,7 @@ export async function loginHandler(req: any, res: any) {
         WHERE id = $2 AND (totp_last_used_step IS NULL OR totp_last_used_step < $1) RETURNING id`, [step, user.id]);
       if (!consumed.rowCount) return errorResponse(res, 401, 'Authentication code already used.');
     }
-    const token = signToken({ kind: 'session', sub: user.id, exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS });
+    const token = issueSessionToken(user);
     setSessionCookie(req, res, token);
     return sendResponse(res, 200, { success: true, user: safeUser(user) });
   } catch (error) {
@@ -544,6 +585,7 @@ export async function loginHandler(req: any, res: any) {
  */
 export async function mfaEnrollHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'mfa-enroll')) return errorResponse(res, 429, 'Too many authentication attempts. Please try again shortly.');
   try {
     signingSecret();
     const body = await readBody(req);
@@ -556,7 +598,7 @@ export async function mfaEnrollHandler(req: any, res: any) {
     }
     const pool = getPool();
     await initialize(pool);
-    const result = await pool.query('SELECT * FROM users WHERE id = $1', [claims.sub]);
+    const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [claims.sub]);
     const user = result.rows[0];
     if (!user || !user.is_approved) {
       return errorResponse(res, 401, 'Invalid or expired MFA challenge.');
@@ -590,13 +632,15 @@ export async function mfaEnrollHandler(req: any, res: any) {
  */
 export async function mfaResetHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'mfa-reset')) return errorResponse(res, 429, 'Too many attempts. Please try again shortly.');
   let actor: SafeUser | null;
   let pool: Pool;
   try {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth MFA reset setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -673,7 +717,7 @@ export async function mfaConfirmHandler(req: any, res: any) {
     let user: any;
     try {
       await client.query('BEGIN');
-      const result = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [claims.sub]);
+      const result = await client.query(`${USER_PROFILE_SELECT} WHERE u.id = $1 FOR UPDATE OF u`, [claims.sub]);
       user = result.rows[0];
       if (!user) {
         await client.query('ROLLBACK');
@@ -731,7 +775,7 @@ export async function mfaConfirmHandler(req: any, res: any) {
     } finally {
       client.release();
     }
-    const token = signToken({ kind: 'session', sub: user.id, exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS });
+    const token = issueSessionToken(user);
     setSessionCookie(req, res, token);
     return sendResponse(res, 200, { success: true, user: safeUser(user) });
   } catch (error) {
@@ -782,12 +826,21 @@ export async function bootstrapHandler(req: any, res: any) {
       await client.query('ROLLBACK');
       return errorResponse(res, 409, 'The first President account has already been initialized.');
     }
+    const presidentId = randomBytes(16).toString('hex');
+    const presidentName = cleanText(body.name.trim(), 200) || username;
+    const joinedDate = new Date().toISOString().slice(0, 10);
+    await client.query(
+      `INSERT INTO members (id, name, joined_date, status, registration_status)
+       VALUES ($1, $2, $3, 'Active', 'Confirmed')
+       ON CONFLICT (id) DO NOTHING`,
+      [presidentId, presidentName, joinedDate]
+    );
     const inserted = await client.query(`INSERT INTO users
-      (id, username, password, name, role, is_approved, password_history, password_changed_at, must_change_password,
-       failed_login_attempts, locked_until, reset_requested, pending_totp_secret, mfa_enabled, joined_date)
-      VALUES ($1, $2, $3, $4, 'President', TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, $5, FALSE, NOW()::text)
-      RETURNING *`, [randomBytes(16).toString('hex'), username, hash, body.name.trim(), secret]);
-    row = inserted.rows[0];
+      (id, member_id, username, password, role, is_approved, password_history, password_changed_at, must_change_password,
+       failed_login_attempts, locked_until, reset_requested, pending_totp_secret, mfa_enabled)
+      VALUES ($1, $1, $2, $3, 'President', TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, $4, FALSE)
+      RETURNING *`, [presidentId, username, hash, secret]);
+    row = { ...inserted.rows[0], name: presidentName, joined_date: joinedDate, status: 'Active' };
     await client.query('COMMIT');
   } catch (error: any) {
     await client.query('ROLLBACK').catch(() => { });
@@ -803,13 +856,13 @@ export async function bootstrapHandler(req: any, res: any) {
 
 export async function sessionHandler(req: any, res: any) {
   try {
-    const user = await getAuthenticatedUser(req);
-    if (user) {
-      const token = signToken({
-        kind: 'session',
-        sub: user.id,
-        exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS
-      });
+    const session = await readAuthenticatedSession(req);
+    const user = session && session.user.isApproved ? session.user : null;
+    if (user && session) {
+      const token = issueSessionToken(
+        { id: user.id, session_version: session.sessionVersion },
+        session.claims.iat
+      );
       setSessionCookie(req, res, token);
     }
     return sendResponse(res, 200, {
@@ -821,34 +874,55 @@ export async function sessionHandler(req: any, res: any) {
       // Null (not false) when it cannot be determined.
       hasPresident: await hasPresidentAccount()
     });
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth session check failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
 }
 
 export async function logoutHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
-  try { signingSecret(); } catch { return errorResponse(res, 503, 'Authentication is not configured.'); }
+  try { signingSecret(); } catch (error: any) {
+    console.error('[Auth logout config failure]', error?.message || error);
+    return errorResponse(res, 503, 'Authentication is not configured.');
+  }
+  // Revoke the current session server-side by bumping session_version so a
+  // previously copied cookie cannot be replayed after logout.
+  try {
+    const token = getCookie(req, SESSION_COOKIE);
+    const claims = token ? verifyToken(token) : null;
+    if (claims && claims.kind === 'session' && isDatabaseConfigured()) {
+      const pool = getPool();
+      await pool.query(
+        'UPDATE users SET session_version = COALESCE(session_version, 0) + 1 WHERE id = $1',
+        [claims.sub]
+      ).catch(() => undefined);
+    }
+  } catch {
+    // Always clear the browser cookie even if the DB is unreachable.
+  }
   setSessionCookie(req, res);
   return sendResponse(res, 200, { success: true });
 }
 
 export async function passwordChangeHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'password-change')) return errorResponse(res, 429, 'Too many attempts. Please try again shortly.');
   let user: SafeUser | null;
   let pool: Pool;
   try {
     user = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth password change setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!user) return errorResponse(res, 401, 'Authentication required.');
   const body = await readBody(req);
   if (!body || typeof body.newPassword !== 'string') return errorResponse(res, 400, 'New password is required.');
   try {
-    const result = await pool.query('SELECT * FROM users WHERE id = $1', [user.id]);
+    const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [user.id]);
     const row = result.rows[0];
     if (!row) return errorResponse(res, 401, 'Authentication required.');
     if (!(row.must_change_password && body.currentPassword === undefined)) {
@@ -862,9 +936,19 @@ export async function passwordChangeHandler(req: any, res: any) {
     const newHash = await bcrypt.hash(body.newPassword, BCRYPT_COST);
     const nextHistory = [...history, { hash: row.password, changedAt: new Date().toISOString() }].slice(-PASSWORD_HISTORY_LIMIT);
     const updated = await pool.query(`UPDATE users SET password = $1, password_history = $2::jsonb,
-      password_changed_at = NOW(), must_change_password = FALSE, failed_login_attempts = 0, locked_until = NULL
+      password_changed_at = NOW(), must_change_password = FALSE, failed_login_attempts = 0, locked_until = NULL,
+      session_version = COALESCE(session_version, 0) + 1
       WHERE id = $3 RETURNING *`, [newHash, JSON.stringify(nextHistory), row.id]);
-    return sendResponse(res, 200, { success: true, user: safeUser(updated.rows[0]) });
+    if (typeof row.password === 'string' && row.password) {
+      await pool.query(
+        'INSERT INTO user_password_history(id, user_id, password_hash, changed_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT DO NOTHING',
+        [randomBytes(12).toString('hex'), row.id, row.password]
+      ).catch(() => undefined);
+    }
+    const mergedRow = { ...row, ...updated.rows[0] };
+    // Re-issue a fresh session cookie for this caller while invalidating all other sessions.
+    setSessionCookie(req, res, issueSessionToken(mergedRow));
+    return sendResponse(res, 200, { success: true, user: safeUser(mergedRow) });
   } catch (error) {
     console.error('[Auth password change failure]', error);
     return errorResponse(res, 500, 'Unable to change password.');
@@ -873,13 +957,15 @@ export async function passwordChangeHandler(req: any, res: any) {
 
 export async function passwordResetHandler(req: any, res: any) {
   if (rejectCrossOriginMutation(req)) return errorResponse(res, 403, 'Cross-origin requests are not allowed.');
+  if (isAuthRateLimited(req, 'password-reset')) return errorResponse(res, 429, 'Too many attempts. Please try again shortly.');
   let actor: SafeUser | null;
   let pool: Pool;
   try {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth password reset setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -912,7 +998,7 @@ export async function passwordResetHandler(req: any, res: any) {
         await client.query('ROLLBACK');
         return errorResponse(res, 401, 'Current password is incorrect.');
       }
-      const targetResult = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [body.targetUserId]);
+      const targetResult = await client.query(`${USER_PROFILE_SELECT} WHERE u.id = $1 FOR UPDATE OF u`, [body.targetUserId]);
       target = targetResult.rows[0];
       if (!target) {
         await client.query('ROLLBACK');
@@ -939,10 +1025,17 @@ export async function passwordResetHandler(req: any, res: any) {
       const updated = await client.query(`UPDATE users SET password = $1, password_history = $2::jsonb,
         password_changed_at = NOW(), must_change_password = TRUE, failed_login_attempts = 0,
         locked_until = NULL, reset_requested = FALSE,
+        session_version = COALESCE(session_version, 0) + 1,
         is_approved = CASE WHEN password IS NULL OR password = '' OR password NOT LIKE '$2%' THEN TRUE ELSE is_approved END
         WHERE id = $3 RETURNING *`,
         [newHash, JSON.stringify(nextHistory), target.id]);
-      target = updated.rows[0];
+      if (typeof target.password === 'string' && target.password.startsWith('$2')) {
+        await client.query(
+          'INSERT INTO user_password_history(id, user_id, password_hash, changed_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT DO NOTHING',
+          [randomBytes(12).toString('hex'), target.id, target.password]
+        ).catch(() => undefined);
+      }
+      target = { ...target, ...updated.rows[0] };
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK').catch(() => { });
@@ -965,7 +1058,8 @@ export async function accountProvisionHandler(req: any, res: any) {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth account provision setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -982,7 +1076,7 @@ export async function accountProvisionHandler(req: any, res: any) {
 
   const id = body.id.trim();
   const username = body.username.trim().toLowerCase();
-  const name = body.name.trim();
+  const name = (cleanText(body.name.trim(), 200) || '').trim();
   const requestedRole = body.role.trim();
   const normalizedRole = requestedRole.toLowerCase().replace(/\s+/g, '_');
   const role = isMemberRole(requestedRole)
@@ -1004,7 +1098,7 @@ export async function accountProvisionHandler(req: any, res: any) {
   let row: any;
   try {
     await client.query('BEGIN');
-    const targetResult = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const targetResult = await client.query(`${USER_PROFILE_SELECT} WHERE u.id = $1 FOR UPDATE OF u`, [id]);
     const target = targetResult.rows[0];
     if (target) {
       if (isPresidentRole(target.role) || !canProvisionAccountRole(actor.role, target.role)) {
@@ -1033,13 +1127,26 @@ export async function accountProvisionHandler(req: any, res: any) {
       const nextHistory = typeof target.password === 'string' && target.password.startsWith('$2')
         ? [...history, { hash: target.password, changedAt: new Date().toISOString() }].slice(-PASSWORD_HISTORY_LIMIT)
         : history.slice(-PASSWORD_HISTORY_LIMIT);
-      const updated = await client.query(`UPDATE users SET username = $1, password = $2, name = $3,
+      const linkedMemberId = target.member_id || id;
+      const isTargetMemberRole = isMemberRole(target.role);
+      await client.query(
+        `INSERT INTO members (id, name, joined_date, status, registration_status)
+         VALUES ($1, $2, NOW()::text, $3, $4)
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+        [
+          linkedMemberId,
+          name,
+          isTargetMemberRole ? 'Inactive' : 'Active',
+          isTargetMemberRole ? 'Awaiting Treasurer Fee' : 'Confirmed'
+        ]
+      );
+      const updated = await client.query(`UPDATE users SET username = $1, password = $2, member_id = COALESCE(member_id, $3),
         password_history = $4::jsonb, password_changed_at = NOW(), must_change_password = FALSE,
         failed_login_attempts = 0, locked_until = NULL, reset_requested = FALSE,
         is_approved = CASE WHEN password IS NULL OR password = '' OR password NOT LIKE '$2%' THEN TRUE ELSE is_approved END
         WHERE id = $5 RETURNING *`,
-        [username, passwordHash, name, JSON.stringify(nextHistory), id]);
-      row = updated.rows[0];
+        [username, passwordHash, linkedMemberId, JSON.stringify(nextHistory), id]);
+      row = { ...target, ...updated.rows[0], name };
     } else {
       const usernameInUse = await client.query(
         'SELECT id FROM users WHERE lower(username) = lower($1) LIMIT 1',
@@ -1055,13 +1162,27 @@ export async function accountProvisionHandler(req: any, res: any) {
         return errorResponse(res, 400, policyError);
       }
       const passwordHash = await bcrypt.hash(body.password, BCRYPT_COST);
+      const joinedDate = new Date().toISOString().slice(0, 10);
+      const isNewMemberRole = isMemberRole(role);
+      await client.query(
+        `INSERT INTO members (id, name, joined_date, status, registration_status)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+        [
+          id,
+          name,
+          joinedDate,
+          isNewMemberRole ? 'Inactive' : 'Active',
+          isNewMemberRole ? 'Awaiting Treasurer Fee' : 'Confirmed'
+        ]
+      );
       const inserted = await client.query(`INSERT INTO users
-        (id, username, password, name, role, is_approved, joined_date, password_history,
+        (id, member_id, username, password, role, is_approved, password_history,
          password_changed_at, must_change_password, failed_login_attempts, locked_until, reset_requested)
-        VALUES ($1, $2, $3, $4, $5, TRUE, NOW()::text, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE)
+        VALUES ($1, $1, $2, $3, $4, TRUE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE)
         RETURNING *`,
-        [id, username, passwordHash, name, role]);
-      row = inserted.rows[0];
+        [id, username, passwordHash, role]);
+      row = { ...inserted.rows[0], name, joined_date: joinedDate, status: isNewMemberRole ? 'Inactive' : 'Active' };
     }
     await client.query('COMMIT');
   } catch (error: any) {
@@ -1098,11 +1219,13 @@ export async function passwordResetRequestHandler(req: any, res: any) {
   try {
     await ensureDatabaseSchema(getPool());
     await getPool().query(
-      `UPDATE users
+      `UPDATE users u
        SET reset_requested = TRUE
-       WHERE lower(username) = lower($1)
-         AND is_approved IS NOT FALSE
-         AND lower(coalesce(farm_location, '')) = lower($2)`,
+       FROM members m
+       WHERE m.id = u.member_id
+         AND lower(u.username) = lower($1)
+         AND u.is_approved IS NOT FALSE
+         AND lower(coalesce(m.farm_location, '')) = lower($2)`,
       [username, sitio]
     );
   } catch (error) {
@@ -1123,16 +1246,21 @@ export async function selfRegisterHandler(req: any, res: any) {
     return errorResponse(res, 400, 'Full name, username, and password are required.');
   }
   const username = body.username.trim().toLowerCase();
-  const name = body.name.trim();
-  const farmLocation = typeof body.farmLocation === 'string' && body.farmLocation.trim() ? body.farmLocation.trim().slice(0, 120) : 'Sitio Tapon';
-  const contactNumber = typeof body.contactNumber === 'string' ? body.contactNumber.trim().slice(0, 50) : '';
-  const rsbsaNumber = typeof body.rsbsaNumber === 'string' && body.rsbsaNumber.trim() ? body.rsbsaNumber.trim().slice(0, 100) : null;
+  const name = (cleanText(body.name.trim(), 200) || '').trim();
+  const validSitios = new Set(['Sitio Tapon', 'Sitio Pundok 1', 'Sitio Pundok 2', 'Sitio Lamak', 'Sitio Patag 1']);
+  const rawLocation = typeof body.farmLocation === 'string' ? (cleanText(body.farmLocation, 120) || '').trim() : '';
+  const farmLocation = rawLocation && validSitios.has(rawLocation) ? rawLocation : (rawLocation || 'Sitio Tapon');
+  const contactNumber = typeof body.contactNumber === 'string' ? (cleanText(body.contactNumber, 50) || '').trim() : '';
+  const rsbsaNumber = typeof body.rsbsaNumber === 'string' && body.rsbsaNumber.trim()
+    ? (cleanText(body.rsbsaNumber, 100) || '').trim() || null
+    : null;
   const isRsbsaRegistered = Boolean(body.isRsbsaRegistered);
-  const gender = typeof body.gender === 'string' && body.gender.trim() ? body.gender.trim().slice(0, 20) : 'Male';
-  const birthDate = typeof body.birthDate === 'string' && body.birthDate.trim() ? body.birthDate.trim().slice(0, 50) : null;
-  const primaryCrops = Array.isArray(body.primaryCrops)
-    ? body.primaryCrops.filter((c: unknown): c is string => typeof c === 'string' && c.trim().length > 0).map((c: string) => c.trim().slice(0, 80)).slice(0, 15)
-    : ['Vegetables'];
+  const validGenders = new Set(['Male', 'Female', 'Prefer not to say']);
+  const rawGender = typeof body.gender === 'string' ? body.gender.trim() : '';
+  const gender = validGenders.has(rawGender) ? rawGender : 'Male';
+  const birthDate = cleanDateString(body.birthDate, 50);
+  const cleanedCrops = cleanTextList(body.primaryCrops, 80, 15);
+  const primaryCrops = cleanedCrops.length > 0 ? cleanedCrops : ['Vegetables'];
 
   if (!/^[a-z0-9._-]{3,100}$/.test(username) || !name || name.length > 200) {
     return errorResponse(res, 400, 'Enter a valid full name and username (3+ letters/numbers).');
@@ -1152,7 +1280,8 @@ export async function selfRegisterHandler(req: any, res: any) {
   try {
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth self-register setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Registration service is temporarily unavailable.');
   }
 
@@ -1170,20 +1299,28 @@ export async function selfRegisterHandler(req: any, res: any) {
     const hash = await bcrypt.hash(body.password, BCRYPT_COST);
 
     await client.query(
-      `INSERT INTO users
-        (id, username, password, name, role, is_approved, joined_date, farm_location, primary_crops,
-         contact_number, status, member_id_number, rsbsa_number, is_rsbsa_registered, password_history,
-         password_changed_at, must_change_password, failed_login_attempts, locked_until, reset_requested, mfa_enabled)
-       VALUES ($1, $2, $3, $4, 'Member', FALSE, $5, $6, $7, $8, 'Inactive', $9, $10, $11, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, FALSE)`,
-      [id, username, hash, name, todayStr, farmLocation, primaryCrops, contactNumber || 'None', memberIdNumber, rsbsaNumber, isRsbsaRegistered]
+      `INSERT INTO members
+        (id, name, farm_location, primary_crops, contact_number, status, joined_date,
+         rsbsa_number, is_rsbsa_registered, gender, birth_date, registration_status)
+       VALUES ($1, $2, $3, $4, $5, 'Inactive', $6, $7, $8, $9, $10, 'Pending Secretary Approval')`,
+      [id, name, farmLocation, primaryCrops, contactNumber || 'None', todayStr, rsbsaNumber, isRsbsaRegistered, gender, birthDate]
     );
 
+    if (primaryCrops.length > 0) {
+      await client.query(
+        `INSERT INTO member_crops(member_id, crop_name)
+         SELECT $1, c FROM unnest($2::text[]) AS t(c)
+         ON CONFLICT DO NOTHING`,
+        [id, primaryCrops]
+      ).catch(() => undefined);
+    }
+
     await client.query(
-      `INSERT INTO pending_members
-        (id, name, username, farm_location, primary_crops, contact_number, joined_date,
-         rsbsa_number, is_rsbsa_registered, gender, birth_date, registration_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Pending Secretary Approval')`,
-      [id, name, username, farmLocation, primaryCrops, contactNumber || 'None', todayStr, rsbsaNumber, isRsbsaRegistered, gender, birthDate]
+      `INSERT INTO users
+        (id, member_id, username, password, role, is_approved, password_history,
+         password_changed_at, must_change_password, failed_login_attempts, locked_until, reset_requested, mfa_enabled)
+       VALUES ($1, $1, $2, $3, 'Member', FALSE, '[]'::jsonb, NOW(), FALSE, 0, NULL, FALSE, FALSE)`,
+      [id, username, hash]
     );
 
     await client.query('COMMIT');
@@ -1211,7 +1348,8 @@ export async function memberApproveHandler(req: any, res: any) {
     actor = await getAuthenticatedUser(req);
     pool = getPool();
     await initialize(pool);
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth member approve setup failure]', error?.message || error);
     return errorResponse(res, 503, 'Authentication is not configured or unavailable.');
   }
   if (!actor) return errorResponse(res, 401, 'Authentication required.');
@@ -1224,15 +1362,15 @@ export async function memberApproveHandler(req: any, res: any) {
 
   try {
     await pool.query(
-      `UPDATE users SET is_approved = TRUE WHERE id = $1 AND lower(replace(role, ' ', '_')) = 'member'`,
+      `UPDATE users SET is_approved = TRUE WHERE (id = $1 OR member_id = $1) AND lower(replace(role, ' ', '_')) = 'member'`,
       [targetId]
     );
     await pool.query(
-      `UPDATE pending_members
+      `UPDATE members
        SET registration_status = 'Awaiting Treasurer Fee',
            approved_by_secretary = $2,
            approved_by_secretary_date = $3
-       WHERE id = $1`,
+       WHERE id = $1 AND COALESCE(registration_status, 'Confirmed') <> 'Confirmed'`,
       [targetId, actor.name, new Date().toISOString().slice(0, 10)]
     );
     return sendResponse(res, 200, {
@@ -1250,7 +1388,8 @@ export async function requireAuthenticated(req: any, res: any): Promise<SafeUser
     const user = await getAuthenticatedUser(req);
     if (!user) errorResponse(res, 401, 'Authentication required.');
     return user;
-  } catch {
+  } catch (error: any) {
+    console.error('[Auth requireAuthenticated failure]', error?.message || error);
     errorResponse(res, 503, 'Authentication service is temporarily unavailable.');
     return null;
   }

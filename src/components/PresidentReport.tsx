@@ -1,4 +1,5 @@
 import "./president-report.css";
+import { downloadHtmlAsPdf } from "../utils/pdfExport";
 import { useEffect, useMemo, useRef } from "react";
 
 import type {
@@ -256,8 +257,8 @@ function ExecutiveOverview({ d }: { d: ReportData }) {
             <td>{s.activeIgpProjectsCount} Active Project(s)</td>
           </tr>
           <tr>
-            <td className="col-key">Verified &amp; Signed Egg Harvests</td>
-            <td>{s.signedEggHarvestBatches} Signed Batch(es) ({s.verifiedEggsTotal.toLocaleString()} verified eggs)</td>
+            <td className="col-key">Verified Egg Harvests</td>
+            <td>{s.signedEggHarvestBatches} Verified Batch(es) ({s.verifiedEggsTotal.toLocaleString()} verified eggs)</td>
           </tr>
           <tr>
             <td className="col-key">Farmers&apos; Market Catalog</td>
@@ -275,10 +276,6 @@ function ExecutiveOverview({ d }: { d: ReportData }) {
           <strong>President&apos;s Remarks:</strong> {d.customRemarks}
         </div>
       )}
-
-      <p className="pr-seg-note">
-        <strong>Segregation of Duties Notice:</strong> This report is an Executive Summary only and intentionally excludes itemized cash ledgers and fund balances. Detailed financial statements are issued exclusively by the Treasurer; full alphabetical member rosters and meeting minutes by the Secretary; custodial inventory audits by the Auditor; and complete bulletin/activity logs by the PIO.
-      </p>
     </Page>
   );
 }
@@ -393,6 +390,14 @@ export default function PresidentReport({
   const restoreTitleRef = useRef<(() => void) | null>(null);
 
   const exportPdf = () => {
+    downloadHtmlAsPdf(
+      buildPresidentReportPrintHtml(resolvedData),
+      `${resolvedData.org.abbr}-Executive-Report-${resolvedData.year}`,
+      { orientation: "portrait", title: `President's Executive Report (${resolvedData.year})` }
+    );
+  };
+
+  const printReport = () => {
     const prev = document.title;
     document.title = `${resolvedData.org.abbr}-Executive-Report-${resolvedData.year}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -414,7 +419,10 @@ export default function PresidentReport({
   return (
     <div className="pr-root">
       {!hideToolbar && (
-        <div className="pr-toolbar"><button type="button" onClick={exportPdf}>Export PDF</button></div>
+        <div className="pr-toolbar no-print">
+          <button type="button" onClick={exportPdf}>Export PDF</button>
+          <button type="button" onClick={printReport}>Print</button>
+        </div>
       )}
       <ExecutiveOverview d={resolvedData} />
       <Highlights d={resolvedData} />
@@ -502,17 +510,13 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
       <thead><tr><th class="col-key">Operational Indicator</th><th>Outcome / Status</th></tr></thead>
       <tbody>
         <tr><td class="col-key">Active IGP Livelihood Lines</td><td>${s.activeIgpProjectsCount} Active Project(s)</td></tr>
-        <tr><td class="col-key">Verified &amp; Signed Egg Harvests</td><td>${s.signedEggHarvestBatches} Signed Batch(es) (${s.verifiedEggsTotal.toLocaleString()} verified eggs)</td></tr>
+        <tr><td class="col-key">Verified Egg Harvests</td><td>${s.signedEggHarvestBatches} Verified Batch(es) (${s.verifiedEggsTotal.toLocaleString()} verified eggs)</td></tr>
         <tr><td class="col-key">Farmers' Market Catalog</td><td>${s.publishedMarketProducts} Published Product Listing(s)</td></tr>
         <tr><td class="col-key">Custodial Asset Readiness</td><td>${s.goodConditionInventoryItems} of ${s.totalInventoryItems} Item(s) in Good Condition (${escapeHtml(s.assetReadinessRate)}%)</td></tr>
       </tbody>
     </table>
 
     ${d.customRemarks ? `<div class="pr-remarks"><strong>President's Remarks:</strong> ${escapeHtml(d.customRemarks).replace(/\n/g, "<br />")}</div>` : ""}
-
-    <p class="pr-seg-note">
-      <strong>Segregation of Duties Notice:</strong> This report is an Executive Summary only and intentionally excludes itemized cash ledgers and fund balances. Detailed financial statements are issued exclusively by the Treasurer; full alphabetical member rosters and meeting minutes by the Secretary; custodial inventory audits by the Auditor; and complete bulletin/activity logs by the PIO.
-    </p>
   `;
 
   const highlightsBody = d.highlights.length > 0
@@ -586,9 +590,9 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
     <meta charset="utf-8" />
     <title>${escapeHtml(d.org.abbr)}-Executive-Report-${d.year}</title>
     <style>
-      @page { size: A4; margin: 0; }
+      @page { size: letter portrait; margin: 14mm 18mm 20mm; }
       body { margin: 0; font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif; color: #111; background: #fff; }
-      .pr-page { width: 210mm; min-height: 296mm; box-sizing: border-box; margin: 0 auto; padding: 16mm 20mm 14mm; display: flex; flex-direction: column; font-size: 11.5pt; break-after: page; }
+      .pr-page { width: 100%; max-width: 210mm; min-height: 0; box-sizing: border-box; margin: 0 auto; padding: 0 0 10mm; display: flex; flex-direction: column; font-size: 11.5pt; break-after: page; }
       .pr-page:last-child { break-after: auto; }
       .pr-head { position: relative; text-align: center; line-height: 1.35; min-height: 26mm; }
       .pr-logo { position: absolute; left: 0; top: 0; width: 28mm; height: auto; }
@@ -611,7 +615,7 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
       .pr-table tbody tr:last-child td { border-bottom: 1.5px solid #111; }
       .pr-table .col-key { width: 42%; font-weight: 600; }
       .pr-table .col-nowrap { white-space: nowrap; }
-      .pr-sign { margin-top: auto; padding-top: 12mm; display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; break-inside: avoid; }
+      .pr-sign { margin-top: 18mm; padding-top: 8mm; padding-bottom: 10mm; display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; break-inside: avoid; }
       .pr-sign > div { flex: 1 1 0; }
       .pr-sign .role { font-size: 10pt; }
       .pr-sign .space { height: 14mm; }
@@ -627,7 +631,6 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
     ${wrapPage(`Approved Resolutions & Executive Delegations (${d.year})`, governanceBody)}
     ${wrapPage(`Plans and Programs for ${d.year + 1}`, plansBody)}
     ${wrapPage("List of Officers with Contact Information", officersBody)}
-    <script>window.onload = function() { window.print(); };</script>
   </body>
 </html>`;
 }
@@ -765,8 +768,8 @@ export function buildReportData(input: BuildPresidentReportInput): ReportData {
   // IGP, Market & Custodial Assets metrics
   const activeIgpProjectsCount = livestockIgp?.produces?.length ?? (livestockIgp?.livestockInventory?.length ?? 0);
   const eggHarvests = livestockIgp?.eggHarvests ?? livestockIgp?.choreLogs ?? [];
-  const signedHarvests = eggHarvests.filter((h) => h.status === "Signed");
-  const verifiedEggsTotal = signedHarvests.reduce((sum, h) => sum + (Number(h.eggCount) || 0), 0);
+  const verifiedHarvests = eggHarvests.filter((h) => h.status === "Audited" || h.status === "Signed");
+  const verifiedEggsTotal = verifiedHarvests.reduce((sum, h) => sum + (Number(h.eggCount) || 0), 0);
   const publishedMarketProducts = products.filter((p) => p.isPublished !== false).length;
   const goodConditionInventoryItems = inventory.filter((i) => i.condition === "Good").length;
   const assetReadinessRate = inventory.length > 0
@@ -830,7 +833,7 @@ export function buildReportData(input: BuildPresidentReportInput): ReportData {
       auditedTransactionsCount: auditedTxs.length,
       presidentSignedTransactionsCount,
       activeIgpProjectsCount,
-      signedEggHarvestBatches: signedHarvests.length,
+      signedEggHarvestBatches: verifiedHarvests.length,
       verifiedEggsTotal,
       publishedMarketProducts,
       totalInventoryItems: inventory.length,
@@ -868,5 +871,5 @@ export const sampleReport: ReportData = buildReportData({
     "Improve and increase the production of the DILEEP project of DOLE7",
     "Strengthen the bond of the members of the association.",
   ],
-  closingLine: "MABUHAY ANG MGA MAG-UUMA, Welcome 2026!",
+  closingLine: "LONG LIVE OUR FARMERS, Welcome 2026!",
 });

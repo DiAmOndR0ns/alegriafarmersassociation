@@ -29,7 +29,7 @@ const PUBLIC_OFFICER_ROLES: Array<{ role: string; title: string }> = [
 ];
 
 /** Same normalization as the users_unique_named_role_idx partial index. */
-const normalizeRole = "lower(replace(trim(role), ' ', '_'))";
+const normalizeRole = "lower(replace(trim(u.role), ' ', '_'))";
 
 export default async function handler(req: any, res: any) {
   if (req.method && req.method !== 'GET') {
@@ -58,15 +58,17 @@ export default async function handler(req: any, res: any) {
           count(*)::int AS total_members,
           count(*) FILTER (WHERE lower(coalesce(status, 'active')) = 'active')::int AS active_members
         FROM members
+        WHERE coalesce(registration_status, 'Confirmed') = 'Confirmed'
       `),
       // One row per officer seat. Board members are listed separately because
       // the seat is multi-occupancy.
       pool.query(`
-        SELECT name, ${normalizeRole} AS normalized_role
-        FROM users
-        WHERE is_approved IS NOT FALSE
+        SELECT COALESCE(m.name, u.username) AS name, ${normalizeRole} AS normalized_role
+        FROM users u
+        LEFT JOIN members m ON m.id = u.member_id
+        WHERE u.is_approved IS NOT FALSE
           AND ${normalizeRole} IN (${PUBLIC_OFFICER_ROLES.map((_, index) => `$${index + 1}`).join(', ')}, 'board_member')
-        ORDER BY name ASC
+        ORDER BY COALESCE(m.name, u.username) ASC
       `, PUBLIC_OFFICER_ROLES.map(entry => entry.role)),
       // Public feed. `announcements` has no published flag, so every row is
       // public by definition; newest first. Cancelled/postponed are dropped in
@@ -74,12 +76,13 @@ export default async function handler(req: any, res: any) {
       pool.query(`
         SELECT id, title, category, content, date_posted, priority, posted_by
         FROM announcements
+        WHERE is_archived IS NOT TRUE
         ORDER BY date_posted DESC NULLS LAST, id DESC
       `),
       pool.query(`
         SELECT id, title, ceb_title, category, scheduled_date, date_scheduled,
                scheduled_time, time_scheduled, location, description, organizer,
-               status, status_reason, target_audience, attendees_count, image_url
+               status, status_reason, documented_notes, target_audience, attendees_count, image_url
         FROM activities
         WHERE lower(coalesce(status, '')) NOT IN ('cancelled', 'canceled', 'postponed')
         ORDER BY coalesce(nullif(scheduled_date, ''), nullif(date_scheduled, '')) DESC NULLS LAST, id DESC
@@ -135,7 +138,8 @@ export default async function handler(req: any, res: any) {
       statusReason: row.status_reason,
       targetAudience: row.target_audience,
       attendeesCount: Number(row.attendees_count || 0),
-      imageUrl: row.image_url
+      imageUrl: row.image_url,
+      ...(row.documented_notes ? { documentedNotes: row.documented_notes } : {})
     }));
 
     return sendResponse(res, 200, {

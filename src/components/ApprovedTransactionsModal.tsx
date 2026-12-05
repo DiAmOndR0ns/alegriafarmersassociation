@@ -2,6 +2,8 @@
 import React, { useMemo, useState } from 'react';
 import { FinancialTransaction, AssociationActivity, Meeting } from '../types';
 import { getTransactionReceiptUrls } from '../utils/financialAudit';
+import { escapeHtml } from '../utils/htmlEscape';
+import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import {
   ShieldCheck, CheckCircle, X, Search,
   ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt
@@ -113,6 +115,70 @@ export default function ApprovedTransactionsModal({
   const formatPhp = (value: number) =>
     `PHP ${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+  const handleExportPdf = () => {
+    const yearLabel = selectedYear === 'ALL' ? 'All-Years' : selectedYear;
+    const rowsHtml = filteredTransactions
+      .map(tx => `
+        <tr>
+          <td>${escapeHtml(tx.date || '')}</td>
+          <td>${tx.type === 'income' ? 'Income' : 'Expense'}</td>
+          <td>${escapeHtml(tx.category || '')}</td>
+          <td>${escapeHtml(tx.description || '')}</td>
+          <td>${escapeHtml(tx.fundSource || 'Unspecified')}</td>
+          <td>${escapeHtml(tx.auditedBy || 'Auditor')}</td>
+          <td>${escapeHtml(tx.presidentApprovedBy || 'President')}</td>
+          <td class="amt ${tx.type === 'income' ? 'inc' : 'exp'}">${tx.type === 'income' ? '+' : '-'} ${escapeHtml(formatPhp(tx.amount))}</td>
+        </tr>
+      `)
+      .join('');
+
+    const html = `<!doctype html>
+      <html>
+        <head>
+          <title>AFA Approved Financial Transactions Ledger (${escapeHtml(yearLabel)})</title>
+          <style>
+            @page { size: landscape; margin: 14mm; }
+            body { font-family: Arial, Helvetica, sans-serif; color: #163327; font-size: 11px; margin: 0; padding: 16px; }
+            header { text-align: center; border-bottom: 2px solid #1B4332; padding-bottom: 10px; margin-bottom: 14px; }
+            h1 { margin: 4px 0; font-size: 17px; color: #1B4332; }
+            h2 { margin: 4px 0 0; font-size: 13px; color: #2D6A4F; }
+            .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+            .card { border: 1px solid #C8DACF; background: #F5FAF7; border-radius: 6px; padding: 8px 10px; }
+            .card .lbl { font-size: 9px; text-transform: uppercase; color: #455C50; font-weight: 700; }
+            .card .val { font-size: 14px; font-weight: 800; font-family: monospace; margin-top: 2px; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #C8D2CC; padding: 6px 7px; text-align: left; vertical-align: top; }
+            th { background: #E8F3EC; color: #1B4332; font-size: 10px; text-transform: uppercase; }
+            .amt { text-align: right; white-space: nowrap; font-family: monospace; font-weight: 700; }
+            .inc { color: #047857; }
+            .exp { color: #BE123C; }
+            .foot { margin-top: 12px; font-size: 10px; color: #555; }
+            @media print { body { padding: 0; } tr { break-inside: avoid; } }
+          </style>
+        </head>
+        <body>
+          <header>
+            <div>Republic of the Philippines · Province of Cebu · Municipality of Tuburan · Barangay Alegria</div>
+            <h1>ALEGRIA FARMERS ASSOCIATION (AFA)</h1>
+            <h2>Approved Financial Transactions Ledger (Auditor &amp; President Approved · ${escapeHtml(selectedYear === 'ALL' ? 'All Years' : selectedYear)})</h2>
+          </header>
+          <div class="summary">
+            <div class="card"><div class="lbl">Total Approved Income</div><div class="val inc">${escapeHtml(formatPhp(summary.totalIncome))}</div></div>
+            <div class="card"><div class="lbl">Total Approved Expenses</div><div class="val exp">${escapeHtml(formatPhp(summary.totalExpense))}</div></div>
+            <div class="card"><div class="lbl">Net Approved Balance (${summary.count} records)</div><div class="val">${escapeHtml(formatPhp(summary.netBalance))}</div></div>
+          </div>
+          ${rowsHtml
+            ? `<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Fund Source</th><th>Audited By</th><th>Approved By</th><th class="amt">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
+            : '<p>No dual-approved transactions match the current filters.</p>'}
+          <p class="foot">Generated ${escapeHtml(new Date().toLocaleString())} · Official Dual-Verified Transparency Ledger</p>
+        </body>
+      </html>`;
+    downloadHtmlAsPdf(html, `AFA-Approved-Financial-Ledger-${yearLabel}`, {
+      orientation: 'landscape',
+      title: `AFA Approved Financial Transactions Ledger (${selectedYear === 'ALL' ? 'All Years' : selectedYear})`,
+    });
+  };
+
   return (
     <div
       id="approved-transactions-modal"
@@ -139,7 +205,7 @@ export default function ApprovedTransactionsModal({
                 </span>
               </div>
               <p className="text-xs text-[#D6EFD9] mt-0.5">
-                Opisyal nga Talaan sa Pinansyal nga Gisusi sa Auditor ug Gi-aprobahan sa Presidente • Viewable by All AFA Members &amp; Officers
+                Official Financial Ledger Audited by the Auditor and Approved by the President • Viewable by All AFA Members &amp; Officers
               </p>
             </div>
           </div>
@@ -165,8 +231,8 @@ export default function ApprovedTransactionsModal({
             </div>
             <div className="text-xs text-[#163327] leading-relaxed">
               <strong className="font-extrabold text-[#1B4332]">Dual-Verification Transparency Policy:</strong>{' '}
-              Ang gipakita dinhi mao lamang ang mga transaksyon nga human na <span className="font-bold underline">na-audit sa Auditor</span> ug{' '}
-              <span className="font-bold underline">na-aprobahan sa Presidente</span>. Ang mga wala pa masusi o gi-uli alang sa koreksyon dili makita dinhi.
+              Only transactions that have been both <span className="font-bold underline">audited by the Auditor</span> and{' '}
+              <span className="font-bold underline">approved by the President</span> are displayed here. Unaudited entries or items returned for correction are excluded.
             </div>
           </div>
 
@@ -180,7 +246,7 @@ export default function ApprovedTransactionsModal({
               <p className="text-lg sm:text-xl font-black font-mono text-emerald-800 mt-1.5">
                 {formatPhp(summary.totalIncome)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Nasulod nga pondo (Audited &amp; Approved)</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Incoming funds (Audited &amp; Approved)</p>
             </div>
 
             <div className="bg-white border border-rose-200 rounded-2xl p-4 shadow-xs">
@@ -191,7 +257,7 @@ export default function ApprovedTransactionsModal({
               <p className="text-lg sm:text-xl font-black font-mono text-rose-800 mt-1.5">
                 {formatPhp(summary.totalExpense)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">Nagasto nga pondo (Audited &amp; Approved)</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Disbursed funds (Audited &amp; Approved)</p>
             </div>
 
             <div className="bg-white border border-[#1B4332]/25 rounded-2xl p-4 shadow-xs">
@@ -227,9 +293,9 @@ export default function ApprovedTransactionsModal({
 
               {/* Type pills */}
               {([
-                { id: 'ALL' as const, label: 'Tanang Approved (All)' },
-                { id: 'income' as const, label: 'Kita (Income)' },
-                { id: 'expense' as const, label: 'Gasto (Expenses)' }
+                { id: 'ALL' as const, label: 'All Approved' },
+                { id: 'income' as const, label: 'Income' },
+                { id: 'expense' as const, label: 'Expenses' }
               ]).map(tab => (
                 <button
                   key={tab.id}
@@ -292,12 +358,12 @@ export default function ApprovedTransactionsModal({
                   <ShieldCheck className="w-6 h-6" />
                 </div>
                 <h3 className="text-sm font-extrabold text-[#1B4332]">
-                  Walay Nakit-an nga Dual-Approved Financial Transactions
+                  No Dual-Approved Financial Transactions Found
                 </h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
                   {approvedTransactions.length === 0
-                    ? 'Wala pay transaksyon nga dungan nang na-audit sa Auditor ug na-aprobahan sa Presidente.'
-                    : 'Walay transaksyon nga mohaom sa imong gipili nga tuig, klase, o gi-search nga pulong.'}
+                    ? 'There are no transactions yet that have been both audited by the Auditor and approved by the President.'
+                    : 'No transactions match your selected year, type, or search query.'}
                 </p>
               </div>
             ) : (
@@ -305,12 +371,12 @@ export default function ApprovedTransactionsModal({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-[#1B4332] text-white text-[11px] font-extrabold uppercase tracking-wider">
-                      <th className="py-3 px-3.5">Petsa (Date)</th>
-                      <th className="py-3 px-3.5">Klase (Type)</th>
-                      <th className="py-3 px-3.5">Kategorya (Category)</th>
-                      <th className="py-3 px-3.5">Katuyoan ug Detalye (Purpose &amp; Description)</th>
-                      <th className="py-3 px-3.5">Tinubdan sa Pondo (Fund Source)</th>
-                      <th className="py-3 px-3.5 text-right">Kantidad (Amount)</th>
+                      <th className="py-3 px-3.5">Date</th>
+                      <th className="py-3 px-3.5">Type</th>
+                      <th className="py-3 px-3.5">Category</th>
+                      <th className="py-3 px-3.5">Purpose &amp; Description</th>
+                      <th className="py-3 px-3.5">Fund Source</th>
+                      <th className="py-3 px-3.5 text-right">Amount</th>
                       <th className="py-3 px-3.5">Dual Verification</th>
                     </tr>
                   </thead>
@@ -337,7 +403,7 @@ export default function ApprovedTransactionsModal({
                               ) : (
                                 <ArrowDownRight className="w-3 h-3 text-rose-700" />
                               )}
-                              {isIncome ? 'Kita (Income)' : 'Gasto (Expense)'}
+                              {isIncome ? 'Income' : 'Expense'}
                             </span>
                           </td>
                           <td className="py-3.5 px-3.5 font-extrabold text-[#1B4332]">
@@ -346,7 +412,7 @@ export default function ApprovedTransactionsModal({
                           <td className="py-3.5 px-3.5 text-slate-700 max-w-md space-y-1">
                             {tx.purpose && tx.purpose !== tx.description && (
                               <p className="font-bold text-[#163327]">
-                                Katuyoan: <span className="font-semibold">{tx.purpose}</span>
+                                Purpose: <span className="font-semibold">{tx.purpose}</span>
                               </p>
                             )}
                             <p className="text-slate-600 leading-relaxed">{tx.description}</p>
@@ -354,12 +420,12 @@ export default function ApprovedTransactionsModal({
                               <div className="flex flex-wrap gap-1.5 pt-0.5">
                                 {linkedActivity && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg">
-                                    Kalihokan: {linkedActivity.title}
+                                    Activity: {linkedActivity.title}
                                   </span>
                                 )}
                                 {linkedMeeting && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-sky-50 text-sky-900 border border-sky-300 px-2 py-0.5 rounded-lg">
-                                    Tigom: {linkedMeeting.title}
+                                    Meeting: {linkedMeeting.title}
                                   </span>
                                 )}
                               </div>
@@ -432,13 +498,23 @@ export default function ApprovedTransactionsModal({
           <p className="text-[11px] font-semibold text-slate-600">
             Showing <strong>{filteredTransactions.length}</strong> of <strong>{approvedTransactions.length}</strong> dual-approved financial records (Auditor-Audited &amp; President-Approved).
           </p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full sm:w-auto px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-extrabold transition-colors cursor-pointer"
-          >
-            Sirad-an (Close Ledger)
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#EAF4EC] text-[#1B4332] text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 sm:flex-initial px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              Sirad-an (Close Ledger)
+            </button>
+          </div>
         </div>
       </div>
 

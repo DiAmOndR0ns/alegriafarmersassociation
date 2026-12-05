@@ -1,6 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { Meeting, User, OfficerRole } from '../types';
 import { resolveOfficerName } from '../utils/officers';
+import { downloadBlobFile } from '../utils/htmlEscape';
+import { downloadElementAsPdf } from '../utils/pdfExport';
 import { Printer, Download, Copy, X, Settings, Check, FileText, Sprout, Landmark } from 'lucide-react';
 
 interface PrintMinutesModalProps {
@@ -151,21 +153,15 @@ Attested by:
    President, AFA
 `;
 
-    const element = document.createElement("a");
-    const file = new Blob([textContent.trim()], { type: 'text/plain;charset=utf-8' });
-    element.href = URL.createObjectURL(file);
-    element.download = `AFA_Minutes_${meeting.date}.txt`;
-    document.body.appendChild(element);
-    element.click();
-    document.body.removeChild(element);
+    downloadBlobFile(textContent.trim(), `AFA_Minutes_${meeting.date}.txt`, 'text/plain;charset=utf-8');
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in no-print">
-      <div className="bg-white border-2 border-slate-300 w-full max-w-5xl h-[90vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in print-modal-shell">
+      <div className="bg-white border-2 border-slate-300 w-full max-w-5xl h-[90vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col print-modal-shell">
 
         {/* MODAL ACTION BAR */}
-        <div className="bg-white px-5 py-4 border-b-2 border-slate-300 flex flex-wrap justify-between items-center gap-3">
+        <div className="bg-white px-5 py-4 border-b-2 border-slate-300 flex flex-wrap justify-between items-center gap-3 no-print">
           <div className="flex items-center gap-2">
             <div className="bg-emerald-100 p-1.5 rounded-lg border border-emerald-300 text-emerald-700">
               <Printer className="w-4 h-4" />
@@ -209,12 +205,28 @@ Attested by:
             </button>
 
             <button
+              id="export-minutes-pdf-btn"
+              type="button"
+              onClick={() => {
+                const el = document.getElementById('print-area');
+                downloadElementAsPdf(el, `AFA-Meeting-Minutes-${meeting.date}`, {
+                  orientation: 'portrait',
+                  title: `${documentType} (${meeting.date})`,
+                });
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition-all cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
               id="trigger-print-btn"
               onClick={handlePrint}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-black bg-[#1B4332] hover:bg-[#143326] text-white shadow-md transition-all cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print / Save PDF</span>
+              <span>Print</span>
             </button>
 
             <div className="w-[1px] h-6 bg-slate-300 mx-1" />
@@ -231,11 +243,11 @@ Attested by:
         </div>
 
         {/* WORKSPACE AREA: SIDEBAR SETTINGS + LIVE PREVIEW */}
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 flex overflow-hidden print-modal-shell">
           
           {/* SIDEBAR DYNAMIC CUSTOMIZATION SETTINGS */}
           {showSettings && (
-            <div className="w-80 bg-white border-r-2 border-slate-300 p-4 overflow-y-auto space-y-4 shrink-0 animate-fade-in text-left">
+            <div className="w-80 bg-white border-r-2 border-slate-300 p-4 overflow-y-auto space-y-4 shrink-0 animate-fade-in text-left no-print">
               <h4 className="text-xs font-black text-black uppercase tracking-wider border-b-2 border-slate-300 pb-2">
                 Document Settings
               </h4>
@@ -336,7 +348,7 @@ Attested by:
           )}
 
           {/* DOCUMENT PRINT CONTAINER (SCROLLABLE IN APP, EXACT SHEET ON PAPER) */}
-          <div className="flex-1 bg-[#E9E4D9] p-6 md:p-10 overflow-y-auto flex justify-center">
+          <div className="flex-1 bg-[#E9E4D9] p-6 md:p-10 overflow-y-auto flex justify-center print-modal-shell">
             
             {/* PAPER SHEET: White Background, Dark Slate text representing physical paper sheet */}
             <div 

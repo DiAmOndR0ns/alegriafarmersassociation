@@ -62,14 +62,12 @@ export class ErrorBoundary extends Component<Props, State> {
               <AlertTriangle className="w-7 h-7" />
             </div>
             <h2 className="text-lg font-black text-[#1B4332] uppercase tracking-wide">
-              {chunkMismatch
-                ? 'Adunay Bag-ong Update sa Sistema'
-                : 'Adunay Gamay nga Problema (Application Error)'}
+              {chunkMismatch ? 'System Update Available' : 'Application Error'}
             </h2>
             <p className="text-xs text-[#5D6B54] leading-relaxed">
               {chunkMismatch
-                ? 'Na-update ang portal sa server. Palihug pindota ang I-refresh aron ma-load ang pinakabag-ong bersyon.'
-                : 'Adunay wala damha nga error sa browser. Palihug i-refresh ang panid o i-reload ang sistema.'}
+                ? 'A newer version of the portal was just deployed. Please reload the page to load the latest files.'
+                : 'An unexpected error occurred in the browser. Please refresh the page or reload the system.'}
             </p>
             {this.state.error?.message && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-left">
@@ -85,7 +83,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 className="flex-1 py-3 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all"
               >
                 <RefreshCw className="w-4 h-4" />
-                <span>I-refresh (Reload Page)</span>
+                <span>Reload Page</span>
               </button>
               <button
                 type="button"
@@ -105,4 +103,3 @@ export class ErrorBoundary extends Component<Props, State> {
 }
 
 export default ErrorBoundary;
-

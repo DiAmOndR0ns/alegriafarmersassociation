@@ -10,6 +10,7 @@ export const EGG_SIZE_SHORT_LABELS: Record<EggSize, string> = {
   'Large': 'L',
   'Extra Large (XL)': 'XL',
   'Jumbo': 'Jumbo',
+  'Cracked / Slightly Broken': 'Cracked',
 };
 
 export function normalizeEggSize(value: unknown): EggSize | undefined {
@@ -21,6 +22,15 @@ export function normalizeEggSize(value: unknown): EggSize | undefined {
   if (clean === 'large' || clean === 'l') return 'Large';
   if (clean === 'extra large (xl)' || clean === 'extra large' || clean === 'xl' || clean === 'x-large') return 'Extra Large (XL)';
   if (clean === 'jumbo') return 'Jumbo';
+  if (
+    clean === 'cracked / slightly broken' ||
+    clean === 'cracked' ||
+    clean === 'slightly broken' ||
+    clean === 'broken' ||
+    clean === 'cracked eggs'
+  ) {
+    return 'Cracked / Slightly Broken';
+  }
   return EGG_SIZES.find((size) => size.toLowerCase() === clean);
 }
 
@@ -54,7 +64,8 @@ export function extractEggSizeBreakdownFromRow(row: Record<string, unknown> | nu
     ['Medium', 'medium_count'],
     ['Large', 'large_count'],
     ['Extra Large (XL)', 'xl_count'],
-    ['Jumbo', 'jumbo_count']
+    ['Jumbo', 'jumbo_count'],
+    ['Cracked / Slightly Broken', 'cracked_count']
   ];
   for (const [size, col] of columnMap) {
     const val = Math.max(0, Math.floor(Number(row[col]) || 0));
@@ -76,7 +87,8 @@ export function extractEggSizePricesFromRow(row: Record<string, unknown> | null 
     ['Medium', 'medium_price'],
     ['Large', 'large_price'],
     ['Extra Large (XL)', 'xl_price'],
-    ['Jumbo', 'jumbo_price']
+    ['Jumbo', 'jumbo_price'],
+    ['Cracked / Slightly Broken', 'cracked_price']
   ];
   for (const [size, col] of columnMap) {
     const val = Math.round((Number(row[col]) || 0) * 100) / 100;
@@ -184,7 +196,7 @@ export const isPoultryProduceName = (produce?: string) =>
   Boolean(produce && /poultry|rtl|manok|chicken|egg|layer/i.test(produce));
 
 const isVerifiedHarvest = (harvest: EggHarvestLog) =>
-  harvest.status === 'Signed';
+  harvest.status === 'Audited' || harvest.status === 'Signed';
 
 export const isEggSaleStage = (stage?: string) =>
   stage === 'Eggs' || stage === 'General' || stage === undefined || Boolean(stage && /^Eggs\s*\(.+\)$/i.test(stage));
@@ -226,6 +238,7 @@ export function getAvailableEggsBySize(
     'Large': 0,
     'Extra Large (XL)': 0,
     'Jumbo': 0,
+    'Cracked / Slightly Broken': 0,
   };
   let unsegregated = 0;
   const hasTargetProduce = Boolean(produce && produce.trim());
