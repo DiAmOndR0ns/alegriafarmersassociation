@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { attemptChunkErrorRecovery, clearBrowserAppCaches, isChunkLoadError } from '../utils/chunkRecovery';
 
 interface Props {
   children: ReactNode;
@@ -23,13 +24,20 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error caught by ErrorBoundary:', error, errorInfo);
+    if (isChunkLoadError(error)) {
+      void attemptChunkErrorRecovery(error);
+    }
   }
 
-  private handleReload = () => {
+  private handleReload = async () => {
+    if (isChunkLoadError(this.state.error)) {
+      await clearBrowserAppCaches({ unregisterServiceWorkers: false });
+    }
     window.location.reload();
   };
 
-  private handleClearAndReload = () => {
+  private handleClearAndReload = async () => {
+    await clearBrowserAppCaches({ unregisterServiceWorkers: true });
     try {
       localStorage.clear();
       sessionStorage.clear();
@@ -45,6 +53,8 @@ export class ErrorBoundary extends Component<Props, State> {
         return this.props.fallback;
       }
 
+      const chunkMismatch = isChunkLoadError(this.state.error);
+
       return (
         <div className="min-h-screen bg-[#FDFBF7] flex items-center justify-center p-4">
           <div className="max-w-md w-full bg-white rounded-3xl p-6 sm:p-8 border-2 border-[#E9E4D9] shadow-xl text-center space-y-4">
@@ -52,10 +62,14 @@ export class ErrorBoundary extends Component<Props, State> {
               <AlertTriangle className="w-7 h-7" />
             </div>
             <h2 className="text-lg font-black text-[#1B4332] uppercase tracking-wide">
-              Adunay Gamay nga Problema (Application Error)
+              {chunkMismatch
+                ? 'Adunay Bag-ong Update sa Sistema'
+                : 'Adunay Gamay nga Problema (Application Error)'}
             </h2>
             <p className="text-xs text-[#5D6B54] leading-relaxed">
-              Adunay wala damha nga error sa browser. Palihug i-refresh ang panid o i-reload ang sistema.
+              {chunkMismatch
+                ? 'Na-update ang portal sa server. Palihug pindota ang I-refresh aron ma-load ang pinakabag-ong bersyon.'
+                : 'Adunay wala damha nga error sa browser. Palihug i-refresh ang panid o i-reload ang sistema.'}
             </p>
             {this.state.error?.message && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-left">

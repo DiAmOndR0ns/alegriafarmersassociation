@@ -1,22 +1,25 @@
 # Alegria Farmers Association — Entity Relationship Diagram (ERD)
 
-This diagram combines the repository-managed PostgreSQL schema in `src/api/db.ts` (`initDatabaseSchema`) with IGP tables and columns confirmed by the Supabase catalog output supplied by the user. That output is truncated after 100 rows, so it is not a complete live-schema inventory or a complete live foreign-key count.
+This ERD documents the complete **22-table PostgreSQL / Supabase schema** managed by [src/api/db.ts](file:///c:/Users/HP/OneDrive/Documents/Desktop/alegriafarmersassociation2/src/api/db.ts) (`initDatabaseSchema` and `runSchemaMigrations`) and [src/types.ts](file:///c:/Users/HP/OneDrive/Documents/Desktop/alegriafarmersassociation2/src/types.ts).
+
+High-resolution visual diagram: [docs/fams-erd-highres.png](file:///c:/Users/HP/OneDrive/Documents/Desktop/alegriafarmersassociation2/docs/fams-erd-highres.png)  
+Complete APA 7th Edition Data Dictionary: [docs/FAMS_Development_Process_and_Data_Dictionary.md](file:///c:/Users/HP/OneDrive/Documents/Desktop/alegriafarmersassociation2/docs/FAMS_Development_Process_and_Data_Dictionary.md) ([.docx](file:///c:/Users/HP/OneDrive/Documents/Desktop/alegriafarmersassociation2/docs/FAMS_Development_Process_and_Data_Dictionary.docx))
 
 ## ERD Diagram (Mermaid)
 
 <!-- mermaid-checked: every attribute is `<type> <name> [<key>] ["<description>"]` with at most one of PK/FK/UK, no \n in descriptions, no {} in descriptions, every relationship label is double-quoted -->
 ```mermaid
 erDiagram
-    %% ==================== CORE IDENTITY ====================
+    %% ==================== CORE IDENTITY & MEMBERSHIP ====================
     USERS {
         varchar id PK "VARCHAR(100)"
         varchar username UK "UNIQUE NOT NULL"
         varchar password "bcrypt hash"
         text name "NOT NULL"
-        varchar role "President, Secretary, Treasurer, Auditor, PIO, Board Member, Member..."
+        varchar role "President, Vice_President, Secretary, Assistant_Secretary, Treasurer, Assistant_Treasurer, Auditor, PIO, Board_Member, Member"
         boolean is_approved "DEFAULT TRUE"
         varchar joined_date
-        text farm_location
+        text farm_location "Sitio Tapon | Pundok 1 | Pundok 2 | Lamak"
         text primary_crops "TEXT[]"
         varchar contact_number
         varchar status "Active | Inactive"
@@ -37,6 +40,25 @@ erDiagram
         bigint totp_last_used_step
     }
 
+    PENDING_MEMBERS {
+        varchar id PK "VARCHAR(100)"
+        text name "NOT NULL"
+        varchar username "provisioned portal username"
+        text farm_location "Sitio Tapon | Pundok 1 | Pundok 2 | Lamak"
+        text primary_crops "TEXT[]"
+        varchar contact_number
+        varchar joined_date
+        varchar rsbsa_number
+        boolean is_rsbsa_registered
+        text avatar_url
+        varchar gender "Male | Female | Other"
+        varchar birth_date
+        jsonb affiliations
+        varchar registration_status "Pending Secretary Approval | Awaiting Treasurer Fee"
+        text approved_by_secretary
+        varchar approved_by_secretary_date
+    }
+
     MEMBERS {
         varchar id PK "VARCHAR(100)"
         text name "NOT NULL"
@@ -44,16 +66,54 @@ erDiagram
         varchar rsbsa_number "RSBSA registry no."
         boolean is_rsbsa_registered
         text farm_location "Sitio Tapon | Pundok 1 | Pundok 2 | Lamak"
-        text primary_crops "TEXT[] e.g. Corn, Coconut, Cacao"
+        text primary_crops "TEXT[] e.g. Corn, Coconut, Vegetables"
         varchar contact_number
         varchar status "Active | Inactive"
         varchar joined_date
         text avatar_url
         varchar gender "Male | Female | Other"
         varchar birth_date
+        integer membership_paid_through "latest paid membership year"
+        text inactive_reason "cleared automatically once Active"
     }
 
-    %% ==================== MEETINGS & RESOLUTIONS ====================
+    MEMBERSHIP_PAYMENTS {
+        varchar id PK "VARCHAR(100)"
+        varchar member_id FK "indexed"
+        text member_name "NOT NULL"
+        varchar member_id_number
+        integer year "indexed; unique live per member+year"
+        numeric amount "PHP 145.00 default (25 dues + 120 sinking fund)"
+        varchar date_paid
+        varchar method "Cash | GCash | Bank Transfer | In-Kind | Other"
+        varchar reference_no
+        varchar status "Pending | Verified | Voided"
+        text recorded_by
+        varchar recorded_at
+        text verified_by
+        varchar verified_date
+        text voided_by
+        varchar voided_date
+        text void_reason
+        text notes
+        varchar transaction_id FK
+    }
+
+    MEMBERSHIP_YEAR_SNAPSHOTS {
+        integer year PK "closed calendar year"
+        text closed_by
+        varchar closed_at
+        numeric dues_amount
+        integer total_members
+        integer paid_members
+        integer unpaid_members
+        numeric total_collected
+        jsonb listed_members
+        jsonb unpaid_member_ids
+        text remarks
+    }
+
+    %% ==================== GOVERNANCE, MEETINGS & RESOLUTIONS ====================
     MEETINGS {
         varchar id PK
         text title "NOT NULL"
@@ -64,7 +124,7 @@ erDiagram
         text minutes
         text officer_in_charge
         jsonb attendance_record "memberId => Present|Absent|Excused"
-        varchar minutes_approval_status "Pending Approval | Approved | Returned (app)"
+        varchar minutes_approval_status "Pending Approval | Approved | Returned"
         text approved_by
         varchar approved_date
         text approval_remarks
@@ -72,7 +132,7 @@ erDiagram
 
     RESOLUTIONS {
         varchar id PK
-        varchar resolution_number "e.g. Res. No. 2026-01"
+        varchar resolution_number "e.g. RES-2026-01"
         text title "NOT NULL"
         text description
         varchar date_agreed
@@ -84,29 +144,33 @@ erDiagram
         varchar status "Pending Approval | Approved | Archived"
     }
 
-    %% ==================== FINANCE ====================
-    FINANCIAL_TRANSACTIONS {
+    DELEGATION_REQUESTS {
         varchar id PK
-        varchar type "income | expense"
-        varchar category "Membership Dues, Donation, Fertilizer, Seeds..."
-        numeric amount "NOT NULL"
-        varchar date
-        text description
-        text purpose "required for expenses/cash advances"
-        varchar liquidation_deadline
-        text recorded_by "Treasurer"
-        varchar activity_id FK "nullable; deferred"
-        text fund_source "GF-SLP, DOLE-IGP, ATI-TRG, DISP-5%, CBU..."
-        varchar audited_status "Unaudited | Audited | Flagged"
-        text audited_by "Auditor"
-        varchar audited_date
-        text audit_notes
-        varchar president_approval_status "app-level workflow"
-        text president_approved_by
-        varchar president_approved_date
-        text president_approval_remarks
+        text requested_by "NOT NULL (Vice President user ID)"
+        text reason "NOT NULL"
+        jsonb scopes "password_change, record_approval, announcements_activities"
+        varchar requested_date "NOT NULL"
+        varchar effective_start
+        varchar effective_end
+        varchar status "Pending | Approved | Declined | Revoked"
+        text reviewed_by "President user ID"
+        varchar reviewed_date
+        text remarks
     }
 
+    SYSTEM_LOGS {
+        varchar id PK
+        varchar timestamp
+        text user_name
+        varchar role
+        text action
+        text details
+        varchar sync_status "synced | pending"
+        text hash "SHA-256 of entry"
+        text previous_hash "hash-chain (tamper-evident audit log)"
+    }
+
+    %% ==================== FINANCE & EXPENSE LIQUIDATION AUDITING ====================
     ORGANIZATION_FUNDS {
         varchar id PK
         text name "NOT NULL"
@@ -120,64 +184,77 @@ erDiagram
         varchar last_updated
     }
 
-    AUDITOR_REPORTS {
+    FINANCIAL_TRANSACTIONS {
         varchar id PK
-        varchar report_period "NOT NULL"
-        varchar report_type "NOT NULL"
-        numeric total_income
-        numeric total_expenses
-        numeric net_surplus
-        text findings
-        text recommendations
-        text prepared_by "NOT NULL (Auditor)"
-        text certified_by "President"
-        varchar status "Draft | Submitted | Certified | Returned"
-        varchar date_submitted
-        varchar date_certified
+        varchar type "income | expense"
+        varchar category "Membership Dues, Donation, Fertilizer, Seeds..."
+        numeric amount "NOT NULL"
+        varchar date
+        text description
+        text purpose "required for expenses/cash advances"
+        varchar liquidation_deadline "20-day deadline for expenses"
+        text recorded_by "Treasurer"
+        varchar activity_id FK "REFERENCES activities(id) ON DELETE SET NULL"
+        varchar meeting_id FK "REFERENCES meetings(id) ON DELETE SET NULL"
+        text fund_source "code and name from organization_funds"
+        varchar audited_status "Unaudited | Audited | Flagged"
+        text audited_by "Auditor"
+        varchar audited_date
+        text audit_notes
+        varchar president_approval_status "Pending Approval | Approved | Returned"
+        text president_approved_by
+        varchar president_approved_date
+        text president_approval_remarks
     }
 
-    DELEGATION_REQUESTS {
+    FINANCIAL_AUDITS {
         varchar id PK
-        text requested_by "NOT NULL (Vice President user ID)"
-        text reason "NOT NULL"
-        jsonb scopes "password change, record approval, announcements and activities"
-        varchar requested_date "NOT NULL"
-        varchar effective_start
-        varchar effective_end
-        varchar status "Pending | Approved | Declined | Revoked"
-        text reviewed_by "President user ID"
-        varchar reviewed_date
-        text remarks
+        varchar transaction_id UK "UNIQUE FK -> financial_transactions(id) ON DELETE CASCADE"
+        varchar auditor_id FK "FK -> users(id) ON DELETE SET NULL"
+        varchar activity_id FK "FK -> activities(id) ON DELETE SET NULL"
+        numeric approved_amount "NOT NULL DEFAULT 0"
+        numeric liquidated_amount
+        numeric variance_amount "approved_amount - liquidated_amount"
+        varchar receipt_number "Official Receipt (OR) number"
+        text receipt_image_url "primary compressed OR image"
+        jsonb additional_receipt_urls "supplementary OR images"
+        varchar receipt_hash "64-char SHA-256 receipt fingerprint"
+        varchar liquidation_opened_date "starts upon Treasurer logging"
+        varchar liquidation_deadline "liquidation_opened_date + 20 days"
+        text receipt_submitted_by
+        varchar receipt_submitted_date
+        varchar audit_status "Pending Receipts | Ready for Audit | Audited | Flagged"
+        text auditor_name
+        varchar audited_date
+        text audit_notes
+        jsonb checklist "receiptAuthentic, amountMatches, purposeAuthorized"
     }
 
-    %% ==================== IGP (INCOME GENERATING PROJECT) ====================
+    %% ==================== IGP (INCOME GENERATING PROJECTS) ====================
     AFA_IGP {
         varchar id PK "singleton state row"
-        text produces "TEXT[] e.g. Hog Raising, Chairs Rental"
-        jsonb expenses "still present in live catalog"
-        jsonb sales "denormalized array"
-        jsonb chore_logs "daily care logs"
+        text produces "TEXT[] e.g. Swine Raising (Baboyan), Poultry Raising (RTL)"
         int closed_years "INT[]"
     }
 
-    AFA_IGP_LIVESTOCK {
-        text produce PK "one inventory record per produce"
-        integer opening_count "DEFAULT 0"
-        jsonb stage_breakdown "stage counts for this produce only"
+    AFA_IGP_LIVESTOCKS {
+        text produce PK "composite PK (1/2)"
+        text stage PK "composite PK (2/2)"
+        integer head_count "NOT NULL DEFAULT 0"
     }
 
     AFA_IGP_EXPENSES {
         varchar id PK
-        text produce "NOT NULL"
+        text produce "NOT NULL (indexed)"
         varchar date "VARCHAR(50)"
-        jsonb expense_data "legacy JSONB column"
-        varchar category "VARCHAR(100)"
+        jsonb expense_data "extended receipt metadata"
+        text category
         numeric quantity
         text description
-        numeric amount "NOT NULL; DEFAULT 0"
+        numeric amount
         text recorded_by
         text fund_source
-        text stage "generic project stage"
+        text stage "Fattening, Gestation, Lactating, Dispersal, RTL, General"
     }
 
     AFA_IGP_HARVESTS {
@@ -186,9 +263,14 @@ erDiagram
         varchar date
         varchar time
         text collected_by "NOT NULL"
-        integer egg_count "NOT NULL; DEFAULT 0"
+        integer egg_count "NOT NULL DEFAULT 0"
+        integer small_count "NOT NULL DEFAULT 0"
+        integer medium_count "NOT NULL DEFAULT 0"
+        integer large_count "NOT NULL DEFAULT 0"
+        integer xl_count "NOT NULL DEFAULT 0"
+        integer jumbo_count "NOT NULL DEFAULT 0"
         text notes
-        varchar status "NOT NULL; DEFAULT Pending Audit"
+        varchar status "Pending Audit | Audited | Signed | Returned"
         text audited_by
         varchar audited_date
         text audit_remarks
@@ -202,24 +284,30 @@ erDiagram
         text produce "NOT NULL"
         varchar date
         text stage
-        numeric quantity "NOT NULL; DEFAULT 0"
-        numeric revenue "NOT NULL; DEFAULT 0"
+        varchar egg_size "Small | Medium | Large | Extra Large (XL) | Jumbo"
+        numeric quantity "NOT NULL DEFAULT 0"
+        numeric revenue "NOT NULL DEFAULT 0"
         text recorded_by
         text fund_source
         text notes
     }
 
-    %% ==================== MARKETPLACE / OUTREACH ====================
+    %% ==================== MARKETPLACE, INVENTORY & PUBLIC PORTAL ====================
     PRODUCTS {
         varchar id PK
         text name "NOT NULL"
         text ceb_name "Cebuano name"
-        varchar category "Produce, Livestock, Seeds & Fertilizer, Services..."
+        varchar category "Poultry & Eggs, Crops, Processed, Rentals..."
         text description
-        varchar unit "per kilo, per sack..."
+        varchar unit "tray, per kilo, per sack..."
         numeric price
+        numeric small_price "per-size egg price (Small)"
+        numeric medium_price "per-size egg price (Medium)"
+        numeric large_price "per-size egg price (Large)"
+        numeric xl_price "per-size egg price (Extra Large)"
+        numeric jumbo_price "per-size egg price (Jumbo)"
         varchar quantity_available
-        varchar stock_status "In Stock | Low Stock | Pre-Order | Out of Stock..."
+        varchar stock_status "In Stock | Low Stock | Pre-Order | Out of Stock"
         text farmer_name
         text farmer_sitio
         varchar farmer_phone
@@ -227,8 +315,30 @@ erDiagram
         text image_url
         boolean is_published "DEFAULT TRUE"
         text updated_by
-        text managed_by "Treasurer / Auditor"
+        text managed_by
         varchar date_updated
+    }
+
+    INVENTORY {
+        varchar id PK
+        text name
+        varchar asset_type "rental | usable"
+        varchar category
+        integer quantity
+        integer damaged_quantity
+        integer lost_quantity
+        integer used_quantity
+        varchar unit "pieces, sacks, units"
+        varchar item_condition
+        text location
+        text notes
+        varchar catalog_product_id FK "REFERENCES products(id) ON DELETE SET NULL"
+        varchar purchase_transaction_id FK "REFERENCES financial_transactions(id) ON DELETE SET NULL"
+        varchar activity_id FK "REFERENCES activities(id) ON DELETE SET NULL"
+        varchar meeting_id FK "REFERENCES meetings(id) ON DELETE SET NULL"
+        text recorded_by
+        varchar date_recorded
+        varchar last_updated
     }
 
     ACTIVITIES {
@@ -244,6 +354,7 @@ erDiagram
         text description
         text organizer "PIO"
         varchar status "Scheduled | In Progress | Completed | Cancelled | Postponed"
+        text status_reason
         text documented_notes
         integer attendees_count "DEFAULT 0"
         text target_audience
@@ -269,81 +380,41 @@ erDiagram
         text posted_by "PIO"
     }
 
-    %% ==================== INVENTORY & AUDIT ====================
-    INVENTORY {
-        varchar id PK
-        text name
-        varchar category
-        integer quantity
-        integer damaged_quantity
-        varchar unit "pieces, sacks, units"
-        varchar item_condition
-        text location
-        text notes
-        varchar catalog_product_id FK
-        text recorded_by
-        varchar date_recorded
-        varchar last_updated
-    }
-
-    SYSTEM_LOGS {
-        varchar id PK
-        varchar timestamp
-        text user_name
-        varchar role
-        text action
-        text details
-        varchar sync_status "synced | pending"
-        text hash "SHA-256 of entry"
-        text previous_hash "hash-chain (tamper-evident audit log)"
-    }
-
-    %% ==================== RELATIONSHIPS ====================
-    ACTIVITIES |o--o{ FINANCIAL_TRANSACTIONS : "activity FK; set null on delete"
-    PRODUCTS |o--o{ INVENTORY : "optional product FK; set null on delete"
+    %% ==================== ENFORCED FOREIGN KEY RELATIONSHIPS ====================
+    ACTIVITIES |o--o{ FINANCIAL_TRANSACTIONS : "FK activity_id (ON DELETE SET NULL)"
+    MEETINGS |o--o{ FINANCIAL_TRANSACTIONS : "FK meeting_id (ON DELETE SET NULL)"
+    FINANCIAL_TRANSACTIONS ||--o| FINANCIAL_AUDITS : "FK transaction_id (UNIQUE ON DELETE CASCADE)"
+    USERS |o--o{ FINANCIAL_AUDITS : "FK auditor_id (ON DELETE SET NULL)"
+    ACTIVITIES |o--o{ FINANCIAL_AUDITS : "FK activity_id (ON DELETE SET NULL)"
+    PRODUCTS |o--o{ INVENTORY : "FK catalog_product_id (ON DELETE SET NULL)"
+    FINANCIAL_TRANSACTIONS |o--o{ INVENTORY : "FK purchase_transaction_id (ON DELETE SET NULL)"
+    ACTIVITIES |o--o{ INVENTORY : "FK activity_id (ON DELETE SET NULL)"
+    MEETINGS |o--o{ INVENTORY : "FK meeting_id (ON DELETE SET NULL)"
 ```
 
-## Tables in the Repository-Managed PostgreSQL Schema (19)
+## Tables in the Repository-Managed PostgreSQL Schema (22)
 
-| # | Table | Purpose | Owner/Role |
-|---|-------|---------|-----------|
-| 1 | `users` | Officer & member login accounts, MFA, password policy | Auth (President manages) |
-| 2 | `members` | Association member registry (RSBSA, farm profile) | Secretary |
-| 3 | `meetings` | Minutes, agenda, roll-call attendance, approval workflow | Secretary → President |
-| 4 | `resolutions` | Board resolutions with voting tally | Secretary |
-| 5 | `financial_transactions` | Income/expense ledger with audit & presidential approval | Treasurer → Auditor → President |
-| 6 | `announcements` | Public/member announcements | PIO |
-| 7 | `system_logs` | Hash-chained tamper-evident audit trail | System |
-| 8 | `afa_igp` | IGP state (herd breakdown, produce projects, sales, chores) | Treasurer |
-| 9 | `afa_igp_livestock` | Opening and stage inventory per produce project | Treasurer |
-| 10 | `afa_igp_expenses` | IGP expenses indexed per produce project | Treasurer |
-| 11 | `afa_igp_harvests` | Harvest records and audit/signature fields | Treasurer/Auditor |
-| 12 | `afa_igp_sales` | Normalized IGP sales records | Treasurer |
-| 13 | `products` | Marketplace product catalog | Treasurer/Auditor |
-| 14 | `inventory` | Asset and equipment registry | Auditor |
-| 15 | `activities` | Events, trainings, outreach calendar | PIO |
-| 16 | `achievements` | Association achievements | PIO |
-| 17 | `organization_funds` | Fund envelopes (allocations & balances) | Treasurer |
-| 18 | `auditor_reports` | Formal audit reports (period, findings, certification) | Auditor → President |
-| 19 | `delegation_requests` | President → Vice President executive delegation | President / VP |
-
-The supplied live catalog confirms that `afa_igp.expenses` and `afa_igp_expenses.expense_data` still exist as JSONB columns alongside structured expense columns. The application now reads normalized IGP records first, merges JSON-only records as fallback, and writes JSON compatibility mirrors. Inventory is keyed by produce, while sale and expense stage/quantity fields are generic. The migration copies legacy hog-specific inventory, stage, and quantity values before dropping those columns. The unused group tables and `afa_igp.groups` column are removed by migration. The Supabase Table Editor also showed a `sync_queue` table, but its columns were not included in the supplied catalog output; it is not application-managed.
-
-## App-Level Entities (not separate tables)
-
-These exist in the client data model (`src/types.ts`) but are stored embedded (JSONB) or as part of other structures rather than as standalone relational tables:
-
-- **MemberAffiliation** — embedded array on `Member` / `User`
-- **IgpLivestockInventory, IgpSale, EggHarvestLog** — inventory, sales, and harvests use normalized tables; legacy JSON collections remain as compatibility fallbacks
-- **SyncQueueItem** — offline operation queue stored in encrypted browser storage
-
-## Relationship Notes
-
-- **Repository-managed foreign keys:** `financial_transactions.activity_id` references `activities.id`; `inventory.catalog_product_id` references `products.id`. Both are nullable and use `ON DELETE SET NULL`.
-- **Live foreign-key scope:** the supplied catalog included the old group-members FK but was truncated before the remaining tables; the startup migration now removes that FK with the unused group tables.
-- **No parent FK for IGP collections:** `afa_igp` has no FK to the normalized IGP tables; `produce` associations are text, not database-enforced relationships.
-- **Per-produce inventory:** `afa_igp_livestock.produce` is its primary key; the project names remain application-managed text and are not FK-linked to `afa_igp.produces`.
-- **Application-level links:** recorder/poster/organizer names, `financial_transactions.fund_source`, attendance JSON, and IGP expense records have no database foreign key.
-- **Unique constraints:** `users.username` is unique. The partial `users_unique_named_role_idx` permits only one account per officer role while excluding Member and Board Member roles. `organization_funds.code` is not unique.
-- **MFA enforcement:** `mfa_enabled` is force-set to `TRUE` for the President on migration.
-- **Hash-chain audit:** each `system_logs` row stores its own `hash` plus `previous_hash`, forming a tamper-evident chain.
+| # | Table | Purpose | Owner / Workflow |
+|---|---|---|---|
+| 1 | `users` | Officer & member login accounts, TOTP MFA, password history & lockout policy | Auth (President / Secretary / Treasurer) |
+| 2 | `members` | Confirmed association member registry (RSBSA, farm profile, `membership_paid_through`, `inactive_reason`) | Secretary / Treasurer |
+| 3 | `pending_members` | Two-stage farmer onboarding queue (`Pending Secretary Approval` → `Awaiting Treasurer Fee`) | Secretary → Treasurer |
+| 4 | `membership_payments` | Annual membership dues & sinking fund ledger (PHP 145.00 default, `Pending` / `Verified` / `Voided`) | Treasurer |
+| 5 | `membership_year_snapshots` | Immutable year-end closed membership rosters and collection summaries | Treasurer / President |
+| 6 | `delegation_requests` | Time-bounded President → Vice President executive authority delegation | Vice President → President |
+| 7 | `meetings` | Assembly minutes, agenda, JSONB roll-call attendance, presidential approval workflow | Secretary → President |
+| 8 | `resolutions` | Board resolutions with parliamentary voting tally | Secretary → President |
+| 9 | `system_logs` | SHA-256 hash-chained tamper-evident audit trail automatically synced on every officer action | System (All Officers) |
+| 10 | `organization_funds` | Organizational fund accounts (`initial_fund`, `current_balance`, `category`, `source_origin`) | Treasurer |
+| 11 | `financial_transactions` | Income/expense ledger with Auditor review and Presidential sign-off gate | Treasurer → Auditor → President |
+| 12 | `financial_audits` | 20-day expense receipt liquidation countdown, budget variance, 64-char receipt hash, and 3-point Auditor verification checklist (expenses only) | Treasurer → Auditor |
+| 13 | `activities` | Bilingual events, trainings, outreach calendar | PIO / President |
+| 14 | `announcements` | Public/member bulletin board notices | PIO / President |
+| 15 | `achievements` | Bilingual association milestones and awards | PIO / President |
+| 16 | `products` | Farmers' Market catalog with 5 per-size egg price columns (`small_price`–`jumbo_price`) | PIO / Treasurer / Auditor |
+| 17 | `inventory` | Custodial rental and usable asset registry linked to purchase transactions, products, activities, and meetings | Treasurer → Auditor |
+| 18 | `afa_igp` | Root IGP configuration (`produces`, `closed_years`) | Treasurer / President |
+| 19 | `afa_igp_livestocks` | Normalized livestock inventory keyed by composite PK `(produce, stage)` with `head_count` | Treasurer |
+| 20 | `afa_igp_expenses` | IGP operating and stock-purchase expenses indexed by `produce` | Treasurer |
+| 21 | `afa_igp_sales` | Normalized IGP sales records with `egg_size` grade tracking | Treasurer |
+| 22 | `afa_igp_harvests` | Daily egg harvest logs with 5 normalized egg-size count columns (`small_count`–`jumbo_count`) and 3-stage verification (`Pending Audit` → `Audited` → `Signed`) | Member → Auditor → President |
