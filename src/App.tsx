@@ -3940,8 +3940,8 @@ export default function App() {
     const actionLabel = action === 'audit' ? 'Verified Egg Harvest' : 'Returned Egg Harvest';
 
     if (isOnline) {
-      logAction(actionLabel, `${currentUser?.name || 'Officer'} ${action === 'audit' ? 'verified' : action === 'sign' ? 'signed off' : 'returned'} an egg harvest record.${detail}`);
-      showToastMessage(action === 'audit' ? 'Egg harvest verified!' : action === 'sign' ? 'Egg harvest signed off!' : 'Egg harvest returned to the member.');
+      logAction(actionLabel, `${currentUser?.name || 'Officer'} ${action === 'audit' ? 'verified' : 'returned'} an egg harvest record.${detail}`);
+      showToastMessage(action === 'audit' ? 'Egg harvest verified!' : 'Egg harvest returned to the member.');
       pushAllDataToCloud({ eggHarvests: updatedState.eggHarvests }, { silent: true, scope: 'eggHarvests' });
     } else {
       addToSyncQueue('update', 'egg_harvest', { id: harvestId, action, remarks, ...target });

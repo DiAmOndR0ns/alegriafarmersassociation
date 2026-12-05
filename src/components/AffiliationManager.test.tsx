@@ -70,8 +70,8 @@ describe('AffiliationManager rendering', () => {
   it('does not render a delete button when disabled', () => {
     const active = render([{ id: 'a1', name: 'Custom Org', idNumber: '', type: 'Other' }]);
     const locked = render([{ id: 'a1', name: 'Custom Org', idNumber: '', type: 'Other' }], true);
-    expect(active).toContain('Tangtanga kini nga ID / organisasyon');
-    expect(locked).not.toContain('Tangtanga kini nga ID / organisasyon');
+    expect(active).toContain('Remove this ID / organization');
+    expect(locked).not.toContain('Remove this ID / organization');
   });
 });
 

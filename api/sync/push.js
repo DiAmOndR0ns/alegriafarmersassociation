@@ -4149,7 +4149,14 @@ async function saveFullStateToPostgres(pool, state) {
         client.query("SELECT * FROM afa_igp_sales"),
         client.query("SELECT * FROM afa_igp_mortalities")
       ]);
-      const dbExpenses = mergeIgpExpenses(expRows.rows);
+      const dbExpenses = mergeIgpExpenses(expRows.rows).map((e) => ({
+        ...e,
+        date: e.date || "",
+        category: e.category || "",
+        description: e.description || "",
+        amount: Number(e.amount || 0),
+        recordedBy: e.recordedBy || ""
+      }));
       const dbSales = saleRows.rows.map((r) => ({
         id: r.id,
         produce: r.produce,

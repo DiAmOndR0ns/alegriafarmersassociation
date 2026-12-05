@@ -424,11 +424,12 @@ export default function TreasurerView({
       setTransferError('Source and destination channels must be different.');
       return;
     }
-    const nextFund = applyFundChannelTransfer(editingFundBreakdown, {
-      from: transferFromChannel,
-      to: transferToChannel,
-      amount: amt
-    });
+    const nextFund = applyFundChannelTransfer(
+      editingFundBreakdown,
+      transferFromChannel,
+      transferToChannel,
+      amt
+    );
     const noteSuffix = transferNote.trim() ? ` — Ref/Note: ${transferNote.trim()}` : '';
     onUpdateFund(
       nextFund,
@@ -2855,8 +2856,8 @@ export default function TreasurerView({
                       }
                       value={
                         fundFormInitialFcct.trim() !== '' ||
-                        fundFormInitialCash.trim() !== '' ||
-                        fundFormInitialCollectibles.trim() !== ''
+                          fundFormInitialCash.trim() !== '' ||
+                          fundFormInitialCollectibles.trim() !== ''
                           ? String(
                             Math.round(
                               ((parseFloat(fundFormInitialFcct) || 0) +

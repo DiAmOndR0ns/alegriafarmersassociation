@@ -61,14 +61,16 @@ export default async function handler(req: any, res: any) {
         WHERE coalesce(registration_status, 'Confirmed') = 'Confirmed'
       `),
       // One row per officer seat. Board members are listed separately because
-      // the seat is multi-occupancy.
+      // the seat is multi-occupancy. Never select login handles (`username`).
       pool.query(`
-        SELECT COALESCE(m.name, u.username) AS name, ${normalizeRole} AS normalized_role
+        SELECT m.name AS name, ${normalizeRole} AS normalized_role
         FROM users u
-        LEFT JOIN members m ON m.id = u.member_id
+        INNER JOIN members m ON m.id = u.member_id
         WHERE u.is_approved IS NOT FALSE
+          AND m.name IS NOT NULL
+          AND trim(m.name) <> ''
           AND ${normalizeRole} IN (${PUBLIC_OFFICER_ROLES.map((_, index) => `$${index + 1}`).join(', ')}, 'board_member')
-        ORDER BY COALESCE(m.name, u.username) ASC
+        ORDER BY m.name ASC
       `, PUBLIC_OFFICER_ROLES.map(entry => entry.role)),
       // Public feed. `announcements` has no published flag, so every row is
       // public by definition; newest first. Cancelled/postponed are dropped in

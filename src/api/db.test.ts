@@ -325,7 +325,7 @@ describe('IGP expense persistence', () => {
     });
 
     const expenseInsert = queries.find(query => query.sql.includes('INSERT INTO afa_igp_expenses'));
-    expect(expenseInsert?.sql).toContain('date, category, quantity, description, amount, recorded_by, fund_source, stage');
+    expect(expenseInsert?.sql).toContain('date, category, quantity, description, amount, recorded_by, fund_source, fund_channel, stage');
     expect(expenseInsert?.sql).toContain('expense_data');
     expect(expenseInsert?.values).toEqual([
       'rtl-expense-1',
@@ -337,6 +337,7 @@ describe('IGP expense persistence', () => {
       50000,
       'Treasurer',
       'AFA Allocated Fund',
+      null,
       'RTL',
       JSON.stringify({
         id: 'rtl-expense-1',
@@ -565,7 +566,7 @@ describe('IGP expense persistence', () => {
     expect(igpInsert?.values).toEqual(['main_state', ['Poultry Raising (RTL)'], null]);
     expect(salesInsert?.values).toEqual([
       sale.id, sale.produce, sale.date, sale.stage, sale.quantity,
-      sale.revenue, sale.recordedBy, sale.fundSource, sale.notes, null
+      sale.revenue, sale.recordedBy, sale.fundSource, null, sale.notes, null
     ]);
     expect(harvestInsert?.values).toEqual([
       harvest.id, harvest.produce, harvest.date, harvest.time, harvest.collectedBy,
@@ -665,14 +666,10 @@ describe('IGP expense persistence', () => {
       }
     });
 
-    const memberUserCascade = queries.find(
-      q => q.sql.includes('DELETE FROM users') && q.sql.includes('FROM members m')
+    const userCascades = queries.filter(
+      q => q.sql.includes('DELETE FROM users') && q.sql.includes('member_id = ANY($1)')
     );
-    const pendingUserCascade = queries.find(
-      q => q.sql.includes('DELETE FROM users') && q.sql.includes('FROM pending_members pm')
-    );
-    expect(memberUserCascade?.values).toEqual([['mem-1']]);
-    expect(pendingUserCascade?.values).toEqual([['pm-1']]);
+    expect(userCascades.map(q => q.values)).toEqual([[['mem-1']], [['pm-1']]]);
   });
 });
 

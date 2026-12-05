@@ -59,7 +59,7 @@ describe('App Component', () => {
     ]);
   });
 
-  it('allows a manual retry when a full database sync is pending without queued records', () => {
+  it('shows a pending automatic retry notice when a full database sync is pending without queued records', () => {
     const markup = renderToString(
       <SyncQueuePanel
         queue={[]}
@@ -73,8 +73,7 @@ describe('App Component', () => {
     );
 
     expect(markup).toContain('Database sync pending.');
-    expect(markup).toContain('id="sync-trigger-panel-btn"');
-    expect(markup).not.toContain('id="sync-trigger-panel-btn" disabled=""');
+    expect(markup).toContain('will retry automatically');
   });
 
   it('is defined and can be imported', () => {

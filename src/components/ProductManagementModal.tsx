@@ -95,7 +95,7 @@ export default function ProductManagementModal({
     return members
       .filter((m) => {
         if (!m || !m.id || !m.name) return false;
-        if (m.registrationStatus && m.registrationStatus !== 'Confirmed') return false;
+        if (m.registrationStatus && m.registrationStatus !== 'Approved') return false;
         const isActiveOfficer = officerRoleByMemberId.has(m.id) && m.status !== 'Inactive';
         const isActiveMember =
           getDerivedMemberStatus(m, membershipPayments, resolvedMembershipYear) === 'Active' ||

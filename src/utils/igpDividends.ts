@@ -197,8 +197,15 @@ export function computeIgpDividendSummary(params: {
   );
 
   // Attendance-weighted 20% December member distribution
-  const isActiveMember = (member: Member) =>
-    getDerivedMemberStatus(member, membershipPayments, dividendYear) === 'Active';
+  const isActiveMember = (member: Member) => {
+    if (membershipPayments.length > 0) {
+      return getDerivedMemberStatus(member, membershipPayments, dividendYear) === 'Active';
+    }
+    return (
+      member.status === 'Active' &&
+      (member.membershipPaidThrough == null || member.membershipPaidThrough >= dividendYear)
+    );
+  };
 
   const totalMeetings = Math.max(1, meetings.length);
   const attendanceMatrix = members.map((m) => {

@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { EggHarvestLog, EggSize, FundChannel, IgpLivestockInventory, IgpProjectHandler, IgpSale, LivestockMortalityLog } from '../types';
+import { EggHarvestLog, EggSize, FundChannel, IgpExpense, IgpLivestockInventory, IgpProjectHandler, IgpSale, LivestockMortalityLog } from '../types';
 import {
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
@@ -2048,8 +2048,8 @@ async function initDatabaseSchemaOnClient(
       return { rows: [], rowCount: 0 };
     }
   };
-    // 0. Schema version metadata (enables fast-path cold-start skip across Vercel serverless containers)
-    await client.query(`
+  // 0. Schema version metadata (enables fast-path cold-start skip across Vercel serverless containers)
+  await client.query(`
       CREATE TABLE IF NOT EXISTS schema_meta(
     key VARCHAR(100) PRIMARY KEY,
     value TEXT NOT NULL,
@@ -2057,8 +2057,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 1. Members (single source of truth for all farmers, officers, and pending applicants)
-    await client.query(`
+  // 1. Members (single source of truth for all farmers, officers, and pending applicants)
+  await client.query(`
       CREATE TABLE IF NOT EXISTS members(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -2082,8 +2082,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 2. Users (authentication, role, lockout, and MFA only — profile data lives in members)
-    await client.query(`
+  // 2. Users (authentication, role, lockout, and MFA only — profile data lives in members)
+  await client.query(`
       CREATE TABLE IF NOT EXISTS users(
     id VARCHAR(100) PRIMARY KEY,
     member_id VARCHAR(100) REFERENCES members(id) ON DELETE SET NULL,
@@ -2105,12 +2105,12 @@ async function initDatabaseSchemaOnClient(
     session_version INTEGER NOT NULL DEFAULT 0
   );
   `);
-    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
       ON users(lower(replace(role, ' ', '_')))
       WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
 
-    // 3. Meetings
-    await client.query(`
+  // 3. Meetings
+  await client.query(`
       CREATE TABLE IF NOT EXISTS meetings(
     id VARCHAR(100) PRIMARY KEY,
     title TEXT NOT NULL,
@@ -2128,8 +2128,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 4. Resolutions
-    await client.query(`
+  // 4. Resolutions
+  await client.query(`
       CREATE TABLE IF NOT EXISTS resolutions(
     id VARCHAR(100) PRIMARY KEY,
     resolution_number VARCHAR(100) NOT NULL,
@@ -2145,8 +2145,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 5. Financial Transactions
-    await client.query(`
+  // 5. Financial Transactions
+  await client.query(`
       CREATE TABLE IF NOT EXISTS financial_transactions(
     id VARCHAR(100) PRIMARY KEY,
     type VARCHAR(50) NOT NULL,
@@ -2165,8 +2165,8 @@ async function initDatabaseSchemaOnClient(
     audit_notes TEXT
   );
   `);
-    // President sign-off on audited financial records (Auditor → President).
-    await client.query(`
+  // President sign-off on audited financial records (Auditor → President).
+  await client.query(`
       ALTER TABLE financial_transactions
         ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash',
         ADD COLUMN IF NOT EXISTS president_approval_status VARCHAR(50),
@@ -2175,8 +2175,8 @@ async function initDatabaseSchemaOnClient(
         ADD COLUMN IF NOT EXISTS president_approval_remarks TEXT;
   `);
 
-    // 6. Announcements
-    await client.query(`
+  // 6. Announcements
+  await client.query(`
       CREATE TABLE IF NOT EXISTS announcements(
     id VARCHAR(100) PRIMARY KEY,
     title TEXT NOT NULL,
@@ -2190,15 +2190,15 @@ async function initDatabaseSchemaOnClient(
     archived_by TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE announcements
         ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
         ADD COLUMN IF NOT EXISTS archived_by TEXT;
     `);
 
-    // 7. System Logs (Audit chain)
-    await client.query(`
+  // 7. System Logs (Audit chain)
+  await client.query(`
       CREATE TABLE IF NOT EXISTS system_logs(
     id VARCHAR(100) PRIMARY KEY,
     timestamp VARCHAR(100),
@@ -2212,8 +2212,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 8. IGP State (reformatted afa_igp + normalized afa_igp_livestocks)
-    await client.query(`
+  // 8. IGP State (reformatted afa_igp + normalized afa_igp_livestocks)
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp (
         id VARCHAR(100) PRIMARY KEY,
         produces TEXT[],
@@ -2221,7 +2221,7 @@ async function initDatabaseSchemaOnClient(
       );
     `);
 
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_livestocks (
         produce TEXT NOT NULL,
         stage TEXT NOT NULL,
@@ -2230,7 +2230,7 @@ async function initDatabaseSchemaOnClient(
       );
     `);
 
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_expenses(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT NOT NULL,
@@ -2245,8 +2245,8 @@ async function initDatabaseSchemaOnClient(
     stage TEXT
   );
   `);
-    await client.query('CREATE INDEX IF NOT EXISTS afa_igp_expenses_produce_idx ON afa_igp_expenses (produce);');
-    await client.query(`
+  await client.query('CREATE INDEX IF NOT EXISTS afa_igp_expenses_produce_idx ON afa_igp_expenses (produce);');
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_harvests(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT,
@@ -2270,7 +2270,7 @@ async function initDatabaseSchemaOnClient(
     signature_remarks TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT NOT NULL,
@@ -2282,7 +2282,7 @@ async function initDatabaseSchemaOnClient(
     recorded_by TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_sales(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT NOT NULL,
@@ -2297,8 +2297,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 9. Products
-    await client.query(`
+  // 9. Products
+  await client.query(`
       CREATE TABLE IF NOT EXISTS products(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -2327,8 +2327,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 10. Association inventory
-    await client.query(`
+  // 10. Association inventory
+  await client.query(`
       CREATE TABLE IF NOT EXISTS inventory(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -2345,7 +2345,7 @@ async function initDatabaseSchemaOnClient(
     last_updated VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE inventory
         ADD COLUMN IF NOT EXISTS damaged_quantity INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS lost_quantity INTEGER DEFAULT 0,
@@ -2357,8 +2357,8 @@ async function initDatabaseSchemaOnClient(
         ADD COLUMN IF NOT EXISTS meeting_id VARCHAR(100);
   `);
 
-    // 11. Activities
-    await client.query(`
+  // 11. Activities
+  await client.query(`
       CREATE TABLE IF NOT EXISTS activities(
     id VARCHAR(100) PRIMARY KEY,
     title TEXT NOT NULL,
@@ -2380,8 +2380,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 11b. Financial Audits (created after users, financial_transactions, and activities exist)
-    await client.query(`
+  // 11b. Financial Audits (created after users, financial_transactions, and activities exist)
+  await client.query(`
       CREATE TABLE IF NOT EXISTS financial_audits(
     id VARCHAR(100) PRIMARY KEY,
     transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
@@ -2406,7 +2406,7 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS achievements(
     id VARCHAR(100) PRIMARY KEY,
     year VARCHAR(20) NOT NULL,
@@ -2417,8 +2417,8 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 12. Organization Funds
-    await client.query(`
+  // 12. Organization Funds
+  await client.query(`
       CREATE TABLE IF NOT EXISTS organization_funds(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -2430,7 +2430,7 @@ async function initDatabaseSchemaOnClient(
     last_updated VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE organization_funds
         ADD COLUMN IF NOT EXISTS category TEXT,
     ADD COLUMN IF NOT EXISTS source_origin TEXT,
@@ -2442,9 +2442,9 @@ async function initDatabaseSchemaOnClient(
       ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC,
       ADD COLUMN IF NOT EXISTS collectibles NUMERIC;
   `);
-    // Backfill the initial fund from the legacy allocated_amount column, but only
-    // when that column exists: fresh databases are created with initial_fund only.
-    await client.query(`
+  // Backfill the initial fund from the legacy allocated_amount column, but only
+  // when that column exists: fresh databases are created with initial_fund only.
+  await client.query(`
       DO $$
   BEGIN
         IF EXISTS(SELECT 1 FROM information_schema.columns
@@ -2454,18 +2454,18 @@ async function initDatabaseSchemaOnClient(
         END IF;
       END $$;
   `);
-    // Fund codes are auto-derived from the fund name, so two funds can legitimately
-    // share initials. A UNIQUE constraint here silently rolled back the whole sync.
-    await client.query(`
+  // Fund codes are auto-derived from the fund name, so two funds can legitimately
+  // share initials. A UNIQUE constraint here silently rolled back the whole sync.
+  await client.query(`
       ALTER TABLE organization_funds
         DROP CONSTRAINT IF EXISTS organization_funds_code_key;
   `);
 
-    // 13. Drop legacy unused auditor_reports table
-    await client.query(`DROP TABLE IF EXISTS auditor_reports;`);
+  // 13. Drop legacy unused auditor_reports table
+  await client.query(`DROP TABLE IF EXISTS auditor_reports;`);
 
-    // 14. Delegation Requests
-    await client.query(`
+  // 14. Delegation Requests
+  await client.query(`
       CREATE TABLE IF NOT EXISTS delegation_requests(
     id VARCHAR(100) PRIMARY KEY,
     requested_by TEXT NOT NULL,
@@ -2480,10 +2480,10 @@ async function initDatabaseSchemaOnClient(
     remarks TEXT
   );
   `);
-    await client.query(`ALTER TABLE delegation_requests ADD COLUMN IF NOT EXISTS scopes JSONB NOT NULL DEFAULT '[]':: jsonb`);
+  await client.query(`ALTER TABLE delegation_requests ADD COLUMN IF NOT EXISTS scopes JSONB NOT NULL DEFAULT '[]':: jsonb`);
 
-    // 15. Annual membership dues + closed membership years
-    await client.query(`
+  // 15. Annual membership dues + closed membership years
+  await client.query(`
       CREATE TABLE IF NOT EXISTS membership_payments(
     id VARCHAR(100) PRIMARY KEY,
     member_id VARCHAR(100) NOT NULL,
@@ -2508,7 +2508,7 @@ async function initDatabaseSchemaOnClient(
       CREATE INDEX IF NOT EXISTS membership_payments_year_idx ON membership_payments(year);
       CREATE INDEX IF NOT EXISTS membership_payments_member_idx ON membership_payments(member_id);
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS membership_year_snapshots(
     year INTEGER PRIMARY KEY,
     closed_by TEXT,
@@ -2524,14 +2524,14 @@ async function initDatabaseSchemaOnClient(
   );
   `);
 
-    // 16. 3NF Normalized Lookup Tables, Child Tables, Foreign Keys, Backfills & Derived Views
-    if (options.includeNormalized !== false) {
-      for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
-        await client.query(stmt);
-      }
+  // 16. 3NF Normalized Lookup Tables, Child Tables, Foreign Keys, Backfills & Derived Views
+  if (options.includeNormalized !== false) {
+    for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
+      await client.query(stmt);
     }
+  }
 
-    await realClient.query(joinSqlBatch(ddlBatch));
+  await realClient.query(joinSqlBatch(ddlBatch));
 }
 
 export async function initDatabaseSchema(pool: pg.Pool) {
@@ -4382,8 +4382,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const promotedIds = new Set<string>(
           Array.isArray(state.members)
             ? state.members
-                .map((m: any) => (typeof m?.id === 'string' ? m.id.trim() : ''))
-                .filter(Boolean)
+              .map((m: any) => (typeof m?.id === 'string' ? m.id.trim() : ''))
+              .filter(Boolean)
             : []
         );
         const rejectedPmIds = pms.filter((id: string) => !promotedIds.has(String(id || '').trim()));
@@ -4567,11 +4567,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const isMemberAccount = targetRole.trim().toLowerCase().replace(/\s+/g, '_') === 'member';
         const initialRegStatus = matchedPending
           ? (matchedPending.registrationStatus === 'Awaiting Treasurer Fee'
-              ? 'Awaiting Treasurer Fee'
-              : 'Pending Secretary Approval')
+            ? 'Awaiting Treasurer Fee'
+            : 'Pending Secretary Approval')
           : (isMemberAccount && !userHasIssuedId && u.status === 'Inactive'
-              ? 'Awaiting Treasurer Fee'
-              : 'Confirmed');
+            ? 'Awaiting Treasurer Fee'
+            : 'Confirmed');
         const initialMemberStatus =
           initialRegStatus === 'Confirmed'
             ? (u.status === 'Inactive' ? 'Inactive' : 'Active')
@@ -4819,8 +4819,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       const primaryImg = safeImageUrl(tx.receiptImageUrl);
       const extraImgs = Array.isArray(tx.additionalReceiptUrls)
         ? tx.additionalReceiptUrls
-            .map((u: unknown) => safeImageUrl(typeof u === 'string' ? u : undefined))
-            .filter((u: string | null): u is string => Boolean(u))
+          .map((u: unknown) => safeImageUrl(typeof u === 'string' ? u : undefined))
+          .filter((u: string | null): u is string => Boolean(u))
         : [];
       const allUrls = [primaryImg, ...extraImgs].filter((u): u is string => Boolean(u));
       const cleanOrNo = cleanText(tx.receiptNumber, 100);
@@ -4828,11 +4828,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         cleanText(tx.receiptHash, 128) ||
         (allUrls.length > 0
           ? computeReceiptFingerprint({
-              receiptUrls: allUrls,
-              receiptNumber: cleanOrNo || undefined,
-              liquidatedAmount: variance?.liquidatedAmount,
-              transactionId: tx.id
-            })
+            receiptUrls: allUrls,
+            receiptNumber: cleanOrNo || undefined,
+            liquidatedAmount: variance?.liquidatedAmount,
+            transactionId: tx.id
+          })
           : null);
 
       const effectiveAuditedStatus = tx.auditedStatus || dbTx.audited_status || 'Unaudited';
@@ -5215,7 +5215,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         client.query('SELECT * FROM afa_igp_sales'),
         client.query('SELECT * FROM afa_igp_mortalities')
       ]);
-      const dbExpenses = mergeIgpExpenses(expRows.rows);
+      const dbExpenses: IgpExpense[] = mergeIgpExpenses(expRows.rows).map((e) => ({
+        ...e,
+        date: e.date || '',
+        category: e.category || '',
+        description: e.description || '',
+        amount: Number(e.amount || 0),
+        recordedBy: e.recordedBy || '',
+      }));
       const dbSales: IgpSale[] = saleRows.rows.map((r: any) => ({
         id: r.id,
         produce: r.produce,
