@@ -4,22 +4,6 @@ var PgPool = pg?.Pool || pg?.default?.Pool || pg?.default || pg;
 var poolInstance = null;
 var lastUsedConnectionString = null;
 var poolCache = /* @__PURE__ */ new Map();
-var poolIdleTimers = /* @__PURE__ */ new Map();
-var POOL_IDLE_TTL_MS = 6e4;
-function scheduleIdleEviction(connectionString) {
-  const existing = poolIdleTimers.get(connectionString);
-  if (existing) clearTimeout(existing);
-  const timer = setTimeout(() => {
-    poolIdleTimers.delete(connectionString);
-    const cached = poolCache.get(connectionString);
-    if (!cached) return;
-    poolCache.delete(connectionString);
-    cached.end().catch(() => {
-    });
-  }, POOL_IDLE_TTL_MS);
-  if (typeof timer?.unref === "function") timer.unref();
-  poolIdleTimers.set(connectionString, timer);
-}
 var DATABASE_URL_ERROR = "DATABASE_URL must point at the hosted Supabase PostgreSQL project.";
 function isLoopbackDatabaseUrl(rawUrl) {
   const urlStr = rawUrl.trim().replace(/^["']|["']$/g, "");
@@ -78,30 +62,893 @@ function getPool() {
   }
   const { connectionString, isSsl } = cleanDatabaseUrl(rawDbUrl);
   const cached = poolCache.get(connectionString);
-  if (cached) {
-    scheduleIdleEviction(connectionString);
+  if (cached && !cached.ending && !cached.ended) {
     poolInstance = cached;
     lastUsedConnectionString = connectionString;
     return cached;
+  }
+  if (cached) {
+    poolCache.delete(connectionString);
   }
   const pool = new PgPool({
     connectionString,
     ssl: getDatabaseSslOptions(),
     connectionTimeoutMillis: 7e3,
     idleTimeoutMillis: 1e4,
+    allowExitOnIdle: true,
     max: 6
   });
   pool.on("error", (err) => {
     console.warn("[PostgreSQL Pool Client Error]:", err?.message || err);
   });
   poolCache.set(connectionString, pool);
-  scheduleIdleEviction(connectionString);
   poolInstance = pool;
   lastUsedConnectionString = connectionString;
   return pool;
 }
-async function runSchemaMigrations(client) {
-  const statements = [
+var NORMALIZED_SCHEMA_STATEMENTS = [
+  // Flush any deferred FK trigger events immediately so subsequent ALTER TABLE
+  // statements in the same migration transaction never fail with SQLSTATE 55006.
+  `SET CONSTRAINTS ALL IMMEDIATE;`,
+  // 1. Lookup tables: fund custody channels & egg grades
+  `CREATE TABLE IF NOT EXISTS fund_channels(
+    code VARCHAR(30) PRIMARY KEY,
+    label VARCHAR(60) NOT NULL
+  );`,
+  `INSERT INTO fund_channels(code, label) VALUES
+    ('fcct', 'Savings Deposit (FCCT)'),
+    ('cash', 'Cash on Hand'),
+    ('collectibles', 'Collectibles')
+  ON CONFLICT (code) DO UPDATE SET label = EXCLUDED.label;`,
+  `CREATE TABLE IF NOT EXISTS egg_grades(
+    code VARCHAR(30) PRIMARY KEY,
+    label VARCHAR(60) UNIQUE NOT NULL,
+    short_label VARCHAR(20) NOT NULL,
+    is_discounted BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );`,
+  `INSERT INTO egg_grades(code, label, short_label, is_discounted, sort_order) VALUES
+    ('small', 'Small', 'S', FALSE, 1),
+    ('medium', 'Medium', 'M', FALSE, 2),
+    ('large', 'Large', 'L', FALSE, 3),
+    ('xl', 'Extra Large (XL)', 'XL', FALSE, 4),
+    ('jumbo', 'Jumbo', 'Jumbo', FALSE, 5),
+    ('cracked', 'Cracked / Slightly Broken', 'Cracked', TRUE, 6)
+  ON CONFLICT (code) DO UPDATE SET
+    label = EXCLUDED.label,
+    short_label = EXCLUDED.short_label,
+    is_discounted = EXCLUDED.is_discounted,
+    sort_order = EXCLUDED.sort_order;`,
+  // 2. Unified Members (merging pending_members) + Slim Users (auth/role/MFA only) + 1NF child tables
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS registration_status VARCHAR(80) NOT NULL DEFAULT 'Confirmed';`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS approved_by_secretary TEXT;`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS approved_by_secretary_date VARCHAR(50);`,
+  `ALTER TABLE members ADD COLUMN IF NOT EXISTS affiliations JSONB DEFAULT '[]'::jsonb;`,
+  `CREATE TABLE IF NOT EXISTS member_crops(
+    member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    crop_name TEXT NOT NULL,
+    PRIMARY KEY (member_id, crop_name)
+  );`,
+  `CREATE TABLE IF NOT EXISTS member_affiliations(
+    id VARCHAR(100) PRIMARY KEY,
+    member_id VARCHAR(100) NOT NULL,
+    name TEXT NOT NULL,
+    id_number VARCHAR(100),
+    affiliation_type VARCHAR(80)
+  );`,
+  `CREATE INDEX IF NOT EXISTS member_affiliations_member_id_idx ON member_affiliations(member_id);`,
+  // Migrate any legacy pending_members rows into unified members table, then drop pending_members.
+  `DO $$
+   BEGIN
+     IF to_regclass('public.pending_members') IS NOT NULL THEN
+       EXECUTE $mig$
+         INSERT INTO members(
+           id, name, farm_location, primary_crops, contact_number, status, joined_date,
+           rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, affiliations,
+           registration_status, approved_by_secretary, approved_by_secretary_date
+         )
+         SELECT
+           pm.id, pm.name, pm.farm_location, pm.primary_crops, pm.contact_number, 'Inactive', pm.joined_date,
+           pm.rsbsa_number, COALESCE(pm.is_rsbsa_registered, FALSE), pm.avatar_url, pm.gender, pm.birth_date,
+           COALESCE(pm.affiliations, '[]'::jsonb),
+           COALESCE(NULLIF(pm.registration_status, ''), 'Pending Secretary Approval'),
+           pm.approved_by_secretary, pm.approved_by_secretary_date
+         FROM pending_members pm
+         WHERE NOT EXISTS (
+           SELECT 1 FROM members m
+           WHERE m.id = pm.id OR lower(trim(m.name)) = lower(trim(pm.name))
+         )
+         ON CONFLICT (id) DO NOTHING;
+
+         DROP TABLE IF EXISTS pending_members;
+       $mig$;
+     END IF;
+   END $$;`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id VARCHAR(100);`,
+  // Migrate every user's profile (including officers!) into members, link users.member_id,
+  // and drop the 10 duplicated farmer profile columns from users so users holds auth/security only.
+  `DO $$
+   BEGIN
+     IF EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'name'
+     ) THEN
+       EXECUTE $mig$
+         UPDATE users u
+         SET member_id = m.id
+         FROM members m
+         WHERE u.member_id IS NULL
+           AND (
+             m.id = u.id
+             OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
+             OR (u.name IS NOT NULL AND trim(u.name) <> '' AND lower(trim(m.name)) = lower(trim(u.name)))
+           );
+
+         INSERT INTO members(
+           id, name, farm_location, primary_crops, contact_number, status, joined_date,
+           member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
+         )
+         SELECT
+           u.id,
+           COALESCE(NULLIF(trim(u.name), ''), u.username),
+           u.farm_location,
+           COALESCE(u.primary_crops, ARRAY[]::TEXT[]),
+           u.contact_number,
+           COALESCE(NULLIF(u.status, ''), 'Active'),
+           u.joined_date,
+           u.member_id_number,
+           u.rsbsa_number,
+           COALESCE(u.is_rsbsa_registered, FALSE),
+           u.avatar_url,
+           CASE WHEN u.is_approved IS FALSE AND lower(replace(u.role, ' ', '_')) = 'member'
+             THEN 'Pending Secretary Approval'
+             ELSE 'Confirmed'
+           END
+         FROM users u
+         WHERE u.member_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.id)
+         ON CONFLICT (id) DO NOTHING;
+
+         UPDATE users u
+         SET member_id = u.id
+         WHERE u.member_id IS NULL
+           AND EXISTS (SELECT 1 FROM members m WHERE m.id = u.id);
+
+         SET CONSTRAINTS ALL IMMEDIATE;
+
+         ALTER TABLE users
+           DROP COLUMN IF EXISTS name,
+           DROP COLUMN IF EXISTS joined_date,
+           DROP COLUMN IF EXISTS farm_location,
+           DROP COLUMN IF EXISTS primary_crops,
+           DROP COLUMN IF EXISTS contact_number,
+           DROP COLUMN IF EXISTS status,
+           DROP COLUMN IF EXISTS avatar_url,
+           DROP COLUMN IF EXISTS member_id_number,
+           DROP COLUMN IF EXISTS rsbsa_number,
+           DROP COLUMN IF EXISTS is_rsbsa_registered;
+       $mig$;
+     END IF;
+   END $$;`,
+  // Reclassify unconfirmed non-officer members who were defaulted to 'Confirmed' without a Member ID or paid dues.
+  `UPDATE members m
+   SET
+     registration_status = CASE
+       WHEN EXISTS (
+         SELECT 1 FROM users u
+         WHERE (u.member_id = m.id OR u.id = m.id)
+           AND lower(replace(COALESCE(u.role, ''), ' ', '_')) = 'member'
+           AND u.is_approved IS FALSE
+       ) THEN 'Pending Secretary Approval'
+       ELSE 'Awaiting Treasurer Fee'
+     END,
+     status = 'Inactive'
+   WHERE COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+     AND m.membership_paid_through IS NULL
+     AND (
+       m.member_id_number IS NULL
+       OR trim(m.member_id_number) = ''
+       OR lower(trim(m.member_id_number)) LIKE 'pending%'
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM users u
+       WHERE (u.member_id = m.id OR u.id = m.id)
+         AND lower(replace(COALESCE(u.role, ''), ' ', '_')) <> 'member'
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM membership_payments mp
+       WHERE mp.member_id = m.id
+         AND COALESCE(mp.status, 'Pending') <> 'Voided'
+     );`,
+  // Mark all existing non-voided 'Pending' membership dues receipts as 'Verified'
+  // (Treasurer confirms received dues directly; the linked income transaction goes to the Auditor).
+  `UPDATE membership_payments
+   SET
+     status = 'Verified',
+     verified_by = COALESCE(NULLIF(trim(verified_by), ''), NULLIF(trim(recorded_by), ''), 'Treasurer'),
+     verified_date = COALESCE(NULLIF(trim(verified_date), ''), NULLIF(trim(date_paid), ''), to_char(NOW(), 'YYYY-MM-DD'))
+   WHERE COALESCE(status, 'Pending') = 'Pending';`,
+  // Backfill any paid member missing an official AFA-YYYY-NNN member_id_number from membership_payments.
+  `UPDATE members m
+   SET member_id_number = mp.member_id_number,
+       registration_status = 'Confirmed',
+       status = CASE
+         WHEN m.status = 'Inactive' AND (m.inactive_reason IS NULL OR m.inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee'))
+           THEN 'Active'
+         ELSE COALESCE(m.status, 'Active')
+       END
+   FROM (
+     SELECT DISTINCT ON (member_id) member_id, member_id_number
+     FROM membership_payments
+     WHERE COALESCE(status, 'Verified') <> 'Voided'
+       AND member_id_number IS NOT NULL
+       AND trim(member_id_number) <> ''
+       AND lower(trim(member_id_number)) NOT LIKE 'pending%'
+     ORDER BY member_id, year DESC, date_paid DESC
+   ) mp
+   WHERE m.id = mp.member_id
+     AND (
+       m.member_id_number IS NULL
+       OR trim(m.member_id_number) = ''
+       OR lower(trim(m.member_id_number)) LIKE 'pending%'
+     );`,
+  // Assign the next sequential AFA-<year>-NNN code to any paid member whose ID is still blank/pending in both tables.
+  `DO $$
+   DECLARE
+     rec RECORD;
+     next_seq INTEGER;
+     prefix TEXT;
+     new_code TEXT;
+   BEGIN
+     FOR rec IN
+       SELECT DISTINCT ON (m.id) m.id AS member_id, mp.year AS pay_year
+       FROM members m
+       JOIN membership_payments mp
+         ON mp.member_id = m.id AND COALESCE(mp.status, 'Verified') <> 'Voided'
+       WHERE m.member_id_number IS NULL
+          OR trim(m.member_id_number) = ''
+          OR lower(trim(m.member_id_number)) LIKE 'pending%'
+       ORDER BY m.id, mp.year DESC
+     LOOP
+       prefix := 'AFA-' || rec.pay_year::text || '-';
+       SELECT COALESCE(MAX(
+         CASE
+           WHEN upper(member_id_number) LIKE upper(prefix) || '%'
+            AND regexp_replace(substring(member_id_number FROM length(prefix) + 1), '[^0-9]', '', 'g') <> ''
+           THEN regexp_replace(substring(member_id_number FROM length(prefix) + 1), '[^0-9]', '', 'g')::integer
+           ELSE 0
+         END
+       ), 0) + 1
+       INTO next_seq
+       FROM members;
+
+       new_code := prefix || lpad(next_seq::text, 3, '0');
+       UPDATE members
+       SET member_id_number = new_code,
+           registration_status = 'Confirmed'
+       WHERE id = rec.member_id;
+
+       UPDATE membership_payments
+       SET member_id_number = new_code
+       WHERE member_id = rec.member_id
+         AND (member_id_number IS NULL OR trim(member_id_number) = '' OR lower(trim(member_id_number)) LIKE 'pending%');
+     END LOOP;
+   END $$;`,
+  `INSERT INTO member_crops(member_id, crop_name)
+   SELECT m.id, trim(c)
+   FROM members m, unnest(COALESCE(m.primary_crops, ARRAY[]::TEXT[])) AS c
+   WHERE trim(c) <> ''
+   ON CONFLICT DO NOTHING;`,
+  `INSERT INTO member_affiliations(id, member_id, name, id_number, affiliation_type)
+   SELECT
+     COALESCE(NULLIF(trim(elem->>'id'), ''), m.id || '-aff-' || ord::text),
+     m.id,
+     COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)),
+     NULLIF(trim(elem->>'idNumber'), ''),
+     NULLIF(trim(elem->>'type'), '')
+   FROM members m
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(m.affiliations) = 'array' THEN m.affiliations ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE COALESCE(NULLIF(trim(elem->>'name'), ''), trim(both '"' FROM elem::text)) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+  `DELETE FROM member_affiliations ma
+   WHERE NOT EXISTS (SELECT 1 FROM members m WHERE m.id = ma.member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'member_affiliations_member_id_fkey' AND conrelid = 'member_affiliations'::regclass
+     ) THEN
+       ALTER TABLE member_affiliations
+         ADD CONSTRAINT member_affiliations_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `UPDATE users u
+   SET member_id = NULL
+   WHERE u.member_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'users_member_id_fkey' AND conrelid = 'users'::regclass
+     ) THEN
+       ALTER TABLE users
+         ADD CONSTRAINT users_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS users_member_id_idx ON users(member_id);`,
+  // Auto-approve plain member accounts whose linked member profile is Active & Confirmed,
+  // and clean up orphaned plain member accounts whose linked member record was deleted.
+  `UPDATE users u
+   SET is_approved = TRUE
+   FROM members m
+   WHERE lower(replace(u.role, ' ', '_')) = 'member'
+     AND (u.member_id = m.id OR u.id = m.id)
+     AND COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+     AND m.status = 'Active'
+     AND m.member_id_number IS NOT NULL
+     AND trim(m.member_id_number) <> '';`,
+  `DELETE FROM users u
+   WHERE lower(replace(u.role, ' ', '_')) = 'member'
+     AND (u.member_id IS NULL OR NOT EXISTS (SELECT 1 FROM members m WHERE m.id = u.member_id));`,
+  `CREATE TABLE IF NOT EXISTS user_password_history(
+    id VARCHAR(100) PRIMARY KEY,
+    user_id VARCHAR(100) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    password_hash VARCHAR(255) NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`,
+  `CREATE INDEX IF NOT EXISTS user_password_history_user_id_idx ON user_password_history(user_id);`,
+  `INSERT INTO user_password_history(id, user_id, password_hash, changed_at)
+   SELECT
+     u.id || '-pwd-' || ord::text,
+     u.id,
+     elem->>'hash',
+     CASE
+       WHEN COALESCE(elem->>'changedAt', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+         THEN (elem->>'changedAt')::timestamptz
+       ELSE NOW()
+     END
+   FROM users u
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(u.password_history) = 'array' THEN u.password_history ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE jsonb_typeof(elem) = 'object' AND COALESCE(elem->>'hash', '') <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+  `CREATE TABLE IF NOT EXISTS meeting_attendance(
+    meeting_id VARCHAR(100) NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    member_id VARCHAR(100) NOT NULL,
+    attendance_status VARCHAR(30) NOT NULL DEFAULT 'Present',
+    PRIMARY KEY (meeting_id, member_id)
+  );`,
+  `CREATE INDEX IF NOT EXISTS meeting_attendance_member_id_idx ON meeting_attendance(member_id);`,
+  `INSERT INTO meeting_attendance(meeting_id, member_id, attendance_status)
+   SELECT
+     mt.id,
+     kv.key,
+     CASE WHEN kv.value IN ('Present', 'Absent', 'Excused') THEN kv.value ELSE 'Present' END
+   FROM meetings mt
+   CROSS JOIN LATERAL jsonb_each_text(
+     CASE WHEN jsonb_typeof(mt.attendance_record) = 'object' THEN mt.attendance_record ELSE '{}'::jsonb END
+   ) AS kv(key, value)
+   WHERE trim(kv.key) <> ''
+   ON CONFLICT (meeting_id, member_id) DO NOTHING;`,
+  `CREATE TABLE IF NOT EXISTS delegation_request_scopes(
+    request_id VARCHAR(100) NOT NULL REFERENCES delegation_requests(id) ON DELETE CASCADE,
+    scope VARCHAR(60) NOT NULL,
+    PRIMARY KEY (request_id, scope)
+  );`,
+  `INSERT INTO delegation_request_scopes(request_id, scope)
+   SELECT
+     dr.id,
+     trim(both '"' FROM elem::text)
+   FROM delegation_requests dr
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(dr.scopes) = 'array' THEN dr.scopes ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT DO NOTHING;`,
+  // 3. Finance, Funds, Audits & Membership Dues 3NF child tables + FKs
+  `CREATE TABLE IF NOT EXISTS organization_fund_openings(
+    fund_id VARCHAR(100) NOT NULL REFERENCES organization_funds(id) ON DELETE CASCADE,
+    channel_code VARCHAR(30) NOT NULL REFERENCES fund_channels(code),
+    opening_amount NUMERIC NOT NULL DEFAULT 0,
+    PRIMARY KEY (fund_id, channel_code)
+  );`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'fcct', COALESCE(f.initial_fcct, 0)
+   FROM organization_funds f
+   WHERE f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'cash',
+     CASE
+       WHEN f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+         THEN COALESCE(f.initial_cash, 0)
+       ELSE COALESCE(f.initial_fund, 0)
+     END
+   FROM organization_funds f
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `INSERT INTO organization_fund_openings(fund_id, channel_code, opening_amount)
+   SELECT f.id, 'collectibles', COALESCE(f.initial_collectibles, 0)
+   FROM organization_funds f
+   WHERE f.initial_fcct IS NOT NULL OR f.initial_cash IS NOT NULL OR f.initial_collectibles IS NOT NULL
+   ON CONFLICT (fund_id, channel_code) DO NOTHING;`,
+  `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `UPDATE financial_transactions ft
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE ft.fund_id IS NULL
+     AND ft.fund_source IS NOT NULL
+     AND trim(ft.fund_source) <> ''
+     AND (
+       lower(trim(ft.fund_source)) = lower(trim(f.id))
+       OR lower(trim(ft.fund_source)) = lower(trim(f.code))
+       OR lower(trim(ft.fund_source)) = lower(trim(f.name))
+       OR lower(trim(ft.fund_source)) LIKE lower(trim(f.code)) || ' (%'
+     );`,
+  `UPDATE financial_transactions ft
+   SET fund_id = NULL
+   WHERE ft.fund_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM organization_funds f WHERE f.id = ft.fund_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'financial_transactions_fund_id_fkey' AND conrelid = 'financial_transactions'::regclass
+     ) THEN
+       ALTER TABLE financial_transactions
+         ADD CONSTRAINT financial_transactions_fund_id_fkey
+         FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS financial_transactions_fund_id_idx ON financial_transactions(fund_id);`,
+  `CREATE TABLE IF NOT EXISTS financial_audit_receipts(
+    id VARCHAR(100) PRIMARY KEY,
+    audit_id VARCHAR(100) NOT NULL REFERENCES financial_audits(id) ON DELETE CASCADE,
+    receipt_number VARCHAR(100),
+    image_url TEXT NOT NULL,
+    receipt_hash VARCHAR(128),
+    is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    submitted_by TEXT,
+    submitted_date VARCHAR(50)
+  );`,
+  `CREATE INDEX IF NOT EXISTS financial_audit_receipts_audit_id_idx ON financial_audit_receipts(audit_id);`,
+  `INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+   SELECT
+     fa.id || '-primary',
+     fa.id,
+     fa.receipt_number,
+     fa.receipt_image_url,
+     fa.receipt_hash,
+     TRUE,
+     fa.receipt_submitted_by,
+     fa.receipt_submitted_date
+   FROM financial_audits fa
+   WHERE fa.receipt_image_url IS NOT NULL AND trim(fa.receipt_image_url) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+  `INSERT INTO financial_audit_receipts(id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date)
+   SELECT
+     fa.id || '-extra-' || ord::text,
+     fa.id,
+     fa.receipt_number,
+     trim(both '"' FROM elem::text),
+     NULL,
+     FALSE,
+     fa.receipt_submitted_by,
+     fa.receipt_submitted_date
+   FROM financial_audits fa
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(fa.additional_receipt_urls) = 'array' THEN fa.additional_receipt_urls ELSE '[]'::jsonb END
+   ) WITH ORDINALITY AS arr(elem, ord)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT (id) DO NOTHING;`,
+  `CREATE TABLE IF NOT EXISTS financial_audit_checklist_items(
+    audit_id VARCHAR(100) NOT NULL REFERENCES financial_audits(id) ON DELETE CASCADE,
+    item_key VARCHAR(100) NOT NULL,
+    is_checked BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (audit_id, item_key)
+  );`,
+  `INSERT INTO financial_audit_checklist_items(audit_id, item_key, is_checked)
+   SELECT
+     fa.id,
+     kv.key,
+     lower(kv.value) = 'true'
+   FROM financial_audits fa
+   CROSS JOIN LATERAL jsonb_each_text(
+     CASE WHEN jsonb_typeof(fa.checklist) = 'object' THEN fa.checklist ELSE '{}'::jsonb END
+   ) AS kv(key, value)
+   WHERE trim(kv.key) <> ''
+   ON CONFLICT (audit_id, item_key) DO NOTHING;`,
+  `UPDATE membership_payments mp
+   SET transaction_id = NULL
+   WHERE mp.transaction_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM financial_transactions ft WHERE ft.id = mp.transaction_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'membership_payments_member_id_fkey' AND conrelid = 'membership_payments'::regclass
+     ) THEN
+       ALTER TABLE membership_payments
+         ADD CONSTRAINT membership_payments_member_id_fkey
+         FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE CASCADE
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'membership_payments_transaction_id_fkey' AND conrelid = 'membership_payments'::regclass
+     ) THEN
+       ALTER TABLE membership_payments
+         ADD CONSTRAINT membership_payments_transaction_id_fkey
+         FOREIGN KEY (transaction_id) REFERENCES financial_transactions(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS membership_payments_transaction_id_idx ON membership_payments(transaction_id);`,
+  `CREATE TABLE IF NOT EXISTS membership_year_roster(
+    year INTEGER NOT NULL REFERENCES membership_year_snapshots(year) ON DELETE CASCADE,
+    member_id VARCHAR(100) NOT NULL,
+    member_name_snapshot TEXT,
+    member_id_number_snapshot VARCHAR(100),
+    farm_location_snapshot TEXT,
+    amount_paid NUMERIC DEFAULT 0,
+    date_paid VARCHAR(50),
+    is_paid BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (year, member_id)
+  );`,
+  `INSERT INTO membership_year_roster(
+     year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid
+   )
+   SELECT
+     s.year,
+     elem->>'memberId',
+     elem->>'name',
+     NULLIF(elem->>'memberIdNumber', ''),
+     elem->>'farmLocation',
+     CASE WHEN COALESCE(elem->>'amountPaid', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (elem->>'amountPaid')::numeric ELSE 0 END,
+     NULLIF(elem->>'datePaid', ''),
+     TRUE
+   FROM membership_year_snapshots s
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(s.listed_members) = 'array' THEN s.listed_members ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE jsonb_typeof(elem) = 'object' AND COALESCE(elem->>'memberId', '') <> ''
+   ON CONFLICT (year, member_id) DO NOTHING;`,
+  `INSERT INTO membership_year_roster(year, member_id, is_paid)
+   SELECT
+     s.year,
+     trim(both '"' FROM elem::text),
+     FALSE
+   FROM membership_year_snapshots s
+   CROSS JOIN LATERAL jsonb_array_elements(
+     CASE WHEN jsonb_typeof(s.unpaid_member_ids) = 'array' THEN s.unpaid_member_ids ELSE '[]'::jsonb END
+   ) AS arr(elem)
+   WHERE trim(both '"' FROM elem::text) <> ''
+   ON CONFLICT (year, member_id) DO NOTHING;`,
+  // 4. IGP Projects, Closed Years, Egg Harvest Grades & Product Grade Prices (3NF)
+  `CREATE TABLE IF NOT EXISTS igp_projects(
+    id VARCHAR(100) PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    project_type VARCHAR(50) NOT NULL DEFAULT 'other',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
+  );`,
+  `CREATE TABLE IF NOT EXISTS igp_closed_years(
+    year INTEGER PRIMARY KEY
+  );`,
+  `INSERT INTO igp_projects(id, name, project_type, is_active)
+   SELECT DISTINCT
+     'igp-' || left(COALESCE(NULLIF(trim(both '-' FROM regexp_replace(lower(trim(p_name)), '[^a-z0-9]+', '-', 'g')), ''), 'project'), 88),
+     trim(p_name),
+     CASE
+       WHEN lower(p_name) ~ '(poultry|rtl|manok|chicken|egg|layer)' THEN 'poultry'
+       WHEN lower(p_name) ~ '(swine|hog|baboy)' THEN 'swine'
+       WHEN lower(p_name) ~ '(cattle|baka)' THEN 'cattle'
+       WHEN lower(p_name) ~ '(goat|kanding|sheep|duck|itik|pato|carabao|kalabaw|rabbit|livestock|animal|broiler|quail|turkey|tilapia|fish)' THEN 'livestock'
+       WHEN lower(p_name) ~ '(rental|lingkoranan|sako)' THEN 'rental'
+       WHEN lower(p_name) ~ '(corn|rice|palay|vegetable|crop|coconut|banana|coffee|cacao|cassava|ginger|farm)' THEN 'crop'
+       ELSE 'other'
+     END,
+     TRUE
+   FROM (
+     SELECT unnest(COALESCE(produces, ARRAY[]::TEXT[])) AS p_name FROM afa_igp
+     UNION SELECT produce FROM afa_igp_livestocks
+     UNION SELECT produce FROM afa_igp_expenses
+     UNION SELECT produce FROM afa_igp_sales
+     UNION SELECT produce FROM afa_igp_harvests
+     UNION SELECT produce FROM afa_igp_mortalities
+   ) AS all_projects
+   WHERE p_name IS NOT NULL AND trim(p_name) <> ''
+   ON CONFLICT DO NOTHING;`,
+  `INSERT INTO igp_closed_years(year)
+   SELECT DISTINCT y
+   FROM afa_igp, unnest(COALESCE(closed_years, ARRAY[]::INT[])) AS y
+   WHERE y IS NOT NULL
+   ON CONFLICT (year) DO NOTHING;`,
+  `ALTER TABLE afa_igp_livestocks ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS fund_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS egg_grade_code VARCHAR(30);`,
+  `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `ALTER TABLE afa_igp_mortalities ADD COLUMN IF NOT EXISTS project_id VARCHAR(100);`,
+  `UPDATE afa_igp_livestocks t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_expenses t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_sales t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_harvests t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_mortalities t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `UPDATE afa_igp_expenses t
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE t.fund_id IS NULL AND t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+     AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)));`,
+  `UPDATE afa_igp_sales t
+   SET fund_id = f.id
+   FROM organization_funds f
+   WHERE t.fund_id IS NULL AND t.fund_source IS NOT NULL AND trim(t.fund_source) <> ''
+     AND (lower(trim(t.fund_source)) = lower(trim(f.id)) OR lower(trim(t.fund_source)) = lower(trim(f.code)) OR lower(trim(t.fund_source)) = lower(trim(f.name)));`,
+  `UPDATE afa_igp_sales t
+   SET egg_grade_code = g.code
+   FROM egg_grades g
+   WHERE t.egg_grade_code IS NULL AND t.egg_size IS NOT NULL
+     AND (lower(trim(t.egg_size)) = lower(g.label) OR lower(trim(t.egg_size)) = lower(g.short_label) OR lower(trim(t.egg_size)) = g.code);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_livestocks_project_id_fkey' AND conrelid = 'afa_igp_livestocks'::regclass) THEN
+       ALTER TABLE afa_igp_livestocks ADD CONSTRAINT afa_igp_livestocks_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_expenses_project_id_fkey' AND conrelid = 'afa_igp_expenses'::regclass) THEN
+       ALTER TABLE afa_igp_expenses ADD CONSTRAINT afa_igp_expenses_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_expenses_fund_id_fkey' AND conrelid = 'afa_igp_expenses'::regclass) THEN
+       ALTER TABLE afa_igp_expenses ADD CONSTRAINT afa_igp_expenses_fund_id_fkey FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_project_id_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_fund_id_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_fund_id_fkey FOREIGN KEY (fund_id) REFERENCES organization_funds(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_sales_egg_grade_code_fkey' AND conrelid = 'afa_igp_sales'::regclass) THEN
+       ALTER TABLE afa_igp_sales ADD CONSTRAINT afa_igp_sales_egg_grade_code_fkey FOREIGN KEY (egg_grade_code) REFERENCES egg_grades(code) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_harvests_project_id_fkey' AND conrelid = 'afa_igp_harvests'::regclass) THEN
+       ALTER TABLE afa_igp_harvests ADD CONSTRAINT afa_igp_harvests_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'afa_igp_mortalities_project_id_fkey' AND conrelid = 'afa_igp_mortalities'::regclass) THEN
+       ALTER TABLE afa_igp_mortalities ADD CONSTRAINT afa_igp_mortalities_project_id_fkey FOREIGN KEY (project_id) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE TABLE IF NOT EXISTS igp_project_handlers(
+    id VARCHAR(100) PRIMARY KEY,
+    project_id VARCHAR(100) REFERENCES igp_projects(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
+    produce TEXT NOT NULL,
+    member_id VARCHAR(100) NOT NULL REFERENCES members(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    member_name TEXT NOT NULL,
+    role_label VARCHAR(80),
+    assigned_date VARCHAR(50),
+    status VARCHAR(30) NOT NULL DEFAULT 'Active',
+    assigned_by TEXT,
+    notes TEXT
+  );`,
+  `CREATE INDEX IF NOT EXISTS igp_project_handlers_project_id_idx ON igp_project_handlers(project_id);`,
+  `CREATE INDEX IF NOT EXISTS igp_project_handlers_member_id_idx ON igp_project_handlers(member_id);`,
+  `UPDATE igp_project_handlers t SET project_id = p.id FROM igp_projects p WHERE t.project_id IS NULL AND lower(trim(t.produce)) = lower(trim(p.name));`,
+  `CREATE TABLE IF NOT EXISTS afa_igp_harvest_grades(
+    harvest_id VARCHAR(100) NOT NULL REFERENCES afa_igp_harvests(id) ON DELETE CASCADE,
+    grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (harvest_id, grade_code)
+  );`,
+  `INSERT INTO afa_igp_harvest_grades(harvest_id, grade_code, quantity)
+   SELECT h.id, v.grade_code, v.qty
+   FROM afa_igp_harvests h
+   CROSS JOIN LATERAL (
+     VALUES
+       ('small', COALESCE(h.small_count, 0)),
+       ('medium', COALESCE(h.medium_count, 0)),
+       ('large', COALESCE(h.large_count, 0)),
+       ('xl', COALESCE(h.xl_count, 0)),
+       ('jumbo', COALESCE(h.jumbo_count, 0)),
+       ('cracked', COALESCE(h.cracked_count, 0))
+   ) AS v(grade_code, qty)
+   WHERE v.qty > 0
+   ON CONFLICT (harvest_id, grade_code) DO NOTHING;`,
+  `CREATE TABLE IF NOT EXISTS product_grade_prices(
+    product_id VARCHAR(100) NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    grade_code VARCHAR(30) NOT NULL REFERENCES egg_grades(code),
+    price NUMERIC NOT NULL,
+    PRIMARY KEY (product_id, grade_code)
+  );`,
+  `INSERT INTO product_grade_prices(product_id, grade_code, price)
+   SELECT p.id, v.grade_code, v.grade_price
+   FROM products p
+   CROSS JOIN LATERAL (
+     VALUES
+       ('small', p.small_price),
+       ('medium', p.medium_price),
+       ('large', p.large_price),
+       ('xl', p.xl_price),
+       ('jumbo', p.jumbo_price),
+       ('cracked', p.cracked_price)
+   ) AS v(grade_code, grade_price)
+   WHERE v.grade_price IS NOT NULL AND v.grade_price > 0
+   ON CONFLICT (product_id, grade_code) DO NOTHING;`,
+  `ALTER TABLE products ADD COLUMN IF NOT EXISTS seller_member_id VARCHAR(100);`,
+  `UPDATE products p
+   SET seller_member_id = m.id
+   FROM members m
+   WHERE p.seller_member_id IS NULL
+     AND p.farmer_name IS NOT NULL AND trim(p.farmer_name) <> ''
+     AND lower(trim(p.farmer_name)) = lower(trim(m.name));`,
+  `UPDATE products p
+   SET seller_member_id = NULL
+   WHERE p.seller_member_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.id = p.seller_member_id);`,
+  `DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'products_seller_member_id_fkey' AND conrelid = 'products'::regclass
+     ) THEN
+       ALTER TABLE products
+         ADD CONSTRAINT products_seller_member_id_fkey
+         FOREIGN KEY (seller_member_id) REFERENCES members(id) ON DELETE SET NULL
+         DEFERRABLE INITIALLY DEFERRED NOT VALID;
+     END IF;
+   END $$;`,
+  `CREATE INDEX IF NOT EXISTS products_seller_member_id_idx ON products(seller_member_id);`,
+  // 5. Derived SQL Views (live fund custody balances & livestock headcounts; security_invoker = true for RLS compliance)
+  `CREATE OR REPLACE VIEW v_organization_fund_balances WITH (security_invoker = true) AS
+   WITH openings AS (
+     SELECT
+       fund_id,
+       COALESCE(SUM(CASE WHEN channel_code = 'fcct' THEN opening_amount ELSE 0 END), 0) AS initial_fcct,
+       COALESCE(SUM(CASE WHEN channel_code = 'cash' THEN opening_amount ELSE 0 END), 0) AS initial_cash,
+       COALESCE(SUM(CASE WHEN channel_code = 'collectibles' THEN opening_amount ELSE 0 END), 0) AS initial_collectibles
+     FROM organization_fund_openings
+     GROUP BY fund_id
+   ),
+   tx_deltas AS (
+     SELECT
+       fund_id,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'fcct' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_fcct,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'cash' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_cash,
+       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(lower(trim(fund_channel)), ''), 'cash') = 'collectibles' THEN CASE WHEN lower(trim(type)) = 'income' THEN amount ELSE -amount END ELSE 0 END), 0) AS delta_collectibles
+     FROM financial_transactions
+     WHERE fund_id IS NOT NULL
+     GROUP BY fund_id
+   )
+   SELECT
+     f.id AS fund_id,
+     f.name,
+     f.code,
+     COALESCE(o.initial_fcct, 0) AS initial_fcct,
+     COALESCE(o.initial_cash, 0) AS initial_cash,
+     COALESCE(o.initial_collectibles, 0) AS initial_collectibles,
+     (COALESCE(o.initial_fcct, 0) + COALESCE(o.initial_cash, 0) + COALESCE(o.initial_collectibles, 0)) AS initial_fund,
+     (COALESCE(o.initial_fcct, 0) + COALESCE(t.delta_fcct, 0)) AS savings_deposit_fcct,
+     (COALESCE(o.initial_cash, 0) + COALESCE(t.delta_cash, 0)) AS cash_on_hand,
+     (COALESCE(o.initial_collectibles, 0) + COALESCE(t.delta_collectibles, 0)) AS collectibles,
+     (
+       COALESCE(o.initial_fcct, 0) + COALESCE(o.initial_cash, 0) + COALESCE(o.initial_collectibles, 0) +
+       COALESCE(t.delta_fcct, 0) + COALESCE(t.delta_cash, 0) + COALESCE(t.delta_collectibles, 0)
+     ) AS current_balance
+   FROM organization_funds f
+   LEFT JOIN openings o ON o.fund_id = f.id
+   LEFT JOIN tx_deltas t ON t.fund_id = f.id;`,
+  `CREATE OR REPLACE VIEW v_igp_livestock_headcounts WITH (security_invoker = true) AS
+   WITH purchases AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, FLOOR(COALESCE(quantity, 0)))), 0)::integer AS purchased
+     FROM afa_igp_expenses
+     WHERE lower(COALESCE(category, '')) ~ '(piglet|stock|calve|cattle|pullet|rtl|bird|chick|livestock|goat|duck)'
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   ),
+   sold AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, FLOOR(COALESCE(quantity, 0)))), 0)::integer AS sold_qty
+     FROM afa_igp_sales
+     WHERE lower(COALESCE(stage, '')) NOT LIKE 'egg%'
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   ),
+   deaths AS (
+     SELECT
+       project_id,
+       produce,
+       COALESCE(NULLIF(trim(stage), ''), 'General') AS stage,
+       COALESCE(SUM(GREATEST(0, COALESCE(quantity, 0))), 0)::integer AS died_qty
+     FROM afa_igp_mortalities
+     GROUP BY project_id, produce, COALESCE(NULLIF(trim(stage), ''), 'General')
+   )
+   SELECT
+     COALESCE(p.project_id, s.project_id, d.project_id) AS project_id,
+     COALESCE(p.produce, s.produce, d.produce) AS produce,
+     COALESCE(p.stage, s.stage, d.stage) AS stage,
+     COALESCE(p.purchased, 0) AS purchased,
+     COALESCE(s.sold_qty, 0) AS sold,
+     COALESCE(d.died_qty, 0) AS died,
+     GREATEST(0, COALESCE(p.purchased, 0) - COALESCE(s.sold_qty, 0) - COALESCE(d.died_qty, 0)) AS head_count
+   FROM purchases p
+   FULL OUTER JOIN sold s
+     ON COALESCE(p.project_id, p.produce) = COALESCE(s.project_id, s.produce) AND p.stage = s.stage
+   FULL OUTER JOIN deaths d
+     ON COALESCE(p.project_id, s.project_id, p.produce, s.produce) = COALESCE(d.project_id, d.produce)
+    AND COALESCE(p.stage, s.stage) = d.stage;`,
+  // 6. Supabase PostgREST security hardening: enable RLS on normalized tables and
+  // revoke Data API access from `anon` / `authenticated` (all app access goes through Vercel backend)
+  `DO $$
+   DECLARE
+     r TEXT;
+     t TEXT;
+   BEGIN
+     FOREACH t IN ARRAY ARRAY[
+       'schema_meta', 'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+       'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
+       'organization_fund_openings', 'financial_audit_receipts',
+       'financial_audit_checklist_items', 'membership_year_roster',
+       'igp_projects', 'igp_closed_years', 'igp_project_handlers', 'afa_igp_harvest_grades',
+       'product_grade_prices', 'afa_igp_mortalities'
+     ] LOOP
+       IF to_regclass('public.' || t) IS NOT NULL THEN
+         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+       END IF;
+     END LOOP;
+
+     FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+         FOREACH t IN ARRAY ARRAY[
+           'schema_meta', 'fund_channels', 'egg_grades', 'member_crops', 'member_affiliations',
+           'user_password_history', 'meeting_attendance', 'delegation_request_scopes',
+           'organization_fund_openings', 'financial_audit_receipts',
+           'financial_audit_checklist_items', 'membership_year_roster',
+           'igp_projects', 'igp_closed_years', 'igp_project_handlers', 'afa_igp_harvest_grades',
+           'product_grade_prices', 'afa_igp_mortalities',
+           'v_organization_fund_balances', 'v_igp_livestock_headcounts'
+         ] LOOP
+           IF to_regclass('public.' || t) IS NOT NULL THEN
+             EXECUTE format('REVOKE ALL ON public.%I FROM %I', t, r);
+           END IF;
+         END LOOP;
+       END IF;
+     END LOOP;
+   END $$;`
+];
+var CURRENT_SCHEMA_VERSION = "2026-12-04-security-hardening-v8";
+var SCHEMA_INIT_LOCK_KEY = "afa_fams_schema_init_v1";
+function joinSqlBatch(statements) {
+  return statements.map((s) => s.trim()).filter(Boolean).map((s) => s.endsWith(";") ? s : `${s};`).join("\n");
+}
+async function readCurrentSchemaVersion(queryFn, options = {}) {
+  try {
+    if (options.insideTransaction) {
+      const existsRes = await queryFn("SELECT to_regclass('public.schema_meta') AS tbl");
+      if (!existsRes?.rows?.[0]?.tbl) return null;
+    }
+    const versionRes = await queryFn(
+      "SELECT value FROM schema_meta WHERE key = 'schema_version' LIMIT 1"
+    );
+    const val = versionRes?.rows?.[0]?.value;
+    return typeof val === "string" ? val : null;
+  } catch {
+    return null;
+  }
+}
+async function runSchemaMigrations(client, options = {}) {
+  const legacyStatements = [
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS membership_paid_through INTEGER;`,
     `ALTER TABLE members ADD COLUMN IF NOT EXISTS inactive_reason TEXT;`,
@@ -122,38 +969,6 @@ async function runSchemaMigrations(client) {
          OR trim(inactive_reason) = ''
          OR inactive_reason IN ('Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee')
        );`,
-    `UPDATE users u
-       SET status = 'Active',
-           is_approved = TRUE,
-           member_id_number = COALESCE(NULLIF(m.member_id_number, ''), u.member_id_number)
-      FROM members m
-     WHERE lower(replace(u.role, ' ', '_')) = 'member'
-       AND (u.id = m.id OR lower(trim(u.name)) = lower(trim(m.name)))
-       AND m.status = 'Active'
-       AND m.member_id_number IS NOT NULL
-       AND trim(m.member_id_number) <> '';`,
-    `CREATE TABLE IF NOT EXISTS pending_members(
-      id VARCHAR(100) PRIMARY KEY,
-      name TEXT NOT NULL,
-      username VARCHAR(100),
-      farm_location TEXT,
-      primary_crops TEXT[],
-      contact_number VARCHAR(50),
-      joined_date VARCHAR(50),
-      rsbsa_number VARCHAR(100),
-      is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-      avatar_url TEXT,
-      gender VARCHAR(20),
-      birth_date VARCHAR(50),
-      affiliations JSONB DEFAULT '[]'::jsonb,
-      registration_status VARCHAR(80) DEFAULT 'Pending Secretary Approval',
-      approved_by_secretary TEXT,
-      approved_by_secretary_date VARCHAR(50)
-    );`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS member_id_number VARCHAR(100);`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS rsbsa_number VARCHAR(100);`,
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_rsbsa_registered BOOLEAN DEFAULT FALSE;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_history JSONB DEFAULT '[]'::jsonb;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;`,
@@ -165,11 +980,13 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_totp_secret TEXT;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT;`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;`,
     `UPDATE users SET mfa_enabled = TRUE WHERE lower(replace(role, ' ', '_')) = 'president' AND mfa_enabled = FALSE;`,
     `CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
       ON users (lower(replace(role, ' ', '_')))
       WHERE lower(replace(role, ' ', '_')) NOT IN ('member', 'board_member');`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_source TEXT;`,
+    `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash';`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS activity_id VARCHAR(100);`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS meeting_id VARCHAR(100);`,
     `ALTER TABLE financial_transactions ADD COLUMN IF NOT EXISTS audited_status VARCHAR(50) DEFAULT 'Unaudited';`,
@@ -187,6 +1004,9 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approved_by TEXT;`,
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approved_date VARCHAR(50);`,
     `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS approval_remarks TEXT;`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50);`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS archived_by TEXT;`,
     `CREATE TABLE IF NOT EXISTS afa_igp (id VARCHAR(100) PRIMARY KEY, produces TEXT[], closed_years INT[]);`,
     `CREATE TABLE IF NOT EXISTS afa_igp_livestocks (
       produce TEXT NOT NULL,
@@ -364,6 +1184,7 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS amount NUMERIC; `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS recorded_by TEXT; `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_source TEXT; `,
+    `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30); `,
     `ALTER TABLE afa_igp_expenses ADD COLUMN IF NOT EXISTS stage TEXT; `,
     `DO $$
   BEGIN
@@ -403,6 +1224,7 @@ async function runSchemaMigrations(client) {
   ); `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS stage TEXT; `,
     `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS quantity NUMERIC NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_sales ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30); `,
     `DO $$
   BEGIN
         IF EXISTS(
@@ -606,6 +1428,17 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS large_count INTEGER NOT NULL DEFAULT 0; `,
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS xl_count INTEGER NOT NULL DEFAULT 0; `,
     `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS jumbo_count INTEGER NOT NULL DEFAULT 0; `,
+    `ALTER TABLE afa_igp_harvests ADD COLUMN IF NOT EXISTS cracked_count INTEGER NOT NULL DEFAULT 0; `,
+    `CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
+    id VARCHAR(100) PRIMARY KEY,
+    produce TEXT NOT NULL,
+    stage TEXT,
+    date VARCHAR(50),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    cause TEXT,
+    notes TEXT,
+    recorded_by TEXT
+  ); `,
     `DO $$
       BEGIN
         IF EXISTS (
@@ -812,6 +1645,7 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS large_price NUMERIC; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS xl_price NUMERIC; `,
     `ALTER TABLE products ADD COLUMN IF NOT EXISTS jumbo_price NUMERIC; `,
+    `ALTER TABLE products ADD COLUMN IF NOT EXISTS cracked_price NUMERIC; `,
     `DO $$
       BEGIN
         IF EXISTS (
@@ -851,6 +1685,12 @@ async function runSchemaMigrations(client) {
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS category TEXT; `,
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS source_origin TEXT; `,
     `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_fcct NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_cash NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS initial_collectibles NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS savings_deposit_fcct NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC; `,
+    `ALTER TABLE organization_funds ADD COLUMN IF NOT EXISTS collectibles NUMERIC; `,
     // Legacy databases still carry allocated_amount; newer ones only have initial_fund.
     // Guard the backfill so a missing legacy column cannot fail the whole migration.
     `DO $$
@@ -933,39 +1773,30 @@ async function runSchemaMigrations(client) {
             RAISE NOTICE 'Preserving non-empty legacy sync_queue table';
           END IF;
         END IF;
-      END $$; `,
-    // Clean up any pending_members row whose applicant has already been confirmed into `members`.
-    `DELETE FROM pending_members pm
-     WHERE EXISTS (
-       SELECT 1 FROM members m
-       WHERE m.id = pm.id
-          OR lower(trim(m.name)) = lower(trim(pm.name))
-     );`,
-    // Clean up orphaned plain Member accounts in `users` whose corresponding member
-    // or pending_member record was already deleted earlier.
-    `DELETE FROM users u
-     WHERE lower(replace(u.role, ' ', '_')) = 'member'
-       AND NOT EXISTS (
-         SELECT 1 FROM members m
-         WHERE m.id = u.id
-            OR (u.member_id_number IS NOT NULL AND u.member_id_number <> '' AND m.member_id_number = u.member_id_number)
-            OR lower(trim(m.name)) = lower(trim(u.name))
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM pending_members pm
-         WHERE pm.id = u.id
-            OR (pm.username IS NOT NULL AND pm.username <> '' AND lower(trim(pm.username)) = lower(trim(u.username)))
-            OR lower(trim(pm.name)) = lower(trim(u.name))
-       );`
+      END $$; `
+  ];
+  const batches = [
+    { label: "legacy migrations", list: legacyStatements },
+    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS }
   ];
   const failures = [];
-  for (const stmt of statements) {
+  for (const batch of batches) {
     try {
-      await client.query(stmt);
-    } catch (error) {
-      const message = error?.message || String(error);
-      failures.push({ statement: stmt, error: message });
-      console.error("[Schema Migration Failure]:", message, "\nStatement:", stmt);
+      await client.query(joinSqlBatch(batch.list));
+    } catch (batchErr) {
+      if (options.failFast) {
+        console.error(`[Schema Migration Failure] (${batch.label}):`, batchErr?.message || batchErr);
+        throw batchErr;
+      }
+      for (const stmt of batch.list) {
+        try {
+          await client.query(stmt);
+        } catch (error) {
+          const message = error?.message || String(error);
+          failures.push({ statement: stmt, error: message });
+          console.error("[Schema Migration Failure]:", message, "\nStatement:", stmt);
+        }
+      }
     }
   }
   if (failures.length > 0) {
@@ -974,44 +1805,22 @@ async function runSchemaMigrations(client) {
 ${details} `);
   }
 }
-async function initDatabaseSchema(pool) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS users(
-    id VARCHAR(100) PRIMARY KEY,
-    username VARCHAR(100) UNIQUE NOT NULL,
-    password VARCHAR(255) NOT NULL,
-    name TEXT NOT NULL,
-    role VARCHAR(50) NOT NULL,
-    is_approved BOOLEAN DEFAULT TRUE,
-    joined_date VARCHAR(50),
-    farm_location TEXT,
-    primary_crops TEXT[],
-    contact_number VARCHAR(50),
-    status VARCHAR(50),
-    avatar_url TEXT,
-    member_id_number VARCHAR(100),
-    rsbsa_number VARCHAR(100),
-    is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-    password_history JSONB DEFAULT '[]':: jsonb,
-    password_changed_at TIMESTAMPTZ,
-    must_change_password BOOLEAN DEFAULT FALSE,
-    failed_login_attempts INTEGER DEFAULT 0,
-    locked_until TIMESTAMPTZ,
-    total_failed_logins INTEGER DEFAULT 0,
-    reset_requested BOOLEAN DEFAULT FALSE
-    , totp_secret TEXT
-    , pending_totp_secret TEXT
-    , mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE
-    , totp_last_used_step BIGINT
+async function initDatabaseSchemaOnClient(realClient, options = { includeNormalized: true }) {
+  const ddlBatch = [];
+  const client = {
+    query: async (sql) => {
+      ddlBatch.push(sql);
+      return { rows: [], rowCount: 0 };
+    }
+  };
+  await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_meta(
+    key VARCHAR(100) PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
   `);
-    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
-      ON users(lower(replace(role, ' ', '_')))
-      WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS members(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1021,34 +1830,45 @@ async function initDatabaseSchema(pool) {
     status VARCHAR(50) DEFAULT 'Active',
     joined_date VARCHAR(50),
     member_id_number VARCHAR(100),
-    rsbsa_number VARCHAR(100),
-    is_rsbsa_registered BOOLEAN DEFAULT FALSE,
-    avatar_url TEXT,
-    gender VARCHAR(20),
-    birth_date VARCHAR(50)
-  );
-  `);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS pending_members(
-    id VARCHAR(100) PRIMARY KEY,
-    name TEXT NOT NULL,
-    username VARCHAR(100),
-    farm_location TEXT,
-    primary_crops TEXT[],
-    contact_number VARCHAR(50),
-    joined_date VARCHAR(50),
+    membership_paid_through INTEGER,
+    inactive_reason TEXT,
     rsbsa_number VARCHAR(100),
     is_rsbsa_registered BOOLEAN DEFAULT FALSE,
     avatar_url TEXT,
     gender VARCHAR(20),
     birth_date VARCHAR(50),
     affiliations JSONB DEFAULT '[]'::jsonb,
-    registration_status VARCHAR(80) DEFAULT 'Pending Secretary Approval',
+    registration_status VARCHAR(80) NOT NULL DEFAULT 'Confirmed',
     approved_by_secretary TEXT,
     approved_by_secretary_date VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
+      CREATE TABLE IF NOT EXISTS users(
+    id VARCHAR(100) PRIMARY KEY,
+    member_id VARCHAR(100) REFERENCES members(id) ON DELETE SET NULL,
+    username VARCHAR(100) UNIQUE NOT NULL,
+    password VARCHAR(255) NOT NULL,
+    role VARCHAR(50) NOT NULL,
+    is_approved BOOLEAN DEFAULT TRUE,
+    password_history JSONB DEFAULT '[]':: jsonb,
+    password_changed_at TIMESTAMPTZ,
+    must_change_password BOOLEAN DEFAULT FALSE,
+    failed_login_attempts INTEGER DEFAULT 0,
+    locked_until TIMESTAMPTZ,
+    total_failed_logins INTEGER DEFAULT 0,
+    reset_requested BOOLEAN DEFAULT FALSE,
+    totp_secret TEXT,
+    pending_totp_secret TEXT,
+    mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    totp_last_used_step BIGINT,
+    session_version INTEGER NOT NULL DEFAULT 0
+  );
+  `);
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_unique_named_role_idx
+      ON users(lower(replace(role, ' ', '_')))
+      WHERE lower(replace(role, ' ', '_')) NOT IN('member', 'board_member'); `);
+  await client.query(`
       CREATE TABLE IF NOT EXISTS meetings(
     id VARCHAR(100) PRIMARY KEY,
     title TEXT NOT NULL,
@@ -1065,7 +1885,7 @@ async function initDatabaseSchema(pool) {
     approval_remarks TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS resolutions(
     id VARCHAR(100) PRIMARY KEY,
     resolution_number VARCHAR(100) NOT NULL,
@@ -1080,7 +1900,7 @@ async function initDatabaseSchema(pool) {
     status VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS financial_transactions(
     id VARCHAR(100) PRIMARY KEY,
     type VARCHAR(50) NOT NULL,
@@ -1099,14 +1919,15 @@ async function initDatabaseSchema(pool) {
     audit_notes TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE financial_transactions
+        ADD COLUMN IF NOT EXISTS fund_channel VARCHAR(30) DEFAULT 'cash',
         ADD COLUMN IF NOT EXISTS president_approval_status VARCHAR(50),
     ADD COLUMN IF NOT EXISTS president_approved_by TEXT,
       ADD COLUMN IF NOT EXISTS president_approved_date VARCHAR(50),
         ADD COLUMN IF NOT EXISTS president_approval_remarks TEXT;
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS announcements(
     id VARCHAR(100) PRIMARY KEY,
     title TEXT NOT NULL,
@@ -1114,10 +1935,19 @@ async function initDatabaseSchema(pool) {
     content TEXT,
     date_posted VARCHAR(50),
     priority VARCHAR(50),
-    posted_by TEXT
+    posted_by TEXT,
+    is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+    archived_date VARCHAR(50),
+    archived_by TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
+      ALTER TABLE announcements
+        ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS archived_by TEXT;
+    `);
+  await client.query(`
       CREATE TABLE IF NOT EXISTS system_logs(
     id VARCHAR(100) PRIMARY KEY,
     timestamp VARCHAR(100),
@@ -1130,14 +1960,14 @@ async function initDatabaseSchema(pool) {
     previous_hash TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp (
         id VARCHAR(100) PRIMARY KEY,
         produces TEXT[],
         closed_years INT[]
       );
     `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_livestocks (
         produce TEXT NOT NULL,
         stage TEXT NOT NULL,
@@ -1145,7 +1975,7 @@ async function initDatabaseSchema(pool) {
         PRIMARY KEY (produce, stage)
       );
     `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_expenses(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT NOT NULL,
@@ -1160,8 +1990,8 @@ async function initDatabaseSchema(pool) {
     stage TEXT
   );
   `);
-    await client.query("CREATE INDEX IF NOT EXISTS afa_igp_expenses_produce_idx ON afa_igp_expenses (produce);");
-    await client.query(`
+  await client.query("CREATE INDEX IF NOT EXISTS afa_igp_expenses_produce_idx ON afa_igp_expenses (produce);");
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_harvests(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT,
@@ -1174,6 +2004,7 @@ async function initDatabaseSchema(pool) {
     large_count INTEGER NOT NULL DEFAULT 0,
     xl_count INTEGER NOT NULL DEFAULT 0,
     jumbo_count INTEGER NOT NULL DEFAULT 0,
+    cracked_count INTEGER NOT NULL DEFAULT 0,
     notes TEXT,
     status VARCHAR(50) NOT NULL DEFAULT 'Pending Audit',
     audited_by TEXT,
@@ -1184,7 +2015,19 @@ async function initDatabaseSchema(pool) {
     signature_remarks TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
+      CREATE TABLE IF NOT EXISTS afa_igp_mortalities(
+    id VARCHAR(100) PRIMARY KEY,
+    produce TEXT NOT NULL,
+    stage TEXT,
+    date VARCHAR(50),
+    quantity INTEGER NOT NULL DEFAULT 0,
+    cause TEXT,
+    notes TEXT,
+    recorded_by TEXT
+  );
+  `);
+  await client.query(`
       CREATE TABLE IF NOT EXISTS afa_igp_sales(
     id VARCHAR(100) PRIMARY KEY,
     produce TEXT NOT NULL,
@@ -1198,7 +2041,7 @@ async function initDatabaseSchema(pool) {
     notes TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS products(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1212,6 +2055,7 @@ async function initDatabaseSchema(pool) {
     large_price NUMERIC,
     xl_price NUMERIC,
     jumbo_price NUMERIC,
+    cracked_price NUMERIC,
     quantity_available VARCHAR(100),
     stock_status VARCHAR(50),
     farmer_name TEXT,
@@ -1225,7 +2069,7 @@ async function initDatabaseSchema(pool) {
     date_updated VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS inventory(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1242,7 +2086,7 @@ async function initDatabaseSchema(pool) {
     last_updated VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE inventory
         ADD COLUMN IF NOT EXISTS damaged_quantity INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS lost_quantity INTEGER DEFAULT 0,
@@ -1253,7 +2097,7 @@ async function initDatabaseSchema(pool) {
         ADD COLUMN IF NOT EXISTS activity_id VARCHAR(100),
         ADD COLUMN IF NOT EXISTS meeting_id VARCHAR(100);
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS activities(
     id VARCHAR(100) PRIMARY KEY,
     title TEXT NOT NULL,
@@ -1274,7 +2118,7 @@ async function initDatabaseSchema(pool) {
     image_url TEXT
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS financial_audits(
     id VARCHAR(100) PRIMARY KEY,
     transaction_id VARCHAR(100) NOT NULL UNIQUE REFERENCES financial_transactions(id) ON DELETE CASCADE,
@@ -1298,7 +2142,7 @@ async function initDatabaseSchema(pool) {
     checklist JSONB
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS achievements(
     id VARCHAR(100) PRIMARY KEY,
     year VARCHAR(20) NOT NULL,
@@ -1308,7 +2152,7 @@ async function initDatabaseSchema(pool) {
     icon VARCHAR(50) NOT NULL DEFAULT 'Trophy'
   );
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS organization_funds(
     id VARCHAR(100) PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1320,13 +2164,19 @@ async function initDatabaseSchema(pool) {
     last_updated VARCHAR(50)
   );
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE organization_funds
         ADD COLUMN IF NOT EXISTS category TEXT,
     ADD COLUMN IF NOT EXISTS source_origin TEXT,
-      ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0;
+      ADD COLUMN IF NOT EXISTS initial_fund NUMERIC DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS initial_fcct NUMERIC,
+      ADD COLUMN IF NOT EXISTS initial_cash NUMERIC,
+      ADD COLUMN IF NOT EXISTS initial_collectibles NUMERIC,
+      ADD COLUMN IF NOT EXISTS savings_deposit_fcct NUMERIC,
+      ADD COLUMN IF NOT EXISTS cash_on_hand NUMERIC,
+      ADD COLUMN IF NOT EXISTS collectibles NUMERIC;
   `);
-    await client.query(`
+  await client.query(`
       DO $$
   BEGIN
         IF EXISTS(SELECT 1 FROM information_schema.columns
@@ -1336,12 +2186,12 @@ async function initDatabaseSchema(pool) {
         END IF;
       END $$;
   `);
-    await client.query(`
+  await client.query(`
       ALTER TABLE organization_funds
         DROP CONSTRAINT IF EXISTS organization_funds_code_key;
   `);
-    await client.query(`DROP TABLE IF EXISTS auditor_reports;`);
-    await client.query(`
+  await client.query(`DROP TABLE IF EXISTS auditor_reports;`);
+  await client.query(`
       CREATE TABLE IF NOT EXISTS delegation_requests(
     id VARCHAR(100) PRIMARY KEY,
     requested_by TEXT NOT NULL,
@@ -1356,8 +2206,8 @@ async function initDatabaseSchema(pool) {
     remarks TEXT
   );
   `);
-    await client.query(`ALTER TABLE delegation_requests ADD COLUMN IF NOT EXISTS scopes JSONB NOT NULL DEFAULT '[]':: jsonb`);
-    await client.query(`
+  await client.query(`ALTER TABLE delegation_requests ADD COLUMN IF NOT EXISTS scopes JSONB NOT NULL DEFAULT '[]':: jsonb`);
+  await client.query(`
       CREATE TABLE IF NOT EXISTS membership_payments(
     id VARCHAR(100) PRIMARY KEY,
     member_id VARCHAR(100) NOT NULL,
@@ -1382,7 +2232,7 @@ async function initDatabaseSchema(pool) {
       CREATE INDEX IF NOT EXISTS membership_payments_year_idx ON membership_payments(year);
       CREATE INDEX IF NOT EXISTS membership_payments_member_idx ON membership_payments(member_id);
   `);
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS membership_year_snapshots(
     year INTEGER PRIMARY KEY,
     closed_by TEXT,
@@ -1397,15 +2247,12 @@ async function initDatabaseSchema(pool) {
     remarks TEXT
   );
   `);
-    await client.query("COMMIT");
-    console.log("[DB DEBUG] Database schema initialized successfully");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    console.error("[DB DEBUG] Schema initialization failed:", err?.message || err);
-    throw err;
-  } finally {
-    client.release();
+  if (options.includeNormalized !== false) {
+    for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
+      await client.query(stmt);
+    }
   }
+  await realClient.query(joinSqlBatch(ddlBatch));
 }
 var schemaInitialized = false;
 var schemaInitInFlight = null;
@@ -1416,10 +2263,10 @@ var ENTITY_TABLE_MAP = {
   officers: "users",
   member: "members",
   members: "members",
-  pendingmember: "pending_members",
-  pendingmembers: "pending_members",
-  pending_member: "pending_members",
-  pending_members: "pending_members",
+  pendingmember: "members",
+  pendingmembers: "members",
+  pending_member: "members",
+  pending_members: "members",
   meeting: "meetings",
   meetings: "meetings",
   resolution: "resolutions",
@@ -1457,6 +2304,18 @@ var ENTITY_TABLE_MAP = {
   afa_igp: "afa_igp",
   afaigp: "afa_igp",
   igp: "afa_igp",
+  mortality: "afa_igp_mortalities",
+  mortalities: "afa_igp_mortalities",
+  mortalitylog: "afa_igp_mortalities",
+  mortalitylogs: "afa_igp_mortalities",
+  afa_igp_mortality: "afa_igp_mortalities",
+  afa_igp_mortalities: "afa_igp_mortalities",
+  handler: "igp_project_handlers",
+  handlers: "igp_project_handlers",
+  projecthandler: "igp_project_handlers",
+  projecthandlers: "igp_project_handlers",
+  igp_project_handler: "igp_project_handlers",
+  igp_project_handlers: "igp_project_handlers",
   systemlog: "system_logs",
   systemlogs: "system_logs",
   log: "system_logs",
@@ -1478,33 +2337,16 @@ async function deleteEntityFromPostgres(pool, entity, ids) {
   }
   const client = await pool.connect();
   try {
-    let deletedMemberIdNumbers = [];
-    let deletedMemberNames = [];
-    if (tableName === "members" || tableName === "pending_members") {
-      try {
-        const lookupCol = tableName === "members" ? "id, name, member_id_number" : "id, name";
-        const existing = await client.query(`SELECT ${lookupCol} FROM ${tableName} WHERE id = ANY($1)`, [idList]);
-        deletedMemberIdNumbers = existing.rows.map((r) => typeof r.member_id_number === "string" ? r.member_id_number.trim() : "").filter(Boolean);
-        deletedMemberNames = existing.rows.map((r) => typeof r.name === "string" ? r.name.trim().toLowerCase() : "").filter(Boolean);
-      } catch {
-      }
-    }
-    const res = await client.query(`DELETE FROM ${tableName} WHERE id = ANY($1)`, [idList]);
-    if (tableName === "members" || tableName === "pending_members") {
+    if (tableName === "members") {
       await client.query(
         `DELETE FROM users
          WHERE lower(replace(role, ' ', '_')) = 'member'
-           AND (
-             id = ANY($1)
-             OR (member_id_number IS NOT NULL AND member_id_number <> '' AND member_id_number = ANY($2))
-             OR (lower(trim(name)) = ANY($3))
-           )`,
-        [idList, deletedMemberIdNumbers, deletedMemberNames]
+           AND (id = ANY($1) OR member_id = ANY($1))`,
+        [idList]
       );
-      if (tableName === "members") {
-        await client.query("DELETE FROM membership_payments WHERE member_id = ANY($1)", [idList]);
-      }
+      await client.query("DELETE FROM membership_payments WHERE member_id = ANY($1)", [idList]);
     }
+    const res = await client.query(`DELETE FROM ${tableName} WHERE id = ANY($1)`, [idList]);
     console.log(`[DB DELETE] Removed ${res.rowCount || 0} record(s) from "${tableName}"(IDs: ${idList.join(", ")})`);
     return { success: true, deletedCount: res.rowCount || 0, entity, table: tableName };
   } finally {
@@ -1516,15 +2358,45 @@ async function ensureDatabaseSchema(pool) {
   if (schemaInitInFlight) return schemaInitInFlight;
   schemaInitInFlight = (async () => {
     try {
+      if (typeof pool?.query === "function") {
+        const currentVer = await readCurrentSchemaVersion((sql, values) => pool.query(sql, values));
+        if (currentVer === CURRENT_SCHEMA_VERSION) {
+          schemaInitialized = true;
+          return;
+        }
+      }
       console.log("[DB DEBUG] Ensuring all database tables exist...");
-      await initDatabaseSchema(pool);
       const client = await pool.connect();
       try {
-        await runSchemaMigrations(client);
+        await client.query("BEGIN");
+        await client.query("SET LOCAL statement_timeout = '30s'; SET LOCAL lock_timeout = '10s';");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [SCHEMA_INIT_LOCK_KEY]);
+        const lockedVer = await readCurrentSchemaVersion(
+          (sql, values) => client.query(sql, values),
+          { insideTransaction: true }
+        );
+        if (lockedVer === CURRENT_SCHEMA_VERSION) {
+          await client.query("COMMIT");
+          schemaInitialized = true;
+          return;
+        }
+        await initDatabaseSchemaOnClient(client, { includeNormalized: false });
+        await runSchemaMigrations(client, { failFast: true });
+        await client.query(
+          `INSERT INTO schema_meta(key, value, updated_at)
+           VALUES('schema_version', $1, NOW())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();`,
+          [CURRENT_SCHEMA_VERSION]
+        );
+        await client.query("COMMIT");
+        console.log("[DB DEBUG] Database schema initialized successfully");
+        schemaInitialized = true;
+      } catch (innerErr) {
+        await client.query("ROLLBACK").catch(() => void 0);
+        throw innerErr;
       } finally {
         client.release();
       }
-      schemaInitialized = true;
     } catch (err) {
       console.error("[DB DEBUG] ensureDatabaseSchema failed:", {
         message: err?.message,
@@ -1565,12 +2437,12 @@ function sendResponse(res, statusCode, data) {
   }
 }
 async function parseRequestBody(req) {
-  const maxBytes = 1024 * 1024;
+  const maxBytes = 4 * 1024 * 1024;
   if (req.body !== void 0 && req.body !== null) {
     const body = req.body;
     const byteLength = typeof body === "string" ? Buffer.byteLength(body, "utf8") : Buffer.byteLength(JSON.stringify(body), "utf8");
     if (byteLength > maxBytes) {
-      const error = new Error("Request body exceeds the 1 MiB limit.");
+      const error = new Error("Request body exceeds the 4 MiB limit.");
       error.statusCode = 413;
       throw error;
     }
@@ -1593,7 +2465,7 @@ async function parseRequestBody(req) {
       size += Buffer.byteLength(text, "utf8");
       if (size > maxBytes) {
         settled = true;
-        const error = new Error("Request body exceeds the 1 MiB limit.");
+        const error = new Error("Request body exceeds the 4 MiB limit.");
         error.statusCode = 413;
         reject(error);
         req.destroy(error);
@@ -1630,6 +2502,7 @@ var LOCKOUT_DURATION_MS = 15 * 60 * 1e3;
 // src/api/auth.ts
 var SESSION_COOKIE = "fams_session";
 var SESSION_SECONDS = 8 * 60 * 60;
+var MAX_SESSION_LIFETIME_SECONDS = 24 * 60 * 60;
 var CHALLENGE_SECONDS = 15 * 60;
 var ephemeralFallbackSecret = null;
 var TOKEN_AUDIENCE = "fams-auth-v2";
@@ -1682,7 +2555,12 @@ function rejectCrossOriginMutation(req) {
   const fetchSite = String(req.headers?.["sec-fetch-site"] || "").toLowerCase();
   if (fetchSite === "cross-site") return true;
   const origin = req.headers?.origin;
-  if (!origin) return false;
+  if (!origin) {
+    if (process.env.NODE_ENV === "production" && !process.env.VITEST && fetchSite !== "same-origin") {
+      return true;
+    }
+    return false;
+  }
   try {
     const originUrl = new URL(String(origin));
     const configured = process.env.APP_ORIGIN;
@@ -1698,22 +2576,38 @@ async function getAuthenticatedUser(req) {
   const user = await readAuthenticatedUser(req);
   return user && user.isApproved ? user : null;
 }
-async function readAuthenticatedUser(req) {
+var USER_PROFILE_SELECT = `SELECT u.*,
+  COALESCE(m.name, u.username) AS name,
+  m.joined_date, m.farm_location, m.primary_crops, m.contact_number,
+  m.status, m.avatar_url, m.member_id_number, m.rsbsa_number, m.is_rsbsa_registered
+FROM users u
+LEFT JOIN members m ON m.id = u.member_id`;
+async function readAuthenticatedSession(req) {
   const token = getCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const claims = verifyToken(token);
   if (!claims || claims.kind !== "session") return null;
+  const nowSec = Math.floor(Date.now() / 1e3);
+  if (typeof claims.iat === "number" && nowSec - claims.iat > MAX_SESSION_LIFETIME_SECONDS) return null;
   if (!isDatabaseConfigured()) return null;
   const pool = getPool();
   await ensureDatabaseSchema(pool);
-  const result = await pool.query("SELECT * FROM users WHERE id = $1", [claims.sub]);
-  return result.rows[0] ? safeUser(result.rows[0]) : null;
+  const result = await pool.query(`${USER_PROFILE_SELECT} WHERE u.id = $1`, [claims.sub]);
+  const row = result.rows[0];
+  if (!row) return null;
+  const dbVersion = Number(row.session_version || 0);
+  if (typeof claims.sv === "number" && claims.sv !== dbVersion) return null;
+  return { user: safeUser(row), claims, sessionVersion: dbVersion };
+}
+async function readAuthenticatedUser(req) {
+  const session = await readAuthenticatedSession(req);
+  return session ? session.user : null;
 }
 function safeUser(row) {
   return {
     id: row.id,
     username: row.username,
-    name: row.name,
+    name: row.name || row.username,
     role: row.role,
     isApproved: Boolean(row.is_approved),
     joinedDate: row.joined_date || void 0,
@@ -1752,7 +2646,8 @@ async function requireAuthenticated(req, res) {
     const user = await getAuthenticatedUser(req);
     if (!user) errorResponse(res, 401, "Authentication required.");
     return user;
-  } catch {
+  } catch (error) {
+    console.error("[Auth requireAuthenticated failure]", error?.message || error);
     errorResponse(res, 503, "Authentication service is temporarily unavailable.");
     return null;
   }
@@ -1763,15 +2658,30 @@ var KNOWN_DELETE_ERROR_MESSAGES = /* @__PURE__ */ new Set([
   "The active account cannot be deleted.",
   "President accounts cannot be deleted through this endpoint.",
   "Only the President may delete officer accounts.",
-  "President access is required for deletion."
+  "President access is required for deletion.",
+  "Recorded mortality entries are finalized and cannot be deleted.",
+  "Audit logs and delegation records are immutable and cannot be deleted."
 ]);
 function assertEntityDeletePermission(actorRole, table) {
   if (!table) return;
+  if (table === "afa_igp_mortalities") {
+    throw new Error("Recorded mortality entries are finalized and cannot be deleted.");
+  }
+  if (table === "system_logs" || table === "delegation_requests") {
+    throw new Error("Audit logs and delegation records are immutable and cannot be deleted.");
+  }
   if (isPresidentRole(actorRole)) return;
+  const normalizedRole = actorRole.trim().toLowerCase().replace(/\s+/g, "_");
   if (isSecretaryRole(actorRole) && ["members", "pending_members", "users", "meetings", "resolutions"].includes(table)) {
     return;
   }
-  if (isTreasurerRole(actorRole) && ["members", "pending_members"].includes(table)) {
+  if (isTreasurerRole(actorRole) && ["organization_funds", "members", "pending_members", "igp_project_handlers"].includes(table)) {
+    return;
+  }
+  if (normalizedRole === "pio" && ["announcements", "activities", "achievements", "products"].includes(table)) {
+    return;
+  }
+  if (normalizedRole === "auditor" && ["inventory"].includes(table)) {
     return;
   }
   throw new Error("President access is required for deletion.");
@@ -1791,7 +2701,9 @@ async function handler(req, res) {
   if (rejectCrossOriginMutation(req)) return sendResponse(res, 403, { success: false, message: "Cross-origin requests are not allowed." });
   const user = await requireAuthenticated(req, res);
   if (!user) return;
-  if (!isPresidentRole(user.role) && !isSecretaryRole(user.role) && !isTreasurerRole(user.role)) {
+  const normalizedRole = user.role.trim().toLowerCase().replace(/\s+/g, "_");
+  const canDeleteAnyScopedEntity = isPresidentRole(user.role) || isSecretaryRole(user.role) || isTreasurerRole(user.role) || normalizedRole === "pio" || normalizedRole === "auditor";
+  if (!canDeleteAnyScopedEntity) {
     return sendResponse(res, 403, { success: false, message: "President access is required for deletion." });
   }
   if (!isDatabaseConfigured()) return sendResponse(res, 503, { success: false, message: "Database is not configured." });

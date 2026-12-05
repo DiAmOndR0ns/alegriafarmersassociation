@@ -66,7 +66,7 @@ export class ErrorBoundary extends Component<Props, State> {
             </h2>
             <p className="text-xs text-[#5D6B54] leading-relaxed">
               {chunkMismatch
-                ? 'A newer version of the portal was just deployed. Please reload the page to load the latest files.'
+                ? 'A newer version of the portal was just deployed. Please reload the page to load the latest version.'
                 : 'An unexpected error occurred in the browser. Please refresh the page or reload the system.'}
             </p>
             {this.state.error?.message && (
@@ -103,3 +103,4 @@ export class ErrorBoundary extends Component<Props, State> {
 }
 
 export default ErrorBoundary;
+
