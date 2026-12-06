@@ -1,5 +1,12 @@
-const CACHE_NAME = 'fams-afa-portal-v3';
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/afa-logo.png'];
+const CACHE_NAME = 'fams-afa-portal-v4';
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/afa-logo.png',
+  '/afa-icon-192.png',
+  '/afa-icon-512.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
