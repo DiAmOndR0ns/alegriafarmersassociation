@@ -33,6 +33,7 @@ export default function RollCallModal({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSitio, setSelectedSitio] = useState('All');
   const activeMembers = members.filter(m =>
+    !m.isArchived &&
     getDerivedMemberStatus(m, membershipPayments, membershipYear ?? new Date().getFullYear()) === 'Active'
   );
 

@@ -322,7 +322,9 @@ export default function TreasurerView({
     );
   };
 
-  const duesRows = useMemo(() => members.map(member => {
+  const activeMembers = useMemo(() => members.filter(m => !m.isArchived), [members]);
+
+  const duesRows = useMemo(() => activeMembers.map(member => {
     const payment = membershipPayments.find(p =>
       p.memberId === member.id && Number(p.year) === duesYear && isEffectivePayment(p)
     );
@@ -333,7 +335,7 @@ export default function TreasurerView({
     // Unpaid first: that is the list the Treasurer works through.
     const rank = (s: string) => (s === 'Unpaid' ? 0 : 1);
     return rank(a.standing) - rank(b.standing) || a.member.name.localeCompare(b.member.name);
-  }), [members, membershipPayments, duesYear, users]);
+  }), [activeMembers, membershipPayments, duesYear, users]);
 
   const filteredDuesRows = useMemo(() => duesRows.filter(row => {
     const q = duesTableSearch.trim().toLowerCase();
@@ -378,7 +380,7 @@ export default function TreasurerView({
         birthDate: pm.birthDate,
         affiliations: pm.affiliations
       }));
-    const combined = [...pendingAsCandidateMembers, ...members];
+    const combined = [...pendingAsCandidateMembers, ...activeMembers];
     return combined.filter(member => {
       if (!q) return true;
       return (
@@ -387,7 +389,7 @@ export default function TreasurerView({
         (member.farmLocation || '').toLowerCase().includes(q)
       );
     });
-  }, [members, visiblePendingMembers, duesMemberSearch]);
+  }, [activeMembers, visiblePendingMembers, duesMemberSearch]);
 
   const duesStats = useMemo(() => {
     const paid = duesRows.filter(row => row.standing === 'Paid').length;
@@ -1354,7 +1356,7 @@ export default function TreasurerView({
             </div>
             <div className="bg-white border border-[#B8CDBE] p-3 rounded-xl">
               <span className="text-[11px] font-bold text-[#33473D] uppercase block">Expected Total</span>
-              <span className="text-lg font-black text-[#1B4332] font-mono">PHP {(duesAmount * members.length).toLocaleString()}</span>
+              <span className="text-lg font-black text-[#1B4332] font-mono">PHP {(duesAmount * activeMembers.length).toLocaleString()}</span>
             </div>
           </div>
 

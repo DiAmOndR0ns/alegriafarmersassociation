@@ -673,16 +673,16 @@ export function buildReportData(input: BuildPresidentReportInput): ReportData {
   const {
     year,
     generatedDate = new Date().toISOString().split("T")[0],
-    users = [],
-    members = [],
-    meetings = [],
-    resolutions = [],
-    transactions = [],
-    announcements = [],
-    activities = [],
-    achievements = [],
-    inventory = [],
-    products = [],
+    users: rawUsers = [],
+    members: rawMembers = [],
+    meetings: rawMeetings = [],
+    resolutions: rawResolutions = [],
+    transactions: rawTransactions = [],
+    announcements: rawAnnouncements = [],
+    activities: rawActivities = [],
+    achievements: rawAchievements = [],
+    inventory: rawInventory = [],
+    products: rawProducts = [],
     livestockIgp,
     delegationRequests = [],
     membershipPayments = [],
@@ -693,6 +693,17 @@ export function buildReportData(input: BuildPresidentReportInput): ReportData {
     logoSrc,
     doleRegNo = DEFAULT_ORG.doleRegNo,
   } = input;
+
+  const users = rawUsers.filter((u) => !u.isArchived);
+  const members = rawMembers.filter((m) => !m.isArchived);
+  const meetings = rawMeetings.filter((m) => !m.isArchived);
+  const resolutions = rawResolutions.filter((r) => !r.isArchived);
+  const transactions = rawTransactions.filter((t) => !t.isArchived);
+  const announcements = rawAnnouncements.filter((a) => !a.isArchived);
+  const activities = rawActivities.filter((a) => !a.isArchived);
+  const achievements = rawAchievements.filter((a) => !a.isArchived);
+  const inventory = rawInventory.filter((i) => !i.isArchived);
+  const products = rawProducts.filter((p) => !p.isArchived);
 
   const signatory = (role: OfficerRole, fallback: string) =>
     users.find((u) => u.role === role)?.name || fallback;

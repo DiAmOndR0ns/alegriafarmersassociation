@@ -493,7 +493,7 @@ export default function GuestPortal({
     }
   };
 
-  const registeredMembersCount = summary ? summary.totalMembers : members.length;
+  const registeredMembersCount = summary ? summary.totalMembers : members.filter(m => !m.isArchived).length;
   const boardMemberNames = summary && summary.boardMembers.length > 0
     ? summary.boardMembers
     : resolveBoardMemberNames(users);

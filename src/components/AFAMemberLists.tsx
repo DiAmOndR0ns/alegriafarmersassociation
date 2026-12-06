@@ -118,9 +118,10 @@ function splitName(full: string): { first: string; mi?: string; last: string } {
 
 /** Officers table built from the accounts ACTUALLY delegated in the system. */
 export function buildOfficerRows(users: User[]): OfficerRow[] {
+  const activeUsers = users.filter(u => !u.isArchived);
   const rows: OfficerRow[] = [];
   OFFICER_ROLES.forEach((role: OfficerRole) => {
-    const account = users.find(u => u.role === role);
+    const account = activeUsers.find(u => u.role === role);
     if (!account) return; // vacant positions are not printed
     const { first, mi, last } = splitName(account.name);
     rows.push({
@@ -132,22 +133,24 @@ export function buildOfficerRows(users: User[]): OfficerRow[] {
     });
   });
   // Board members: group under one position heading (first carries the label).
-  users.filter(u => u.role === 'Board_Member').forEach((u, i) => {
+  activeUsers.filter(u => u.role === 'Board_Member').forEach((u, i) => {
     const { first, mi, last } = splitName(u.name);
     rows.push({ position: i === 0 ? 'Board Member' : undefined, first, mi, last, contact: u.contactNumber });
   });
   return rows;
 }
 
-/** Member roster rows from the live member records, ordered by surname. */
+/** Member roster rows from the live non-archived member records, ordered by surname. */
 export function buildMemberRows(
   members: Member[],
   membershipPayments: readonly MembershipPayment[] = [],
   year: number = new Date().getFullYear()
 ): MemberRow[] {
-  const sorted = [...members].sort((a, b) =>
-    getSurname(a.name).localeCompare(getSurname(b.name)) || a.name.localeCompare(b.name)
-  );
+  const sorted = members
+    .filter(m => !m.isArchived)
+    .sort((a, b) =>
+      getSurname(a.name).localeCompare(getSurname(b.name)) || a.name.localeCompare(b.name)
+    );
   return sorted.map((m, i) => {
     const { first, mi, last } = splitName(m.name);
     const status = getDerivedMemberStatus(m, membershipPayments, year);
@@ -173,6 +176,7 @@ export function buildDefaultPages(
   statusFilter: 'Active' | 'Inactive' | 'All' = 'Active'
 ): PageDef[] {
   const filtered = members.filter(member => {
+    if (member.isArchived) return false;
     const status = getDerivedMemberStatus(member, membershipPayments, year);
     if (statusFilter === 'All') return true;
     return status === statusFilter;

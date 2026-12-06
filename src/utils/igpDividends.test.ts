@@ -109,4 +109,30 @@ describe('computeIgpDividendSummary (50% Rolling / 30% Handlers / 20% December M
     expect(result.unassignedHandlerProjects).toHaveLength(1);
     expect(result.unassignedHandlersTotal).toBe(1500);
   });
+
+  it('removes archived members and archived handlers from dividend rosters', () => {
+    const state: LivestockIgpState = {
+      produces: ['Poultry Raising (RTL)'],
+      expenses: [{ id: 'e1', produce: 'Poultry Raising (RTL)', date: '2026-02-01', category: 'Feeds', description: 'Feeds', amount: 1000, recordedBy: 'Treasurer' }],
+      sales: [{ id: 's1', produce: 'Poultry Raising (RTL)', date: '2026-03-01', quantity: 500, revenue: 6000, recordedBy: 'Treasurer' }],
+      projectHandlers: [
+        { id: 'h-live', produce: 'Poultry Raising (RTL)', memberId: 'm1', memberName: 'Juan', assignedDate: '2026-01-01', status: 'Active' },
+        { id: 'h-arch', produce: 'Poultry Raising (RTL)', memberId: 'm2', memberName: 'Archived Maria', assignedDate: '2026-01-01', status: 'Active' },
+      ],
+    };
+
+    const result = computeIgpDividendSummary({
+      livestockIgpState: state,
+      selectedProduce: 'Poultry Raising (RTL)',
+      members: [
+        makeMember('m1', 'Juan'),
+        { ...makeMember('m2', 'Archived Maria'), isArchived: true },
+      ],
+      meetings: [],
+      dividendYear: 2026,
+    });
+
+    expect(result.memberRoster.map((r) => r.member.id)).toEqual(['m1']);
+    expect(result.handlerPayouts.map((p) => p.handler.id)).toEqual(['h-live']);
+  });
 });

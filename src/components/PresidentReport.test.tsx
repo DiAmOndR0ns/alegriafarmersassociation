@@ -41,6 +41,23 @@ describe("buildReportData", () => {
     expect(d.officers.map((o) => o.name)).toEqual(["Officer One"]);
   });
 
+  it("excludes archived officers and archived members from the report roster", () => {
+    const d = buildReportData({
+      year: 2025,
+      users: [
+        makeUser({ name: "Active Treasurer", role: "Treasurer" }),
+        makeUser({ name: "Archived Secretary", role: "Secretary", isArchived: true }),
+      ],
+      members: [
+        { id: "m1", name: "Active Farmer", farmLocation: "Sitio Tapon", primaryCrops: ["Corn"], contactNumber: "0917", status: "Active", joinedDate: "2024-01-01" },
+        { id: "m2", name: "Archived Farmer", farmLocation: "Sitio Lamak", primaryCrops: ["Corn"], contactNumber: "0917", status: "Active", joinedDate: "2024-01-01", isArchived: true },
+      ],
+    });
+    expect(d.officers.map((o) => o.name)).toEqual(["Active Treasurer"]);
+    expect(d.secretary).toBe("AFA Secretary");
+    expect(d.summary.totalMembers).toBe(1);
+  });
+
   it("formats snake_case roles into readable position labels", () => {
     const d = buildReportData({
       year: 2025,

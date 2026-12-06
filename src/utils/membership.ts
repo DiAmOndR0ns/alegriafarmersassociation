@@ -129,6 +129,10 @@ export function getMembershipStanding(
   payments: readonly MembershipPayment[],
   year: number
 ): MembershipStanding {
+  // Archived members are removed from active rosters even if a historical dues receipt exists.
+  if (member.isArchived) {
+    return 'Inactive';
+  }
   // An officer's decision (resigned, removed) outranks a dues receipt. Paying
   // ₱145 must never silently reinstate someone the association removed.
   if (member.status === 'Inactive' && member.inactiveReason && member.inactiveReason !== UNPAID_DUES_REASON) {
@@ -155,22 +159,22 @@ export function getDerivedMemberStatus(
   return isMemberActiveForYear(member, payments, year) ? 'Active' : 'Inactive';
 }
 
-/** Members who have not settled dues for the year (already-Inactive members for other reasons are skipped). */
+/** Members who have not settled dues for the year (archived and already-Inactive members for other reasons are skipped). */
 export function getUnpaidMembers(
   members: readonly Member[],
   payments: readonly MembershipPayment[],
   year: number
 ): Member[] {
-  return members.filter(member => getMembershipStanding(member, payments, year) !== 'Paid');
+  return members.filter(member => !member.isArchived && getMembershipStanding(member, payments, year) !== 'Paid');
 }
 
-/** Members whose dues are settled for the year, in roster order. */
+/** Members whose dues are settled for the year, in roster order (excludes archived members). */
 export function getPaidMembers(
   members: readonly Member[],
   payments: readonly MembershipPayment[],
   year: number
 ): Member[] {
-  return members.filter(member => getMembershipStanding(member, payments, year) === 'Paid');
+  return members.filter(member => !member.isArchived && getMembershipStanding(member, payments, year) === 'Paid');
 }
 
 /** Total collected dues for a year, excluding voided receipts. */
@@ -203,11 +207,12 @@ export function buildMembershipYearSnapshot(params: {
   remarks?: string;
 }): MembershipYearSnapshot {
   const { year, members, payments, duesAmount, closedBy, remarks } = params;
+  const activeRoster = members.filter(member => !member.isArchived);
   const yearPayments = payments.filter(payment =>
     Number(payment.year) === year && isEffectivePayment(payment)
   );
 
-  const listed = members.filter(member => isMemberActiveForYear(member, payments, year));
+  const listed = activeRoster.filter(member => isMemberActiveForYear(member, payments, year));
   const listedMembers = listed.map(member => {
     const memberPayments = yearPayments.filter(payment => payment.memberId === member.id);
     // A member who paid twice only paid what the ledger says; a partial payer is
@@ -225,7 +230,7 @@ export function buildMembershipYearSnapshot(params: {
   });
 
   const listedIds = new Set(listedMembers.map(row => row.memberId));
-  const unpaidMemberIds = members
+  const unpaidMemberIds = activeRoster
     .filter(member => !listedIds.has(member.id))
     .map(member => member.id);
 
@@ -234,7 +239,7 @@ export function buildMembershipYearSnapshot(params: {
     closedBy,
     closedAt: params.closedAt || new Date().toISOString(),
     duesAmount,
-    totalMembers: members.length,
+    totalMembers: activeRoster.length,
     paidMembers: listedMembers.length,
     unpaidMembers: unpaidMemberIds.length,
     totalCollected: yearPayments.reduce((total, payment) => total + (Number(payment.amount) || 0), 0),

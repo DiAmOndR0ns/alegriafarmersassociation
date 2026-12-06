@@ -19,24 +19,26 @@ function scopeDataForMember(data: any, user: { id: string; name: string; memberI
       .map((m: any) => String(m.id))
   );
 
-  const scopedMembers = (Array.isArray(data.members) ? data.members : []).map((m: any) =>
-    isOwnMember(m)
-      ? m
-      : {
-          id: m.id,
-          name: m.name,
-          farmLocation: m.farmLocation,
-          primaryCrops: Array.isArray(m.primaryCrops) ? m.primaryCrops : [],
-          contactNumber: '',
-          status: m.status,
-          joinedDate: m.joinedDate,
-          isRsbsaRegistered: Boolean(m.isRsbsaRegistered),
-          membershipPaidThrough: m.membershipPaidThrough
-        }
-  );
+  const scopedMembers = (Array.isArray(data.members) ? data.members : [])
+    .filter((m: any) => m && (!m.isArchived || isOwnMember(m)))
+    .map((m: any) =>
+      isOwnMember(m)
+        ? m
+        : {
+            id: m.id,
+            name: m.name,
+            farmLocation: m.farmLocation,
+            primaryCrops: Array.isArray(m.primaryCrops) ? m.primaryCrops : [],
+            contactNumber: '',
+            status: m.status,
+            joinedDate: m.joinedDate,
+            isRsbsaRegistered: Boolean(m.isRsbsaRegistered),
+            membershipPaidThrough: m.membershipPaidThrough
+          }
+    );
 
   const scopedUsers = (Array.isArray(data.users) ? data.users : [])
-    .filter((u: any) => u && (u.id === user.id || !isMemberRole(u.role)))
+    .filter((u: any) => u && (u.id === user.id || (!u.isArchived && !isMemberRole(u.role))))
     .map((u: any) =>
       u.id === user.id
         ? u

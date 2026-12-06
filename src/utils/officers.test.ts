@@ -28,4 +28,16 @@ describe('officer roster resolution', () => {
     expect(resolveBoardMemberNames(users)).toEqual(['Bea Boardmember', 'Cal Boardmember']);
     expect(resolveOfficerRoster(users).some((officer) => officer.title === 'Board Member')).toBe(false);
   });
+
+  it('excludes archived officers and board members from active rosters', () => {
+    const users: User[] = [
+      { ...user('sec-old', 'Old Secretary', 'Secretary'), isArchived: true },
+      user('sec-new', 'New Secretary', 'Secretary'),
+      { ...user('board-old', 'Archived Board', 'Board_Member'), isArchived: true },
+      user('board-live', 'Active Board', 'Board_Member')
+    ];
+
+    expect(resolveOfficerRoster(users).find((o) => o.title === 'Secretary')?.name).toBe('New Secretary');
+    expect(resolveBoardMemberNames(users)).toEqual(['Active Board']);
+  });
 });

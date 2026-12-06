@@ -494,6 +494,7 @@ export default function SecretaryView({
   };
   const activeMembers = members.filter(m => !m.isArchived);
   const archivedMembers = members.filter(m => Boolean(m.isArchived));
+  const activeUsers = users.filter(u => !u.isArchived);
   const scopedMembers = memberArchiveFilter === 'active' ? activeMembers : archivedMembers;
   const activeMeetings = meetings.filter(m => !m.isArchived);
   const archivedMeetings = meetings.filter(m => Boolean(m.isArchived));
@@ -591,7 +592,7 @@ export default function SecretaryView({
             }`}
           >
             <Users className="w-3.5 h-3.5 shrink-0" />
-            <span>Members ({members.length})</span>
+            <span>Members ({activeMembers.length})</span>
           </button>
           <button
             id="tab-meetings"
@@ -603,7 +604,7 @@ export default function SecretaryView({
             }`}
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0" />
-            <span>Meetings ({meetings.length})</span>
+            <span>Meetings ({activeMeetings.length})</span>
           </button>
           <button
             id="tab-resolutions"
@@ -615,7 +616,7 @@ export default function SecretaryView({
             }`}
           >
             <FileText className="w-3.5 h-3.5 shrink-0" />
-            <span>Resolutions ({resolutions.length})</span>
+            <span>Resolutions ({activeResolutions.length})</span>
           </button>
         </div>
       </div>
@@ -797,7 +798,7 @@ export default function SecretaryView({
                 aria-label="Filter members by status"
                 className="px-3 py-2 text-sm font-bold bg-white border border-[#D5CFC1] rounded-xl text-[#1B4332] focus:outline-none focus:border-emerald-500"
               >
-                <option value="All">All Statuses ({members.length})</option>
+                <option value="All">All Statuses ({scopedMembers.length})</option>
                 <option value="Active">Active / Fee Paid</option>
                 <option value="Unpaid">Unpaid Membership Fee</option>
                 <option value="Pending Approval">Pending Secretary Approval ({pendingApprovalCount})</option>
@@ -2208,8 +2209,8 @@ export default function SecretaryView({
       <PrintAttendanceModal
         isOpen={showAttendanceModal}
         onClose={() => setShowAttendanceModal(false)}
-        members={members}
-        users={users}
+        members={activeMembers}
+        users={activeUsers}
         membershipPayments={membershipPayments}
         membershipYear={membershipYear}
       />
@@ -2219,7 +2220,7 @@ export default function SecretaryView({
         isOpen={showCreateRollCall}
         onClose={() => setShowCreateRollCall(false)}
         meetingTitle={meetingTitle}
-        members={members}
+        members={activeMembers}
         initialRecord={meetingAttendanceRecord}
         onSave={setMeetingAttendanceRecord}
         membershipPayments={membershipPayments}
@@ -2231,7 +2232,7 @@ export default function SecretaryView({
         isOpen={!!rollCallMeeting}
         onClose={() => setRollCallMeeting(null)}
         meetingTitle={rollCallMeeting?.title || ''}
-        members={members}
+        members={activeMembers}
         initialRecord={rollCallMeeting?.attendanceRecord}
         membershipPayments={membershipPayments}
         membershipYear={membershipYear}
@@ -2251,8 +2252,8 @@ export default function SecretaryView({
       {showMemberLists && (
         <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm pt-[env(safe-area-inset-top)] print-modal-shell">
           <AFAMemberLists
-            users={users}
-            members={members}
+            users={activeUsers}
+            members={activeMembers}
             membershipPayments={membershipPayments}
             membershipYear={membershipYear}
             onClose={() => setShowMemberLists(false)}
@@ -2264,10 +2265,10 @@ export default function SecretaryView({
       <SecretaryTemplatesModal
         isOpen={showTemplatesModal}
         onClose={() => setShowTemplatesModal(false)}
-        members={members}
-        resolutions={resolutions}
+        members={activeMembers}
+        resolutions={activeResolutions}
         onAddResolution={onAddResolution}
-        users={users}
+        users={activeUsers}
       />
 
       {/* MEMBER REGISTRATION & ID BADGE MODAL */}

@@ -35,7 +35,8 @@ export default function SecretaryTemplatesModal({
   const [loiOfficerPosition, setLoiOfficerPosition] = useState('Regional Executive Director');
   const [loiProjectTitle, setLoiProjectTitle] = useState('Establishment of Communal Corn Storage & Solar Dryer Facility');
   const [loiEstimatedCost, setLoiEstimatedCost] = useState('350,000');
-  const [loiBeneficiariesCount, setLoiBeneficiariesCount] = useState(String(members.length || 42));
+  const activeMembersCount = members.filter(m => !m.isArchived).length;
+  const [loiBeneficiariesCount, setLoiBeneficiariesCount] = useState(String(activeMembersCount || 42));
 
   // Form states for Board Resolution
   const [resNumber, setResNumber] = useState(`Res. No. 2026-00${resolutions.length + 1}`);
@@ -46,7 +47,7 @@ export default function SecretaryTemplatesModal({
   const [resResolved, setResResolved] = useState(`NOW THEREFORE, on motion of Hon. ${resolveOfficerName(users, 'Vice_President' as OfficerRole)}, duly seconded by Hon. Maria Alcoser, BE IT RESOLVED, as it is hereby resolved, to formally submit this request and authorize the Association President to sign all necessary documents.`);
   const [resMovedBy, setResMovedBy] = useState(resolveOfficerName(users, 'Vice_President' as OfficerRole));
   const [resSecondedBy, setResSecondedBy] = useState('Maria Alcoser');
-  const [resVoteFavor, setResVoteFavor] = useState(String(members.length || 42));
+  const [resVoteFavor, setResVoteFavor] = useState(String(activeMembersCount || 42));
   const [resVoteAgainst, setResVoteAgainst] = useState('0');
   const [resVoteAbstain, setResVoteAbstain] = useState('0');
 

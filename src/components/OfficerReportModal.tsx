@@ -57,23 +57,43 @@ interface OfficerReportModalProps {
 
 export default function OfficerReportModal({
   currentRole,
-  users,
-  members,
-  meetings,
-  resolutions,
-  transactions,
-  announcements,
-  activities = [],
-  achievements = [],
-  inventory = [],
-  products = [],
-  funds = INITIAL_FUNDS,
-  livestockIgp,
+  users: rawUsers,
+  members: rawMembers,
+  meetings: rawMeetings,
+  resolutions: rawResolutions,
+  transactions: rawTransactions,
+  announcements: rawAnnouncements,
+  activities: rawActivities = [],
+  achievements: rawAchievements = [],
+  inventory: rawInventory = [],
+  products: rawProducts = [],
+  funds: rawFunds = INITIAL_FUNDS,
+  livestockIgp: rawLivestockIgp,
   delegationRequests = [],
   membershipPayments = [],
   onClose,
   onDownloadBackup
 }: OfficerReportModalProps) {
+  const users = useMemo(() => rawUsers.filter(u => !u.isArchived), [rawUsers]);
+  const members = useMemo(() => rawMembers.filter(m => !m.isArchived), [rawMembers]);
+  const meetings = useMemo(() => rawMeetings.filter(m => !m.isArchived), [rawMeetings]);
+  const resolutions = useMemo(() => rawResolutions.filter(r => !r.isArchived), [rawResolutions]);
+  const transactions = useMemo(() => rawTransactions.filter(t => !t.isArchived), [rawTransactions]);
+  const announcements = useMemo(() => rawAnnouncements.filter(a => !a.isArchived), [rawAnnouncements]);
+  const activities = useMemo(() => rawActivities.filter(a => !a.isArchived), [rawActivities]);
+  const achievements = useMemo(() => rawAchievements.filter(a => !a.isArchived), [rawAchievements]);
+  const inventory = useMemo(() => rawInventory.filter(i => !i.isArchived), [rawInventory]);
+  const products = useMemo(() => rawProducts.filter(p => !p.isArchived), [rawProducts]);
+  const funds = useMemo(() => rawFunds.filter(f => !f.isArchived), [rawFunds]);
+  const livestockIgp = useMemo<LivestockIgpState | undefined>(() => {
+    if (!rawLivestockIgp) return undefined;
+    return {
+      ...rawLivestockIgp,
+      expenses: (rawLivestockIgp.expenses || []).filter(e => !e.isArchived),
+      sales: (rawLivestockIgp.sales || []).filter(s => !s.isArchived),
+      projectHandlers: (rawLivestockIgp.projectHandlers || []).filter(h => !h.isArchived),
+    };
+  }, [rawLivestockIgp]);
   const isPresident = currentRole === 'President';
   // Non-presidents are strictly locked to their own officer role report
   const [reportDate, setReportDate] = useState<string>(() => {

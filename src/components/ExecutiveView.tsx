@@ -386,7 +386,7 @@ export default function ExecutiveView({
 
   const isRoleSeatUnavailable = (role: OfficerRole, exceptUserId?: string) =>
     role !== 'Board_Member' &&
-    users.some(user => user.id !== exceptUserId && user.role === role);
+    users.some(user => !user.isArchived && user.id !== exceptUserId && user.role === role);
 
   const handleAppointMember = async (memberId: string) => {
     if (!canAppointOfficers) return;
@@ -1565,11 +1565,11 @@ export default function ExecutiveView({
                       {/* Officers Roster List */}
                       <div className="space-y-3">
                         <h4 className="text-xs font-extrabold text-[#4F5E46] uppercase tracking-wider">
-                          Association Officers ({users.filter(u => ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)).length})
+                          Association Officers ({users.filter(u => !u.isArchived && ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)).length})
                         </h4>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                          {users.filter(u => ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)).map((officer) => {
+                          {users.filter(u => !u.isArchived && ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)).map((officer) => {
                             const isEditingRole = editingRoleOfficerId === officer.id;
                             const isEditingPass = editingUserId === officer.id;
                             // Whether THIS officer row is the President (protected account)
@@ -1951,11 +1951,11 @@ export default function ExecutiveView({
                       {/* Member Portal Accounts Desk */}
                       <div className="pt-3 border-t border-[#F0EBE1] space-y-2">
                         <h4 className="text-xs font-extrabold text-[#4F5E46] uppercase tracking-wider">
-                          Farmer Member Portal Accounts ({users.filter(u => u.role === 'Member').length})
+                          Farmer Member Portal Accounts ({users.filter(u => !u.isArchived && u.role === 'Member').length})
                         </h4>
 
                         <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                          {users.filter(u => u.role === 'Member').map((user) => {
+                          {users.filter(u => !u.isArchived && u.role === 'Member').map((user) => {
                             const isEditing = editingUserId === user.id;
                             const isAppointing = appointingMemberId === user.id;
                             const canAppointThisMember = canAppointOfficers && user.isApproved;

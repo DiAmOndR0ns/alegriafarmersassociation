@@ -90,7 +90,7 @@ export default function ProductManagementModal({
   const officerRoleByMemberId = useMemo(() => {
     const map = new Map<string, string>();
     for (const u of users) {
-      if (!u || u.role === 'Member' || u.isApproved === false) continue;
+      if (!u || u.isArchived || u.role === 'Member' || u.isApproved === false) continue;
       const roleLabel = String(u.role).replace(/_/g, ' ');
       if (u.memberId) map.set(u.memberId, roleLabel);
       if (u.id) map.set(u.id, roleLabel);
@@ -101,7 +101,7 @@ export default function ProductManagementModal({
   const activeSellerMembers = useMemo(() => {
     return members
       .filter((m) => {
-        if (!m || !m.id || !m.name) return false;
+        if (!m || m.isArchived || !m.id || !m.name) return false;
         if (m.registrationStatus && m.registrationStatus !== 'Approved') return false;
         const isActiveOfficer = officerRoleByMemberId.has(m.id) && m.status !== 'Inactive';
         const isActiveMember =
@@ -113,8 +113,8 @@ export default function ProductManagementModal({
   }, [members, membershipPayments, resolvedMembershipYear, officerRoleByMemberId]);
 
   const afaOfficePhone = useMemo(() => {
-    const pio = users.find((u) => u.role === 'PIO' && u.contactNumber);
-    const treasurer = users.find((u) => u.role === 'Treasurer' && u.contactNumber);
+    const pio = users.find((u) => !u.isArchived && u.role === 'PIO' && u.contactNumber);
+    const treasurer = users.find((u) => !u.isArchived && u.role === 'Treasurer' && u.contactNumber);
     return pio?.contactNumber || treasurer?.contactNumber || 'Contact AFA Office';
   }, [users]);
 

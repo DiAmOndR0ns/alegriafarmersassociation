@@ -2398,7 +2398,7 @@ export default function App() {
     }
     const snapshot = buildMembershipYearSnapshot({
       year,
-      members,
+      members: members.filter(m => !m.isArchived),
       payments: membershipPayments,
       duesAmount,
       closedBy: currentUser?.name || 'Treasurer',
@@ -7330,19 +7330,19 @@ export default function App() {
         <Suspense fallback={null}>
           <OfficerReportModal
             currentRole={currentRole}
-            users={users}
-            members={members}
-            meetings={meetings}
-            resolutions={resolutions}
-            transactions={transactions}
-            announcements={announcements}
-            activities={activities}
-            achievements={achievements}
-            inventory={inventory}
-            products={products}
+            users={activeUsers}
+            members={activeMembers}
+            meetings={activeMeetings}
+            resolutions={activeResolutions}
+            transactions={activeTransactions}
+            announcements={activeAnnouncements}
+            activities={activeActivities}
+            achievements={activeAchievements}
+            inventory={activeInventory}
+            products={activeProducts}
             logs={logs}
-            funds={funds}
-            livestockIgp={livestockIgp}
+            funds={funds.filter(f => !f.isArchived)}
+            livestockIgp={activeLivestockIgp}
             delegationRequests={delegationRequests}
             membershipPayments={membershipPayments}
             onClose={() => setShowReportModal(false)}

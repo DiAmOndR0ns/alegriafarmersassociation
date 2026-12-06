@@ -44,6 +44,7 @@ export default function PrintAttendanceModal({
   // Filter only members whose dues are settled for the year: an unpaid member
   // is not a voting/present member of the assembly.
   const activeMembers = members.filter(m =>
+    !m.isArchived &&
     getDerivedMemberStatus(m, membershipPayments, membershipYear ?? new Date().getFullYear()) === 'Active'
   );
 

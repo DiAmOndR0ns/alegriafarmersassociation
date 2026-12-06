@@ -120,9 +120,17 @@ export function computeIgpDividendSummary(params: {
       ? (allProjects.length > 0 ? allProjects : [defaultProduce])
       : [selectedProduce];
 
-  const allExpenses = Array.isArray(livestockIgpState.expenses) ? livestockIgpState.expenses : [];
-  const allSales = Array.isArray(livestockIgpState.sales) ? livestockIgpState.sales : [];
-  const allHandlers = Array.isArray(livestockIgpState.projectHandlers) ? livestockIgpState.projectHandlers : [];
+  const allExpenses = Array.isArray(livestockIgpState.expenses)
+    ? livestockIgpState.expenses.filter((e) => !e.isArchived)
+    : [];
+  const allSales = Array.isArray(livestockIgpState.sales)
+    ? livestockIgpState.sales.filter((s) => !s.isArchived)
+    : [];
+  const archivedMemberIds = new Set(members.filter((m) => m.isArchived).map((m) => m.id));
+  const activeMembers = members.filter((m) => !m.isArchived);
+  const allHandlers = Array.isArray(livestockIgpState.projectHandlers)
+    ? livestockIgpState.projectHandlers.filter((h) => !h.isArchived && !archivedMemberIds.has(h.memberId))
+    : [];
 
   const projectBreakdowns: ProjectDividendBreakdown[] = targetProjects.map((produce) => {
     const key = produce.trim().toLowerCase();
@@ -208,7 +216,7 @@ export function computeIgpDividendSummary(params: {
   };
 
   const totalMeetings = Math.max(1, meetings.length);
-  const attendanceMatrix = members.map((m) => {
+  const attendanceMatrix = activeMembers.map((m) => {
     let attendedCount = 0;
     meetings.forEach((meet) => {
       if (meet.attendanceRecord && meet.attendanceRecord[m.id] === 'Present') {
@@ -252,7 +260,7 @@ export function computeIgpDividendSummary(params: {
 
     const proportion = data.attendedCount / totalAttendedUnits;
     const finalDividend = memberDecemberPool * proportion;
-    const equalShareBaseline = members.length > 0 ? memberDecemberPool / members.length : 0;
+    const equalShareBaseline = activeMembers.length > 0 ? memberDecemberPool / activeMembers.length : 0;
     const bonusGain = Math.max(0, finalDividend - equalShareBaseline);
 
     return {

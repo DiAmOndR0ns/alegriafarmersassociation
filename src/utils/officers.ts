@@ -42,7 +42,7 @@ export const OFFICER_ROLES: OfficerRole[] = [
  */
 export function resolveOfficerName(users: User[], role: OfficerRole): string {
   const matched = users.find(
-    (u) => u.role === role && (u.role as string) !== 'Member'
+    (u) => !u.isArchived && u.role === role && (u.role as string) !== 'Member'
   );
   if (matched) return matched.name;
   return `AFA ${OFFICER_ROLE_LABELS[role] ?? role.replace('_', ' ')}`;
@@ -50,14 +50,14 @@ export function resolveOfficerName(users: User[], role: OfficerRole): string {
 
 /** Resolve name with the "Role (Name)" prefix style, e.g. "Treasurer (Juan Dela Cruz)". */
 export function resolveOfficerLabel(users: User[], role: OfficerRole): string {
-  const matched = users.find((u) => u.role === role);
+  const matched = users.find((u) => !u.isArchived && u.role === role);
   if (matched) return `${OFFICER_ROLE_LABELS[role]} (${matched.name})`;
   return `AFA ${OFFICER_ROLE_LABELS[role]}`;
 }
 
 /** Resolve name with the "Role Name" prefix style, e.g. "Treasurer Juan Dela Cruz". */
 export function resolveOfficerPrefixed(users: User[], role: OfficerRole): string {
-  const matched = users.find((u) => u.role === role);
+  const matched = users.find((u) => !u.isArchived && u.role === role);
   if (matched) return `${OFFICER_ROLE_LABELS[role]} ${matched.name}`;
   return `AFA ${OFFICER_ROLE_LABELS[role]}`;
 }
@@ -72,5 +72,5 @@ export function resolveOfficerRoster(users: User[]): { title: string; name: stri
 
 /** Resolve every person assigned to the multi-seat Board Member designation. */
 export function resolveBoardMemberNames(users: User[]): string[] {
-  return users.filter((user) => user.role === 'Board_Member').map((user) => user.name);
+  return users.filter((user) => !user.isArchived && user.role === 'Board_Member').map((user) => user.name);
 }

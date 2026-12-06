@@ -109,6 +109,30 @@ describe('dues as the source of truth for status', () => {
     expect(getMembershipStanding(suspended, payments, 2026)).toBe('Inactive');
   });
 
+  it('excludes archived members from active, unpaid, and closed-year rosters', () => {
+    const activeMember = member({ id: 'm-1', name: 'Juan Dela Cruz' });
+    const archivedMember = member({ id: 'm-2', name: 'Archived Farmer', isArchived: true });
+    const payments = [
+      payment({ id: 'p-1', memberId: 'm-1', year: 2026 }),
+      payment({ id: 'p-2', memberId: 'm-2', memberName: 'Archived Farmer', year: 2026 })
+    ];
+
+    expect(getMembershipStanding(archivedMember, payments, 2026)).toBe('Inactive');
+    expect(getPaidMembers([activeMember, archivedMember], payments, 2026).map(m => m.id)).toEqual(['m-1']);
+    expect(getUnpaidMembers([activeMember, archivedMember], [], 2026).map(m => m.id)).toEqual(['m-1']);
+
+    const snapshot = buildMembershipYearSnapshot({
+      year: 2026,
+      members: [activeMember, archivedMember],
+      payments,
+      duesAmount: DEFAULT_MEMBERSHIP_DUES,
+      closedBy: 'Treasurer'
+    });
+    expect(snapshot.totalMembers).toBe(1);
+    expect(snapshot.listedMembers.map(r => r.memberId)).toEqual(['m-1']);
+    expect(snapshot.unpaidMemberIds).toEqual([]);
+  });
+
   it('reports when a member is due for renewal only for years they have not settled', () => {
     const payments = [payment({ year: 2026 })];
 

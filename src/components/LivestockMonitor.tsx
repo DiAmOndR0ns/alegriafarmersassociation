@@ -252,7 +252,7 @@ export default function LivestockMonitor({
   const assignableMembers = useMemo(
     () =>
       [...members]
-        .filter((m) => m && m.id && m.name)
+        .filter((m) => m && !m.isArchived && m.id && m.name)
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))),
     [members]
   );
