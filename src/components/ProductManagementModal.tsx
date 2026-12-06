@@ -9,7 +9,9 @@ import {
   sanitizeEggSizePrices
 } from '../utils/eggInventory';
 import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
-import { ShoppingBag, Plus, Edit, Trash2, Eye, EyeOff, X, Search, Tag, Package, User, Phone, MapPin, Upload, Image as ImageIcon, AlertCircle } from 'lucide-react';
+import ArchiveRecordModal from './ArchiveRecordModal';
+import PermanentDeleteModal from './PermanentDeleteModal';
+import { ShoppingBag, Plus, Edit, Trash2, Eye, EyeOff, X, Search, Tag, Package, User, Phone, MapPin, Upload, Image as ImageIcon, AlertCircle, Archive, ArchiveRestore } from 'lucide-react';
 
 const AFA_IGP_SELLER_VALUE = '__afa_igp__';
 const LEGACY_SELLER_VALUE = '__legacy__';
@@ -21,7 +23,8 @@ interface ProductManagementModalProps {
   currentRole: OfficerRole;
   onAddProduct: (product: Omit<Product, 'id'>) => void;
   onUpdateProduct: (product: Product) => void;
-  onDeleteProduct: (id: string) => void;
+  onToggleArchiveProduct?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteProduct?: (id: string, reason?: string) => void;
   onClose: () => void;
   users?: SystemUser[];
   members?: Member[];
@@ -35,6 +38,7 @@ export default function ProductManagementModal({
   currentRole,
   onAddProduct,
   onUpdateProduct,
+  onToggleArchiveProduct,
   onDeleteProduct,
   onClose,
   users = [],
@@ -44,6 +48,9 @@ export default function ProductManagementModal({
 }: ProductManagementModalProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived'>('active');
+  const [archiveTarget, setArchiveTarget] = useState<Product | null>(null);
+  const [permDeleteTarget, setPermDeleteTarget] = useState<Product | null>(null);
   const [showAddEditModal, setShowAddEditModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
 
@@ -372,7 +379,11 @@ export default function ProductManagementModal({
     });
   };
 
-  const filteredProducts = products.filter(p => {
+  const activeProductsList = products.filter(p => !p.isArchived);
+  const archivedProductsList = products.filter(p => Boolean(p.isArchived));
+  const scopedProducts = archiveFilter === 'active' ? activeProductsList : archivedProductsList;
+
+  const filteredProducts = scopedProducts.filter(p => {
     const matchesSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.description.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesCategory =
@@ -461,9 +472,28 @@ export default function ProductManagementModal({
           ) : null}
         </div>
 
-        <p className="px-4 pt-3 text-xs font-semibold text-[#4A5F57]">
-          Egg listing stock and availability are updated automatically from verified harvests and recorded egg sales. Set its price and unit in the Eggs product details.
-        </p>
+        <div className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setArchiveFilter('active')}
+              className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${archiveFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+            >
+              Active ({activeProductsList.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setArchiveFilter('archived')}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${archiveFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Archived ({archivedProductsList.length})</span>
+            </button>
+          </div>
+          <p className="text-xs font-semibold text-[#4A5F57]">
+            Egg listing stock and availability update automatically from verified harvests and egg sales.
+          </p>
+        </div>
 
         {/* PRODUCTS GRID / LIST */}
         <div className="p-6 space-y-4">
@@ -500,38 +530,66 @@ export default function ProductManagementModal({
 
                       {canManageProducts && (
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePublish(product)}
-                          title={product.isPublished ? 'Unpublish from Public Catalog' : 'Publish to Public Catalog'}
-                          className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer ${
-                            product.isPublished
-                              ? 'bg-emerald-100 text-emerald-700 border-emerald-200 hover:bg-emerald-200'
-                              : 'bg-slate-200 text-[#4A5F57] border-slate-300 hover:text-[#1B4332]'
-                          }`}
-                        >
-                          {product.isPublished ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                        </button>
+                        {!product.isArchived ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePublish(product)}
+                              title={product.isPublished ? 'Unpublish from Public Catalog' : 'Publish to Public Catalog'}
+                              className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer ${
+                                product.isPublished
+                                  ? 'bg-emerald-100 text-emerald-700 border-emerald-200 hover:bg-emerald-200'
+                                  : 'bg-slate-200 text-[#4A5F57] border-slate-300 hover:text-[#1B4332]'
+                              }`}
+                            >
+                              {product.isPublished ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(product)}
-                          className="p-1.5 rounded-lg bg-[#F7F4EF] text-[#1B4332] border border-[#D5CFC1] hover:bg-[#F0EDE7] transition-all cursor-pointer"
-                        >
-                          <Edit className="w-3.5 h-3.5" />
-                        </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(product)}
+                              className="p-1.5 rounded-lg bg-[#F7F4EF] text-[#1B4332] border border-[#D5CFC1] hover:bg-[#F0EDE7] transition-all cursor-pointer"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Are you sure you want to delete "${product.name}"?`)) {
-                              onDeleteProduct(product.id);
-                            }
-                          }}
-                          className="p-1.5 rounded-lg bg-rose-100 text-rose-700 border border-rose-200 hover:bg-rose-200 transition-all cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                            {onToggleArchiveProduct && (
+                              <button
+                                type="button"
+                                onClick={() => setArchiveTarget(product)}
+                                title="Archive Product"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 text-[11px] font-bold transition-all cursor-pointer"
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                                <span>Archive</span>
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {onToggleArchiveProduct && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleArchiveProduct(product.id, false)}
+                                title="Restore Product"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 text-[11px] font-bold transition-all cursor-pointer"
+                              >
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                                <span>Restore</span>
+                              </button>
+                            )}
+                            {currentRole === 'President' && onDeleteProduct && (
+                              <button
+                                type="button"
+                                onClick={() => setPermDeleteTarget(product)}
+                                title="Delete Permanently (President Only)"
+                                className="p-1.5 rounded-lg bg-rose-100 text-rose-700 border border-rose-200 hover:bg-rose-200 transition-all cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                       )}
                     </div>
@@ -1041,6 +1099,34 @@ export default function ProductManagementModal({
           </div>
         </div>
       )}
+
+      <ArchiveRecordModal
+        isOpen={Boolean(archiveTarget)}
+        entityLabel="Product"
+        recordTitle={archiveTarget?.name || ''}
+        recordSubtitle={archiveTarget ? `${archiveTarget.category} • PHP ${archiveTarget.price.toLocaleString()}` : undefined}
+        impactNote="Archiving unpublishes this product from the public catalog and Member Portal. You can restore it anytime."
+        onClose={() => setArchiveTarget(null)}
+        onConfirm={(reason) => {
+          if (archiveTarget) onToggleArchiveProduct?.(archiveTarget.id, true, reason);
+          setArchiveTarget(null);
+        }}
+      />
+
+      <PermanentDeleteModal
+        isOpen={Boolean(permDeleteTarget)}
+        entityLabel="Product"
+        recordTitle={permDeleteTarget?.name || ''}
+        recordSubtitle={permDeleteTarget ? `${permDeleteTarget.category}` : undefined}
+        archivedDate={permDeleteTarget?.archivedDate}
+        archivedBy={permDeleteTarget?.archivedBy}
+        archiveReason={permDeleteTarget?.archiveReason}
+        onClose={() => setPermDeleteTarget(null)}
+        onConfirm={(reason) => {
+          if (permDeleteTarget) onDeleteProduct?.(permDeleteTarget.id, reason);
+          setPermDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }

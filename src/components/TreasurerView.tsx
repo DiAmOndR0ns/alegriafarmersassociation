@@ -30,6 +30,8 @@ import { compressImageFile } from '../utils/imageUpload';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { INITIAL_FUNDS, INITIAL_LIVESTOCK_IGP } from '../initialData';
 import FinancialStatement from './FinancialStatement';
+import ArchiveRecordModal from './ArchiveRecordModal';
+import PermanentDeleteModal from './PermanentDeleteModal';
 import { printElementAsDocument } from '../utils/htmlEscape';
 import { downloadElementAsPdf } from '../utils/pdfExport';
 import { getTreasurerAnalytics } from '../utils/treasurerAnalytics';
@@ -47,7 +49,7 @@ import {
   Coins, ArrowUpRight, ArrowDownRight, ArrowLeftRight, Plus,
   Search, ShieldCheck, AlertTriangle, CheckCircle,
   XCircle, Filter, FileText, Info, Building2, Wallet, Database, Landmark,
-  Briefcase, BarChart3, Calendar, Sparkles, Trash2, Users, Camera, Upload, Clock, Eye, Receipt, X
+  Briefcase, BarChart3, Calendar, Sparkles, Trash2, Users, Camera, Upload, Clock, Eye, Receipt, X, Archive, ArchiveRestore
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -78,10 +80,12 @@ interface TreasurerViewProps {
       notes?: string;
     }
   ) => void;
-  onDeleteTransaction?: (id: string) => void;
+  onToggleArchiveTransaction?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteTransaction?: (id: string, reason?: string) => void;
   onAddFund?: (fund: Omit<OrganizationFund, 'id' | 'lastUpdated'>) => void;
   onUpdateFund?: (fund: OrganizationFund, auditDetail?: string) => void;
-  onDeleteFund?: (id: string) => void;
+  onToggleArchiveFund?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteFund?: (id: string, reason?: string) => void;
   onOpenReportModal?: () => void;
   users?: User[];
   currentUser?: User;
@@ -121,9 +125,11 @@ export default function TreasurerView({
   inventory = [],
   onAddTransaction,
   onSubmitReceipt,
+  onToggleArchiveTransaction,
   onDeleteTransaction,
   onAddFund,
   onUpdateFund,
+  onToggleArchiveFund,
   onDeleteFund,
   onOpenReportModal,
   users = [],
@@ -140,6 +146,16 @@ export default function TreasurerView({
   onUpdateDuesAmount
 }: TreasurerViewProps) {
   // Membership dues year selector + payment form state
+  const [fundArchiveFilter, setFundArchiveFilter] = useState<'active' | 'archived'>('active');
+  const [fundToArchive, setFundToArchive] = useState<OrganizationFund | null>(null);
+  const [fundToDelete, setFundToDelete] = useState<OrganizationFund | null>(null);
+  const [txToArchive, setTxToArchive] = useState<FinancialTransaction | null>(null);
+  const activeFunds = useMemo(() => funds.filter(f => !f.isArchived), [funds]);
+  const archivedFunds = useMemo(() => funds.filter(f => Boolean(f.isArchived)), [funds]);
+  const visibleFunds = fundArchiveFilter === 'active' ? activeFunds : archivedFunds;
+  const activeTransactions = useMemo(() => transactions.filter(t => !t.isArchived), [transactions]);
+  const isPresident = currentRole === 'President';
+
   const [duesYear, setDuesYear] = useState<number>(new Date().getFullYear());
   const [showDuesModal, setShowDuesModal] = useState(false);
   const [duesMemberId, setDuesMemberId] = useState('');
@@ -656,8 +672,8 @@ export default function TreasurerView({
     setShowAddModal(false);
   };
 
-  // Filter Transactions
-  const filteredTx = transactions.filter(t => {
+  // Filter Transactions (active non-archived entries only)
+  const filteredTx = activeTransactions.filter(t => {
     const matchesType = filterType === 'all' || t.type === filterType;
     const matchesAudit = filterAudit === 'all' || t.auditedStatus === filterAudit;
     return matchesType && matchesAudit;
@@ -731,10 +747,10 @@ export default function TreasurerView({
 
   const pendingReceiptExpenses = useMemo(
     () =>
-      transactions.filter(
+      activeTransactions.filter(
         t => t.type === 'expense' && t.auditedStatus !== 'Audited' && !hasAttachedReceipts(t)
       ),
-    [transactions]
+    [activeTransactions]
   );
   const overdueReceiptExpenses = useMemo(
     () => pendingReceiptExpenses.filter(t => getLiquidationCountdown(t).isOverdue),
@@ -839,11 +855,34 @@ export default function TreasurerView({
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFundArchiveFilter('active')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${fundArchiveFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+                >
+                  Active Funds ({activeFunds.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFundArchiveFilter('archived')}
+                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${fundArchiveFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>Archived ({archivedFunds.length})</span>
+                </button>
+              </div>
+              <span className="text-[11px] text-[#4A5F57]">
+                Funds must be archived first. Only the President may permanently delete archived zero-balance funds.
+              </span>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {funds.map((fund) => {
-                const breakdown = getFundChannelBreakdown(fund, transactions);
+              {visibleFunds.map((fund) => {
+                const breakdown = getFundChannelBreakdown(fund, activeTransactions);
                 return (
-                  <div key={fund.id} className="bg-white border border-[#D5CFC1] p-4 rounded-xl space-y-2.5 relative overflow-hidden group hover:border-[#1B4332]/40 transition-all">
+                  <div key={fund.id} className={`border p-4 rounded-xl space-y-2.5 relative overflow-hidden group hover:border-[#1B4332]/40 transition-all ${fund.isArchived ? 'bg-[#FAF8F5] border-amber-300' : 'bg-white border-[#D5CFC1]'}`}>
                     <div className="flex justify-between items-start gap-2">
                       <div>
                         <div className="flex items-center gap-2">
@@ -851,6 +890,11 @@ export default function TreasurerView({
                             {fund.code}
                           </span>
                           <h4 className="font-bold text-[#1B4332] text-sm">{fund.name}</h4>
+                          {fund.isArchived && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                              Archived
+                            </span>
+                          )}
                         </div>
                         <div className="flex flex-wrap gap-1.5 mt-1">
                           {fund.category && <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">{fund.category}</span>}
@@ -859,30 +903,55 @@ export default function TreasurerView({
                         <p className="text-xs text-slate-600 mt-1">{fund.description}</p>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {onUpdateFund && (
-                          <button
-                            type="button"
-                            onClick={() => openFundBreakdownModal(fund, 'transfer')}
-                            title="Transfer between FCCT Savings, Cash on Hand, and Collectibles or reconcile breakdown"
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-[#1B4332] bg-[#EAF4EC] hover:bg-emerald-200/80 border border-[#B8CDBE] rounded-lg transition-colors cursor-pointer"
-                          >
-                            <ArrowLeftRight className="w-3 h-3" />
-                            <span>Breakdown</span>
-                          </button>
-                        )}
-                        {onDeleteFund && (
-                          <button
-                            type="button"
-                            title="Remove this fund source from database"
-                            onClick={() => {
-                              if (confirm(`Are you sure you want to remove this fund source: "${fund.name}"?`)) {
-                                onDeleteFund(fund.id);
-                              }
-                            }}
-                            className="text-slate-400 hover:text-rose-600 p-1 rounded-lg transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        {!fund.isArchived ? (
+                          <>
+                            {onUpdateFund && (
+                              <button
+                                type="button"
+                                onClick={() => openFundBreakdownModal(fund, 'transfer')}
+                                title="Transfer between FCCT Savings, Cash on Hand, and Collectibles or reconcile breakdown"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-[#1B4332] bg-[#EAF4EC] hover:bg-emerald-200/80 border border-[#B8CDBE] rounded-lg transition-colors cursor-pointer"
+                              >
+                                <ArrowLeftRight className="w-3 h-3" />
+                                <span>Breakdown</span>
+                              </button>
+                            )}
+                            {onToggleArchiveFund && (
+                              <button
+                                type="button"
+                                title="Archive this fund source"
+                                onClick={() => setFundToArchive(fund)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Archive className="w-3 h-3" />
+                                <span>Archive</span>
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {onToggleArchiveFund && (
+                              <button
+                                type="button"
+                                title="Restore this fund source"
+                                onClick={() => onToggleArchiveFund(fund.id, false)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <ArchiveRestore className="w-3 h-3" />
+                                <span>Restore</span>
+                              </button>
+                            )}
+                            {isPresident && onDeleteFund && Math.abs(Number(fund.currentBalance || 0)) <= 0.005 && (
+                              <button
+                                type="button"
+                                title="Permanently delete archived zero-balance fund (President Only)"
+                                onClick={() => setFundToDelete(fund)}
+                                className="text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 p-1 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -1993,18 +2062,16 @@ export default function TreasurerView({
                       }`}>
                       {tx.auditedStatus}
                     </span>
-                    {onDeleteTransaction && currentRole !== 'Treasurer' && currentRole !== 'Assistant_Treasurer' && (
+                    {onToggleArchiveTransaction && currentRole !== 'Treasurer' && currentRole !== 'Assistant_Treasurer' && (
                       <button
-                        id={`delete-tx-${tx.id}`}
-                        onClick={() => {
-                          if (window.confirm(`Delete transaction "${tx.description}" (PHP ${tx.amount.toLocaleString()})? Changes will auto-sync to the database.`)) {
-                            onDeleteTransaction(tx.id);
-                          }
-                        }}
-                        className="p-1 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                        title="Delete transaction record"
+                        id={`archive-tx-${tx.id}`}
+                        type="button"
+                        onClick={() => setTxToArchive(tx)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                        title="Archive transaction record"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Archive className="w-3 h-3" />
+                        <span>Archive</span>
                       </button>
                     )}
                   </div>
@@ -3584,6 +3651,46 @@ export default function TreasurerView({
           </div>
         </div>
       )}
+      <ArchiveRecordModal
+        isOpen={Boolean(fundToArchive)}
+        entityLabel="Organization Fund"
+        recordTitle={fundToArchive ? `${fundToArchive.code} — ${fundToArchive.name}` : ''}
+        recordSubtitle={fundToArchive ? `Balance: PHP ${fundToArchive.currentBalance.toLocaleString()}` : undefined}
+        impactNote="Archiving hides this fund from active dropdowns while keeping all linked ledger transactions intact. You can restore it anytime."
+        onClose={() => setFundToArchive(null)}
+        onConfirm={(reason) => {
+          if (fundToArchive) onToggleArchiveFund?.(fundToArchive.id, true, reason);
+          setFundToArchive(null);
+        }}
+      />
+
+      <PermanentDeleteModal
+        isOpen={Boolean(fundToDelete)}
+        entityLabel="Organization Fund"
+        recordTitle={fundToDelete ? `${fundToDelete.code} — ${fundToDelete.name}` : ''}
+        archivedDate={fundToDelete?.archivedDate}
+        archivedBy={fundToDelete?.archivedBy}
+        archiveReason={fundToDelete?.archiveReason}
+        cascadeWarning="Only archived zero-balance funds with no active transactions can be permanently removed."
+        onClose={() => setFundToDelete(null)}
+        onConfirm={(reason) => {
+          if (fundToDelete) onDeleteFund?.(fundToDelete.id, reason);
+          setFundToDelete(null);
+        }}
+      />
+
+      <ArchiveRecordModal
+        isOpen={Boolean(txToArchive)}
+        entityLabel="Financial Transaction"
+        recordTitle={txToArchive ? `${txToArchive.description} (PHP ${txToArchive.amount.toLocaleString()})` : ''}
+        recordSubtitle={txToArchive ? `${txToArchive.date} • ${txToArchive.category} • ${txToArchive.auditedStatus}` : undefined}
+        impactNote="Audited or President-approved transactions are archive-only for audit compliance. You can restore this transaction anytime from the President's Archive Vault."
+        onClose={() => setTxToArchive(null)}
+        onConfirm={(reason) => {
+          if (txToArchive) onToggleArchiveTransaction?.(txToArchive.id, true, reason);
+          setTxToArchive(null);
+        }}
+      />
     </div>
   );
 }

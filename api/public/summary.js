@@ -1777,7 +1777,8 @@ async function runSchemaMigrations(client, options = {}) {
   ];
   const batches = [
     { label: "legacy migrations", list: legacyStatements },
-    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS }
+    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS },
+    { label: "archive metadata migrations", list: ARCHIVE_COLUMN_MIGRATIONS }
   ];
   const failures = [];
   for (const batch of batches) {
@@ -2256,6 +2257,30 @@ async function initDatabaseSchemaOnClient(realClient, options = { includeNormali
 }
 var schemaInitialized = false;
 var schemaInitInFlight = null;
+var ARCHIVABLE_TABLES = [
+  "users",
+  "members",
+  "meetings",
+  "resolutions",
+  "financial_transactions",
+  "announcements",
+  "products",
+  "inventory",
+  "activities",
+  "achievements",
+  "organization_funds",
+  "afa_igp_expenses",
+  "afa_igp_sales",
+  "igp_project_handlers"
+];
+var ARCHIVABLE_TABLE_SET = new Set(ARCHIVABLE_TABLES);
+var ARCHIVE_COLUMN_MIGRATIONS = ARCHIVABLE_TABLES.map(
+  (table) => `ALTER TABLE ${table}
+       ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+       ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+       ADD COLUMN IF NOT EXISTS archived_by TEXT,
+       ADD COLUMN IF NOT EXISTS archive_reason TEXT;`
+);
 async function ensureDatabaseSchema(pool) {
   if (schemaInitialized) return;
   if (schemaInitInFlight) return schemaInitInFlight;
@@ -2373,6 +2398,7 @@ async function handler(req, res) {
           count(*) FILTER (WHERE lower(coalesce(status, 'active')) = 'active')::int AS active_members
         FROM members
         WHERE coalesce(registration_status, 'Confirmed') = 'Confirmed'
+          AND is_archived IS NOT TRUE
       `),
       // One row per officer seat. Board members are listed separately because
       // the seat is multi-occupancy. Never select login handles (`username`).
@@ -2381,6 +2407,8 @@ async function handler(req, res) {
         FROM users u
         INNER JOIN members m ON m.id = u.member_id
         WHERE u.is_approved IS NOT FALSE
+          AND u.is_archived IS NOT TRUE
+          AND m.is_archived IS NOT TRUE
           AND m.name IS NOT NULL
           AND trim(m.name) <> ''
           AND ${normalizeRole} IN (${PUBLIC_OFFICER_ROLES.map((_, index) => `$${index + 1}`).join(", ")}, 'board_member')
@@ -2401,6 +2429,7 @@ async function handler(req, res) {
                status, status_reason, documented_notes, target_audience, attendees_count, image_url
         FROM activities
         WHERE lower(coalesce(status, '')) NOT IN ('cancelled', 'canceled', 'postponed')
+          AND is_archived IS NOT TRUE
         ORDER BY coalesce(nullif(scheduled_date, ''), nullif(date_scheduled, '')) DESC NULLS LAST, id DESC
       `)
     ]);

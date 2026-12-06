@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { ensureDatabaseSchema, getPool, isDatabaseConfigured, saveFullStateToPostgres } from './db';
+import { ARCHIVABLE_TABLE_SET, ensureDatabaseSchema, getPool, isDatabaseConfigured, lookupEntityTable, saveFullStateToPostgres } from './db';
 import { isMemberRole, isPresidentRole, isSecretaryRole, isTreasurerRole, rejectCrossOriginMutation, requireAuthenticated } from './auth';
 import { parseRequestBody, sendResponse } from './helper';
 import { sanitizeUserRows } from './sanitize';
@@ -856,6 +856,84 @@ export default async function handler(req: PushApiRequest, res: PushApiResponse)
         message: 'Only the President or Secretary may delete resolutions.',
       });
     }
+
+    // Archive-First & President-Only Permanent Deletion guard on bulk sync deletions.
+    // Pending registration rejections remain direct; all archivable records must be archived
+    // first and may only be permanently deleted by the President.
+    const isPendingKey = (key: string) => {
+      const n = String(key || '').trim().toLowerCase().replace(/[-_\s]/g, '');
+      return n === 'pendingmember' || n === 'pendingmembers';
+    };
+    const pendingDeletionsToCheck: Array<{ table: string; ids: string[] }> = [];
+    if (safeState.deletedIds && typeof safeState.deletedIds === 'object') {
+      for (const [key, val] of Object.entries(safeState.deletedIds as Record<string, unknown>)) {
+        const ids = Array.isArray(val) ? val.filter((v): v is string => typeof v === 'string' && Boolean(v)) : [];
+        if (ids.length === 0 || isPendingKey(key)) continue;
+        const table = lookupEntityTable(key);
+        if (!table) continue;
+        if (table === 'membership_payments') {
+          return sendResponse(res, 403, {
+            success: false,
+            message: 'Membership payment records are archive/void-only and cannot be permanently deleted.',
+          });
+        }
+        if (ARCHIVABLE_TABLE_SET.has(table)) {
+          if (!isPresidentRole(user.role)) {
+            return sendResponse(res, 403, {
+              success: false,
+              message: 'Only the President may permanently delete archived records. Archive the record first instead.',
+            });
+          }
+          pendingDeletionsToCheck.push({ table, ids });
+        }
+      }
+    }
+    if (safeState.deleteItem && safeState.deleteItem.entity && safeState.deleteItem.id && !isPendingKey(safeState.deleteItem.entity)) {
+      const table = lookupEntityTable(safeState.deleteItem.entity);
+      if (table === 'membership_payments') {
+        return sendResponse(res, 403, {
+          success: false,
+          message: 'Membership payment records are archive/void-only and cannot be permanently deleted.',
+        });
+      }
+      if (table && ARCHIVABLE_TABLE_SET.has(table)) {
+        if (!isPresidentRole(user.role)) {
+          return sendResponse(res, 403, {
+            success: false,
+            message: 'Only the President may permanently delete archived records. Archive the record first instead.',
+          });
+        }
+        pendingDeletionsToCheck.push({ table, ids: [String(safeState.deleteItem.id)] });
+      }
+    }
+    if (pendingDeletionsToCheck.length > 0) {
+      const pool = getPool();
+      for (const { table, ids } of pendingDeletionsToCheck) {
+        const resCheck = await pool.query(
+          `SELECT id, COALESCE(is_archived, FALSE) AS is_archived FROM ${table} WHERE id = ANY($1)`,
+          [ids]
+        );
+        if (resCheck.rows.some((row: any) => row.is_archived !== true)) {
+          return sendResponse(res, 409, {
+            success: false,
+            message: 'Records must be archived before they can be permanently deleted.',
+          });
+        }
+        if (table === 'financial_transactions') {
+          const txRes = await pool.query(
+            `SELECT id, audited_status, president_approval_status FROM financial_transactions WHERE id = ANY($1)`,
+            [ids]
+          );
+          if (txRes.rows.some((r: any) => r.audited_status === 'Audited' || r.president_approval_status === 'Approved')) {
+            return sendResponse(res, 403, {
+              success: false,
+              message: 'Audited or President-approved financial transactions are archive-only and cannot be permanently deleted.',
+            });
+          }
+        }
+      }
+    }
+
     await saveFullStateToPostgres(getPool(), safeState);
     return sendResponse(res, 200, { success: true, offlineMode: false, message: 'State successfully synced.' });
   } catch (error: any) {

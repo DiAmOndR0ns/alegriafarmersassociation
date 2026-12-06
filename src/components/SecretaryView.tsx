@@ -5,7 +5,7 @@ import {
   MapPin, CheckCircle, FilePlus, Calendar,
   Trash2, UserPlus, Info, Tag, Printer, UserCheck,
   CheckCircle2, AlertCircle, XCircle, Award, Sparkles, ShieldCheck, Clock,
-  Key, KeyRound, Copy, Check, Eye, EyeOff, RefreshCw, Edit3
+  Key, KeyRound, Copy, Check, Eye, EyeOff, RefreshCw, Edit3, Archive, ArchiveRestore
 } from 'lucide-react';
 import PrintMinutesModal from './PrintMinutesModal';
 import PrintAttendanceModal from './PrintAttendanceModal';
@@ -14,6 +14,8 @@ import SecretaryTemplatesModal from './SecretaryTemplatesModal';
 import AFAMemberLists from './AFAMemberLists';
 import MemberIdBadgeModal from './MemberIdBadgeModal';
 import AffiliationManager from './AffiliationManager';
+import ArchiveRecordModal from './ArchiveRecordModal';
+import PermanentDeleteModal from './PermanentDeleteModal';
 import { splitName } from '../utils/names';
 import { getMembershipStanding, hasAssignedMemberId, PENDING_MEMBER_ID_LABEL, UNPAID_DUES_REASON } from '../utils/membership';
 import { generateInitialPassword, validatePasswordPolicy } from '../utils/passwordPolicy';
@@ -30,7 +32,8 @@ interface SecretaryViewProps {
   ) => { saved: boolean; accountCreated: boolean } | Promise<{ saved: boolean; accountCreated: boolean }> | void;
   onUpdateMember?: (member: Member) => void;
   onUpdateMemberStatus: (id: string, status: 'Active' | 'Inactive') => void;
-  onDeleteMember: (id: string) => void;
+  onToggleArchiveMember?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteMember?: (id: string, reason?: string) => void;
   onDeletePendingMember?: (id: string) => void;
   onApproveMemberRegistration?: (memberId: string) => void | Promise<void>;
   onManageMemberLogin?: (memberId: string, username: string, initialPassword: string) => boolean | void | Promise<boolean | void>;
@@ -39,11 +42,13 @@ interface SecretaryViewProps {
   meetings: Meeting[];
   onAddMeeting: (meeting: Omit<Meeting, 'id'>) => void;
   onUpdateMeeting: (meeting: Meeting) => void;
-  onDeleteMeeting?: (id: string) => void;
+  onToggleArchiveMeeting?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteMeeting?: (id: string, reason?: string) => void;
 
   resolutions: Resolution[];
   onAddResolution: (resolution: Omit<Resolution, 'id' | 'status'>) => void;
-  onDeleteResolution?: (id: string) => void;
+  onToggleArchiveResolution?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteResolution?: (id: string, reason?: string) => void;
 
   isOnline: boolean;
   onOpenReportModal?: () => void;
@@ -95,6 +100,7 @@ export default function SecretaryView({
   onAddMember,
   onUpdateMember,
   onUpdateMemberStatus,
+  onToggleArchiveMember,
   onDeleteMember,
   onDeletePendingMember,
   onApproveMemberRegistration,
@@ -103,9 +109,11 @@ export default function SecretaryView({
   meetings,
   onAddMeeting,
   onUpdateMeeting,
+  onToggleArchiveMeeting,
   onDeleteMeeting,
   resolutions,
   onAddResolution,
+  onToggleArchiveResolution,
   onDeleteResolution,
   isOnline,
   onOpenReportModal,
@@ -205,10 +213,17 @@ export default function SecretaryView({
   const [meetingAgenda, setMeetingAgenda] = useState('');
   const [meetingMinutes, setMeetingMinutes] = useState('');
 
-  // Deletion confirmation modal states (avoid browser window.confirm in iframe)
+  // Archive & Permanent Delete modal states
+  const [memberArchiveFilter, setMemberArchiveFilter] = useState<'active' | 'archived'>('active');
+  const [meetingArchiveFilter, setMeetingArchiveFilter] = useState<'active' | 'archived'>('active');
+  const [resolutionArchiveFilter, setResolutionArchiveFilter] = useState<'active' | 'archived'>('active');
+  const [memberToArchive, setMemberToArchive] = useState<Member | null>(null);
+  const [meetingToArchive, setMeetingToArchive] = useState<Meeting | null>(null);
+  const [resolutionToArchive, setResolutionToArchive] = useState<Resolution | null>(null);
   const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
   const [meetingToDelete, setMeetingToDelete] = useState<Meeting | null>(null);
   const [resolutionToDelete, setResolutionToDelete] = useState<Resolution | null>(null);
+  const isPresident = currentRole === 'President';
 
   // Resolution Form State
   const [showResModal, setShowResModal] = useState(false);
@@ -477,8 +492,18 @@ export default function SecretaryView({
       Boolean(linked && linked.role === 'Member' && !linked.isApproved)
     );
   };
-  const pendingApprovalCount = members.filter(isMemberPendingSecretaryApproval).length;
-  const filteredMembers = members.filter(member => {
+  const activeMembers = members.filter(m => !m.isArchived);
+  const archivedMembers = members.filter(m => Boolean(m.isArchived));
+  const scopedMembers = memberArchiveFilter === 'active' ? activeMembers : archivedMembers;
+  const activeMeetings = meetings.filter(m => !m.isArchived);
+  const archivedMeetings = meetings.filter(m => Boolean(m.isArchived));
+  const visibleMeetings = meetingArchiveFilter === 'active' ? activeMeetings : archivedMeetings;
+  const activeResolutions = resolutions.filter(r => !r.isArchived);
+  const archivedResolutions = resolutions.filter(r => Boolean(r.isArchived));
+  const visibleResolutions = resolutionArchiveFilter === 'active' ? activeResolutions : archivedResolutions;
+
+  const pendingApprovalCount = activeMembers.filter(isMemberPendingSecretaryApproval).length;
+  const filteredMembers = scopedMembers.filter(member => {
     const memberCrops = Array.isArray(member.primaryCrops) ? member.primaryCrops : [];
     const matchesSearch = (member.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
                           (member.memberIdNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -723,6 +748,29 @@ export default function SecretaryView({
             )}
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => { setMemberArchiveFilter('active'); setMemberPage(1); }}
+                className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${memberArchiveFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+              >
+                Active Members ({activeMembers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => { setMemberArchiveFilter('archived'); setMemberPage(1); }}
+                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${memberArchiveFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>Archived ({archivedMembers.length})</span>
+              </button>
+            </div>
+            <span className="text-[11px] text-[#4A5F57]">
+              Archiving preserves membership payment &amp; DOLE history. Only the President may permanently delete archived records.
+            </span>
+          </div>
+
           <div className="flex flex-col sm:flex-row justify-between gap-3">
             <div className="flex flex-wrap gap-2 flex-1">
               <div className="relative flex-1 min-w-[200px]">
@@ -933,30 +981,64 @@ export default function SecretaryView({
                                 <span>Approve</span>
                               </button>
                             )}
-                            <button
-                              id={`edit-member-${member.id}`}
-                              onClick={() => handleOpenEditMember(member)}
-                              className="text-[#1B4332] hover:text-[#143326] p-1.5 rounded-lg hover:bg-[#EAF4EC] border border-[#D5CFC1] transition-all inline-flex items-center justify-center cursor-pointer"
-                              title="Edit farmer details and other IDs"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              id={`badge-member-${member.id}`}
-                              onClick={() => setSelectedMemberForBadge(member)}
-                              className="text-[#1B4332] hover:text-[#143326] p-1.5 rounded-lg hover:bg-[#EAF4EC] border border-[#D5CFC1] transition-all inline-flex items-center justify-center cursor-pointer"
-                              title="Print Member ID Badge"
-                            >
-                              <Award className="w-4 h-4" />
-                            </button>
-                            <button
-                              id={`delete-member-${member.id}`}
-                              onClick={() => setMemberToDelete(member)}
-                              className="text-rose-600 hover:text-rose-800 p-1.5 rounded-lg hover:bg-rose-50 border border-rose-200 transition-all inline-flex items-center justify-center cursor-pointer"
-                              title="Delete member from database"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {!member.isArchived ? (
+                              <>
+                                <button
+                                  id={`edit-member-${member.id}`}
+                                  onClick={() => handleOpenEditMember(member)}
+                                  className="text-[#1B4332] hover:text-[#143326] p-1.5 rounded-lg hover:bg-[#EAF4EC] border border-[#D5CFC1] transition-all inline-flex items-center justify-center cursor-pointer"
+                                  title="Edit farmer details and other IDs"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  id={`badge-member-${member.id}`}
+                                  onClick={() => setSelectedMemberForBadge(member)}
+                                  className="text-[#1B4332] hover:text-[#143326] p-1.5 rounded-lg hover:bg-[#EAF4EC] border border-[#D5CFC1] transition-all inline-flex items-center justify-center cursor-pointer"
+                                  title="Print Member ID Badge"
+                                >
+                                  <Award className="w-4 h-4" />
+                                </button>
+                                {onToggleArchiveMember && (
+                                  <button
+                                    id={`archive-member-${member.id}`}
+                                    type="button"
+                                    onClick={() => setMemberToArchive(member)}
+                                    className="text-amber-800 hover:text-amber-950 px-2 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 transition-all inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="Archive member (preserves dues & roster history)"
+                                  >
+                                    <Archive className="w-3.5 h-3.5" />
+                                    <span>Archive</span>
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {onToggleArchiveMember && (
+                                  <button
+                                    id={`restore-member-${member.id}`}
+                                    type="button"
+                                    onClick={() => onToggleArchiveMember(member.id, false)}
+                                    className="text-emerald-800 hover:text-emerald-950 px-2 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 transition-all inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="Restore member to active roster"
+                                  >
+                                    <ArchiveRestore className="w-3.5 h-3.5" />
+                                    <span>Restore</span>
+                                  </button>
+                                )}
+                                {isPresident && onDeleteMember && (
+                                  <button
+                                    id={`delete-member-${member.id}`}
+                                    type="button"
+                                    onClick={() => setMemberToDelete(member)}
+                                    className="text-rose-600 hover:text-rose-800 p-1.5 rounded-lg hover:bg-rose-50 border border-rose-200 transition-all inline-flex items-center justify-center cursor-pointer"
+                                    title="Permanently delete archived member (President Only)"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1012,8 +1094,26 @@ export default function SecretaryView({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setMeetingArchiveFilter('active')}
+              className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${meetingArchiveFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+            >
+              Active ({activeMeetings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMeetingArchiveFilter('archived')}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${meetingArchiveFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Archived ({archivedMeetings.length})</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 gap-4">
-            {meetings.map((meeting) => {
+            {visibleMeetings.map((meeting) => {
               const rec = meeting.attendanceRecord || {};
               const present = Object.values(rec).filter(v => v === 'Present').length;
               const absent = Object.values(rec).filter(v => v === 'Absent').length;
@@ -1086,15 +1186,45 @@ export default function SecretaryView({
                           <Printer className="w-3.5 h-3.5" />
                           <span>Print Minutes</span>
                         </button>
-                        {onDeleteMeeting && (
-                          <button
-                            id={`delete-meeting-btn-${meeting.id}`}
-                            onClick={() => setMeetingToDelete(meeting)}
-                            className="flex items-center justify-center p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg transition-all cursor-pointer border border-rose-200"
-                            title="Delete meeting record"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        {!meeting.isArchived ? (
+                          onToggleArchiveMeeting && (
+                            <button
+                              id={`archive-meeting-btn-${meeting.id}`}
+                              type="button"
+                              onClick={() => setMeetingToArchive(meeting)}
+                              className="flex items-center justify-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-lg transition-all cursor-pointer border border-amber-300"
+                              title="Archive meeting record"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>Archive</span>
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            {onToggleArchiveMeeting && (
+                              <button
+                                id={`restore-meeting-btn-${meeting.id}`}
+                                type="button"
+                                onClick={() => onToggleArchiveMeeting(meeting.id, false)}
+                                className="flex items-center justify-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg transition-all cursor-pointer border border-emerald-300"
+                                title="Restore meeting record"
+                              >
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                                <span>Restore</span>
+                              </button>
+                            )}
+                            {isPresident && onDeleteMeeting && (
+                              <button
+                                id={`delete-meeting-btn-${meeting.id}`}
+                                type="button"
+                                onClick={() => setMeetingToDelete(meeting)}
+                                className="flex items-center justify-center p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg transition-all cursor-pointer border border-rose-200"
+                                title="Permanently delete archived meeting (President Only)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -1132,8 +1262,26 @@ export default function SecretaryView({
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setResolutionArchiveFilter('active')}
+              className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${resolutionArchiveFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+            >
+              Active ({activeResolutions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setResolutionArchiveFilter('archived')}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${resolutionArchiveFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Archived ({archivedResolutions.length})</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {resolutions.map((res) => (
+            {visibleResolutions.map((res) => (
               <div key={res.id} className="bg-[#F7F4EF] border border-[#D5CFC1] rounded-2xl p-5 flex flex-col justify-between shadow-md relative overflow-hidden">
                 <div className={`absolute top-0 right-0 h-1.5 w-full ${res.status === 'Approved' ? 'bg-emerald-600' : 'bg-amber-500'}`} />
                 <div>
@@ -1149,15 +1297,45 @@ export default function SecretaryView({
                       }`}>
                         {res.status}
                       </span>
-                      {onDeleteResolution && (
-                        <button
-                          id={`delete-resolution-btn-${res.id}`}
-                          onClick={() => setResolutionToDelete(res)}
-                          className="p-1 text-[#4A5F57] hover:text-rose-600 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer"
-                          title="Delete resolution"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      {!res.isArchived ? (
+                        onToggleArchiveResolution && (
+                          <button
+                            id={`archive-resolution-btn-${res.id}`}
+                            type="button"
+                            onClick={() => setResolutionToArchive(res)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                            title="Archive resolution"
+                          >
+                            <Archive className="w-3 h-3" />
+                            <span>Archive</span>
+                          </button>
+                        )
+                      ) : (
+                        <>
+                          {onToggleArchiveResolution && (
+                            <button
+                              id={`restore-resolution-btn-${res.id}`}
+                              type="button"
+                              onClick={() => onToggleArchiveResolution(res.id, false)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors cursor-pointer"
+                              title="Restore resolution"
+                            >
+                              <ArchiveRestore className="w-3 h-3" />
+                              <span>Restore</span>
+                            </button>
+                          )}
+                          {isPresident && onDeleteResolution && (
+                            <button
+                              id={`delete-resolution-btn-${res.id}`}
+                              type="button"
+                              onClick={() => setResolutionToDelete(res)}
+                              className="p-1 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer"
+                              title="Permanently delete archived resolution (President Only)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -2291,134 +2469,89 @@ export default function SecretaryView({
         </div>
       )}
 
-      {/* CONFIRM DELETE MEMBER IN-MODAL DIALOG */}
-      {memberToDelete && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in text-left">
-          <div className="bg-[#F7F4EF] border-2 border-rose-600/40 w-full max-w-md rounded-3xl shadow-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3 border-b border-[#D5CFC1] pb-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
-                <Trash2 className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-[#1B4332] text-base">Remove This Member?</h3>
-                <p className="text-xs text-[#4A5F57]">Remove Member from Roster</p>
-              </div>
-            </div>
+      {/* STAGE 1: ARCHIVE MODALS (Members, Meetings, Resolutions) */}
+      <ArchiveRecordModal
+        isOpen={Boolean(memberToArchive)}
+        entityLabel="Member"
+        recordTitle={memberToArchive?.name || ''}
+        recordSubtitle={memberToArchive ? `ID: ${memberToArchive.memberIdNumber || PENDING_MEMBER_ID_LABEL} • ${memberToArchive.farmLocation}` : undefined}
+        impactNote="Archiving hides this farmer from active lists and pauses any linked Member portal login. All historical membership payment receipts and DOLE snapshots remain preserved."
+        onClose={() => setMemberToArchive(null)}
+        onConfirm={(reason) => {
+          if (memberToArchive) onToggleArchiveMember?.(memberToArchive.id, true, reason);
+          setMemberToArchive(null);
+        }}
+      />
 
-            <div className="bg-white border border-[#D5CFC1] p-4 rounded-2xl space-y-2">
-              <p className="text-sm font-bold text-[#1B4332]">{memberToDelete.name}</p>
-              <p className="text-xs text-[#4A5F57]">ID: <strong className="text-[#1B4332]">{memberToDelete.memberIdNumber}</strong> • Sitio: <strong className="text-[#1B4332]">{memberToDelete.farmLocation}</strong></p>
-              <p className="text-xs text-rose-700 font-medium">This action also removes any linked portal login and auto-syncs to the cloud database.</p>
-            </div>
+      <ArchiveRecordModal
+        isOpen={Boolean(meetingToArchive)}
+        entityLabel="Meeting"
+        recordTitle={meetingToArchive?.title || ''}
+        recordSubtitle={meetingToArchive ? `${meetingToArchive.date} • ${meetingToArchive.location}` : undefined}
+        onClose={() => setMeetingToArchive(null)}
+        onConfirm={(reason) => {
+          if (meetingToArchive) onToggleArchiveMeeting?.(meetingToArchive.id, true, reason);
+          setMeetingToArchive(null);
+        }}
+      />
 
-            <div className="flex gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setMemberToDelete(null)}
-                className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#4A5F57] rounded-xl text-xs font-bold border border-[#D5CFC1] transition-all cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onDeleteMember(memberToDelete.id);
-                  setMemberToDelete(null);
-                }}
-                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
-              >
-                Yes, Remove
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ArchiveRecordModal
+        isOpen={Boolean(resolutionToArchive)}
+        entityLabel="Resolution"
+        recordTitle={resolutionToArchive ? `${resolutionToArchive.resolutionNumber}: ${resolutionToArchive.title}` : ''}
+        recordSubtitle={resolutionToArchive ? `Status: ${resolutionToArchive.status} • Date: ${resolutionToArchive.dateAgreed}` : undefined}
+        onClose={() => setResolutionToArchive(null)}
+        onConfirm={(reason) => {
+          if (resolutionToArchive) onToggleArchiveResolution?.(resolutionToArchive.id, true, reason);
+          setResolutionToArchive(null);
+        }}
+      />
 
-      {/* CONFIRM DELETE MEETING IN-MODAL DIALOG */}
-      {meetingToDelete && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in text-left">
-          <div className="bg-[#F7F4EF] border-2 border-rose-600/40 w-full max-w-md rounded-3xl shadow-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3 border-b border-[#D5CFC1] pb-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
-                <Trash2 className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-[#1B4332] text-base">Delete This Meeting?</h3>
-                <p className="text-xs text-[#4A5F57]">Delete Assembly Meeting Record</p>
-              </div>
-            </div>
+      {/* STAGE 2: PERMANENT DELETE MODALS (President Only, Archived Records Only) */}
+      <PermanentDeleteModal
+        isOpen={Boolean(memberToDelete)}
+        entityLabel="Member"
+        recordTitle={memberToDelete?.name || ''}
+        recordSubtitle={memberToDelete ? `ID: ${memberToDelete.memberIdNumber || PENDING_MEMBER_ID_LABEL} • ${memberToDelete.farmLocation}` : undefined}
+        archivedDate={memberToDelete?.archivedDate}
+        archivedBy={memberToDelete?.archivedBy}
+        archiveReason={memberToDelete?.archiveReason}
+        cascadeWarning="Permanently deleting this archived member will also erase any linked plain Member login account and their membership payment rows from PostgreSQL."
+        onClose={() => setMemberToDelete(null)}
+        onConfirm={(reason) => {
+          if (memberToDelete) onDeleteMember?.(memberToDelete.id, reason);
+          setMemberToDelete(null);
+        }}
+      />
 
-            <div className="bg-white border border-[#D5CFC1] p-4 rounded-2xl space-y-2">
-              <p className="text-sm font-bold text-[#1B4332]">{meetingToDelete.title}</p>
-              <p className="text-xs text-[#4A5F57]">Date: <strong className="text-[#1B4332]">{meetingToDelete.date}</strong> • Location: <strong className="text-[#1B4332]">{meetingToDelete.location}</strong></p>
-              <p className="text-xs text-rose-700 font-medium">Deleting this record immediately syncs to the cloud database.</p>
-            </div>
+      <PermanentDeleteModal
+        isOpen={Boolean(meetingToDelete)}
+        entityLabel="Meeting"
+        recordTitle={meetingToDelete?.title || ''}
+        recordSubtitle={meetingToDelete ? `${meetingToDelete.date} • ${meetingToDelete.location}` : undefined}
+        archivedDate={meetingToDelete?.archivedDate}
+        archivedBy={meetingToDelete?.archivedBy}
+        archiveReason={meetingToDelete?.archiveReason}
+        onClose={() => setMeetingToDelete(null)}
+        onConfirm={(reason) => {
+          if (meetingToDelete) onDeleteMeeting?.(meetingToDelete.id, reason);
+          setMeetingToDelete(null);
+        }}
+      />
 
-            <div className="flex gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setMeetingToDelete(null)}
-                className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#4A5F57] rounded-xl text-xs font-bold border border-[#D5CFC1] transition-all cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onDeleteMeeting) onDeleteMeeting(meetingToDelete.id);
-                  setMeetingToDelete(null);
-                }}
-                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
-              >
-                Yes, Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* CONFIRM DELETE RESOLUTION IN-MODAL DIALOG */}
-      {resolutionToDelete && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in text-left">
-          <div className="bg-[#F7F4EF] border-2 border-rose-600/40 w-full max-w-md rounded-3xl shadow-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3 border-b border-[#D5CFC1] pb-3.5">
-              <div className="w-11 h-11 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
-                <Trash2 className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-[#1B4332] text-base">Delete This Resolution?</h3>
-                <p className="text-xs text-[#4A5F57]">Delete Resolution Confirmation</p>
-              </div>
-            </div>
-
-            <div className="bg-white border border-[#D5CFC1] p-4 rounded-2xl space-y-2">
-              <p className="text-sm font-bold text-[#1B4332]">{resolutionToDelete.resolutionNumber}: {resolutionToDelete.title}</p>
-              <p className="text-xs text-[#4A5F57]">Status: <strong className="text-[#1B4332]">{resolutionToDelete.status}</strong> • Date: <strong className="text-[#1B4332]">{resolutionToDelete.dateAgreed}</strong></p>
-              <p className="text-xs text-rose-700 font-medium">Removing this record immediately syncs to the live database.</p>
-            </div>
-
-            <div className="flex gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setResolutionToDelete(null)}
-                className="flex-1 py-2.5 bg-white hover:bg-[#F0EDE7] text-[#4A5F57] rounded-xl text-xs font-bold border border-[#D5CFC1] transition-all cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onDeleteResolution) onDeleteResolution(resolutionToDelete.id);
-                  setResolutionToDelete(null);
-                }}
-                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black transition-all shadow-md cursor-pointer"
-              >
-                Yes, Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PermanentDeleteModal
+        isOpen={Boolean(resolutionToDelete)}
+        entityLabel="Resolution"
+        recordTitle={resolutionToDelete ? `${resolutionToDelete.resolutionNumber}: ${resolutionToDelete.title}` : ''}
+        archivedDate={resolutionToDelete?.archivedDate}
+        archivedBy={resolutionToDelete?.archivedBy}
+        archiveReason={resolutionToDelete?.archiveReason}
+        onClose={() => setResolutionToDelete(null)}
+        onConfirm={(reason) => {
+          if (resolutionToDelete) onDeleteResolution?.(resolutionToDelete.id, reason);
+          setResolutionToDelete(null);
+        }}
+      />
     </div>
   );
 }

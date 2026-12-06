@@ -38,6 +38,7 @@ type SafeUser = {
   isRsbsaRegistered: boolean;
   mustChangePassword: boolean;
   mfaEnabled: boolean;
+  isArchived?: boolean;
 };
 
 type TokenClaims = {
@@ -151,9 +152,9 @@ export function rejectCrossOriginMutation(req: any): boolean {
 }
 
 export async function getAuthenticatedUser(req: any): Promise<SafeUser | null> {
-  // Fail closed: an unapproved account must not reach any data endpoint.
+  // Fail closed: an unapproved or archived account must not reach any data endpoint.
   const user = await readAuthenticatedUser(req);
-  return user && user.isApproved ? user : null;
+  return user && user.isApproved && !user.isArchived ? user : null;
 }
 
 /**
@@ -233,6 +234,7 @@ function safeUser(row: any): SafeUser {
     isRsbsaRegistered: Boolean(row.is_rsbsa_registered),
     mustChangePassword: Boolean(row.must_change_password),
     mfaEnabled: Boolean(row.mfa_enabled),
+    isArchived: Boolean(row.is_archived),
   };
 }
 
@@ -498,6 +500,9 @@ export async function loginHandler(req: any, res: any) {
     const result = await pool.query(`${USER_PROFILE_SELECT} WHERE lower(u.username) = lower($1) LIMIT 1`, [body.username.trim()]);
     const user = result.rows[0];
     if (!user) return errorResponse(res, 401, 'Invalid username or password.');
+    if (user.is_archived) {
+      return errorResponse(res, 403, 'This account has been archived. Contact an officer to restore access.');
+    }
     if (!user.is_approved) return errorResponse(res, 401, 'Invalid username or password.');
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
       return errorResponse(res, 423, 'Account temporarily locked. Try again later.');
@@ -1331,7 +1336,7 @@ export async function selfRegisterHandler(req: any, res: any) {
       message: 'Registration submitted! The Secretary will review and approve your registration, and the Treasurer will verify your membership fee.'
     });
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch(() => { });
     console.error('[Auth self-register failure]', error);
     return errorResponse(res, 500, 'Unable to submit registration right now.');
   } finally {
