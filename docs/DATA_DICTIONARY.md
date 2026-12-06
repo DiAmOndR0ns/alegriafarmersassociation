@@ -1,8 +1,9 @@
 # Data Dictionary — Alegria Farmers Association (AFA) Management System
 
 > [!NOTE]
-> **Schema Version:** `2026-12-03-igp-handlers-v5` · **DBMS:** PostgreSQL (Supabase) · **Source:** [db.ts](../src/api/db.ts) · **Paired ERD:** [fams-erd-normalized-highres.png](./fams-erd-normalized-highres.png)
+> **Schema Version:** `2026-12-06-archive-columns-v9` · **DBMS:** PostgreSQL (Supabase) · **Source:** [src/api/db.ts](../src/api/db.ts) · **Paired ERD:** [docs/ERD.md](./ERD.md)
 > **Scope:** 39 normalized database tables and 2 derived SQL views (`Tables 3–43`). Note: Table numbers can be adjusted to match your manuscript's chapter numbering.
+> **Security & Retention Controls (v8–v9):** Server-side session revocation (`users.session_version`), Archive-First soft-archiving (`is_archived`, `archived_date`, `archived_by`, `archive_reason`) across 14 archivable tables, active-roster exclusion of archived accounts/members, and strictly append-only `system_logs`.
 
 ---
 
@@ -32,6 +33,10 @@
 | registration_status | VARCHAR(80) | Onboarding workflow stage replacing the legacy pending_members table | Pending Secretary Approval, Awaiting Treasurer Fee, Confirmed (default: Confirmed) | Confirmed |
 | approved_by_secretary | TEXT | Display name of the Secretary who vetted and approved the registration | Any string or NULL | Maria Santos |
 | approved_by_secretary_date | VARCHAR(50) | Date when the Secretary approved the membership application | ISO date (YYYY-MM-DD) or NULL | 2026-01-14 |
+| is_archived | BOOLEAN | Soft-archive flag removing the member from active rosters, dues lists, roll calls, and dividend sheets while preserving payment history | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the member record was moved to the Archive Vault | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the member | Any string or NULL | Secretary (Maria Santos) |
+| archive_reason | TEXT | Recorded justification for archiving the member | Any string or NULL | Relocated outside Barangay Alegria |
 
 Table 3 presents the data dictionary for the Members (members) entity. It serves as the single source of truth for all farmer profiles, association officers, and pending self-registered applicants across Barangay Alegria.
 
@@ -86,8 +91,13 @@ Table 5 presents the data dictionary for the Member Affiliations (member_affilia
 | pending_totp_secret | TEXT | Unconfirmed TOTP secret held temporarily during 2FA setup | Base32 TOTP secret or NULL | KZXW6YTBOI====== |
 | mfa_enabled | BOOLEAN | Indicates whether two-factor authentication (TOTP) is active for the account | TRUE, FALSE (default: FALSE) | TRUE |
 | totp_last_used_step | BIGINT | Most recent accepted 30-second TOTP time window to prevent replay attacks | Positive integer or NULL | 58943210 |
+| session_version | INTEGER | Monotonic counter incremented on logout, password change/reset, and MFA reset to immediately revoke all previously issued session cookies | Non-negative integer (default: 0) | 3 |
+| is_archived | BOOLEAN | Soft-archive flag pausing sign-in and removing the account from active officer/member rosters while retaining audit history | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the user account was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the account | Any string or NULL | President (Roberto Reyes) |
+| archive_reason | TEXT | Recorded justification for archiving the user account | Any string or NULL | End of officer term |
 
-Table 6 presents the data dictionary for the Users (users) entity. It exclusively stores authentication credentials, role assignments, lockout controls, and multi-factor authentication metadata while delegating all personal farmer details to the members table.
+Table 6 presents the data dictionary for the Users (users) entity. It exclusively stores authentication credentials, role assignments, lockout controls, multi-factor authentication metadata, server-side session revocation state, and archive metadata while delegating all personal farmer details to the members table.
 
 ---
 
@@ -125,6 +135,10 @@ Table 7 presents the data dictionary for the User Password History (user_passwor
 | approved_by | TEXT | Display name of the President or delegated Vice President who approved the minutes | Any string or NULL | Roberto Reyes |
 | approved_date | VARCHAR(50) | Date when the meeting minutes were formally approved | ISO date (YYYY-MM-DD) or NULL | 2026-03-18 |
 | approval_remarks | TEXT | Executive remarks or revision notes recorded during review | Any string or NULL | Minutes verified accurate and complete. |
+| is_archived | BOOLEAN | Soft-archive flag moving the meeting record to the Archive Vault | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the meeting record was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the meeting | Any string or NULL | Secretary (Maria Santos) |
+| archive_reason | TEXT | Recorded justification for archiving the meeting | Any string or NULL | Duplicate draft entry |
 
 Table 8 presents the data dictionary for the Meetings (meetings) entity. It documents General Assembly and Board meetings, official minutes, and the executive sign-off workflow managed by the Secretary and President.
 
@@ -159,6 +173,10 @@ Table 9 presents the data dictionary for the Meeting Attendance (meeting_attenda
 | vote_against | INTEGER | Number of dissenting votes cast | Non-negative integer or NULL (default: 0) | 2 |
 | vote_abstain | INTEGER | Number of abstentions recorded | Non-negative integer or NULL (default: 0) | 4 |
 | status | VARCHAR(50) | Legislative lifecycle status of the resolution | Pending Approval, Approved, Returned, Archived, or NULL | Approved |
+| is_archived | BOOLEAN | Soft-archive flag hiding superseded or retired resolutions from active views | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the resolution was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the resolution | Any string or NULL | Secretary (Maria Santos) |
+| archive_reason | TEXT | Recorded justification for archiving the resolution | Any string or NULL | Superseded by RES-2026-09 |
 
 Table 10 presents the data dictionary for the Resolutions (resolutions) entity. It preserves formal policy decisions, motion sponsors, and voting tallies enacted by the association's leadership and General Assembly.
 
@@ -181,7 +199,7 @@ Table 10 presents the data dictionary for the Resolutions (resolutions) entity. 
 | reviewed_date | VARCHAR(50) | Date the President approved, declined, or revoked the delegation | ISO date (YYYY-MM-DD) or NULL | 2026-04-01 |
 | remarks | TEXT | Optional presidential remarks explaining the decision | Any string or NULL | Approved for duration of official travel. |
 
-Table 11 presents the data dictionary for the Delegation Requests (delegation_requests) entity. It governs time-bound executive authority transfers from the President to the Vice President with full accountability and revocation support.
+Table 11 presents the data dictionary for the Delegation Requests (delegation_requests) entity. It governs time-bound executive authority transfers from the President to the Vice President with full accountability and revocation support; delegation records are immutable and cannot be hard-deleted by any role.
 
 ---
 
@@ -219,6 +237,10 @@ Table 12 presents the data dictionary for the Delegation Request Scopes (delegat
 | attendees_count | INTEGER | Recorded count of participants who attended | Non-negative integer or NULL (default: 0) | 35 |
 | target_audience | TEXT | Intended participant group for the event | Any string or NULL | All Active Members |
 | image_url | TEXT | Event banner or documentation photograph URL | Valid URL, data URI, or NULL | https://cdn.afa.org/events/act01.jpg |
+| is_archived | BOOLEAN | Soft-archive flag hiding retired activities from active schedules and public feeds | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the activity record was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the activity | Any string or NULL | PIO (Elena Cruz) |
+| archive_reason | TEXT | Recorded justification for archiving the activity | Any string or NULL | Completed prior-year event |
 
 Table 13 presents the data dictionary for the Association Activities (activities) entity. It manages agricultural trainings, input distributions, and community programs published by the Public Information Officer and linked to related financial expenses.
 
@@ -239,6 +261,7 @@ Table 13 presents the data dictionary for the Association Activities (activities
 | is_archived | BOOLEAN | Soft-archive flag hiding retired notices from public and member feeds | TRUE, FALSE (default: FALSE) | FALSE |
 | archived_date | VARCHAR(50) | Date the announcement was moved to the PIO archive | ISO date (YYYY-MM-DD) or NULL | 2026-05-05 |
 | archived_by | TEXT | Display name of the officer who archived the announcement | Any string or NULL | Elena Cruz |
+| archive_reason | TEXT | Recorded justification for archiving the announcement | Any string or NULL | Distribution window concluded |
 
 Table 14 presents the data dictionary for the Public Announcements (announcements) entity. It powers association-wide notices on the Guest Portal and Member Dashboard while maintaining an archivable historical record.
 
@@ -255,6 +278,10 @@ Table 14 presents the data dictionary for the Public Announcements (announcement
 | ceb_title | TEXT | Cebuano-localized milestone headline | Any string or NULL | Opisyal nga Rehistro sa DOLE 2315 |
 | description | TEXT | Narrative description of the achievement | Any non-empty text | Officially accredited rural workers association under DOLE Region VII. |
 | icon | VARCHAR(50) | Lucide icon identifier rendered on the public timeline | Trophy, Award, Sprout, Users, Shield (default: Trophy) | Trophy |
+| is_archived | BOOLEAN | Soft-archive flag hiding retired milestone entries from the public portal | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the achievement was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the achievement | Any string or NULL | PIO (Elena Cruz) |
+| archive_reason | TEXT | Recorded justification for archiving the achievement | Any string or NULL | Replaced with updated milestone wording |
 
 Table 15 presents the data dictionary for the Association Achievements (achievements) entity. It stores historical milestones, accreditations, and awards of the Alegria Farmers Association for transparent public presentation on the Guest Portal.
 
@@ -295,6 +322,10 @@ Table 16 presents the data dictionary for the Fund Custody Channels (fund_channe
 | description | TEXT | Purpose, restrictions, and governance notes for the fund | Any string or NULL | Seed capital dedicated to poultry and crop livelihood projects. |
 | custodian | TEXT | Name or role of the accountable fund custodian | Any string or NULL | Treasurer |
 | last_updated | VARCHAR(50) | Date the fund record was last modified | ISO date (YYYY-MM-DD) or NULL | 2026-04-12 |
+| is_archived | BOOLEAN | Soft-archive flag retiring a closed fund from active disbursement pickers while preserving historical balances | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the fund was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the fund | Any string or NULL | Treasurer (Ana Lim) |
+| archive_reason | TEXT | Recorded justification for archiving the fund | Any string or NULL | Grant program fully liquidated |
 
 Table 17 presents the data dictionary for the Organization Funds (organization_funds) entity. It catalogs every financial pool managed by the association, including government grants, membership dues, and livelihood capital.
 
@@ -340,6 +371,10 @@ Table 18 presents the data dictionary for the Organization Fund Openings (organi
 | president_approved_by | TEXT | Display name of the President or delegated Vice President who signed off | Any string or NULL | Roberto Reyes |
 | president_approved_date | VARCHAR(50) | Date of executive sign-off | ISO date (YYYY-MM-DD) or NULL | 2026-04-13 |
 | president_approval_remarks | TEXT | Remarks recorded by the President during approval or return | Any string or NULL | Approved for posting. |
+| is_archived | BOOLEAN | Soft-archive flag removing an archived ledger entry from active reports (audited/approved entries remain archive-only protected) | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the financial transaction was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the transaction | Any string or NULL | Treasurer (Ana Lim) |
+| archive_reason | TEXT | Recorded justification for archiving the transaction | Any string or NULL | Reclassified duplicate entry |
 
 Table 19 presents the data dictionary for the Financial Transactions (financial_transactions) entity. It functions as the association's general ledger capturing all inflows and outflows along with dual Auditor and President oversight metadata.
 
@@ -537,6 +572,10 @@ Table 28 presents the data dictionary for the IGP Closed Years (igp_closed_years
 | status | VARCHAR(30) | Assignment status controlling eligibility for the project's 30% handlers cut | Active, Inactive (default: Active) | Active |
 | assigned_by | TEXT | Display name and role of the Treasurer who assigned the handler | Any string or NULL | Treasurer (Ana Lim) |
 | notes | TEXT | Optional operational notes regarding feeding, upkeep, or shift responsibilities | Any string or NULL | Morning and afternoon RTL layer care |
+| is_archived | BOOLEAN | Soft-archive flag removing a retired handler assignment from active 30% payout calculations | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the handler assignment was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the assignment | Any string or NULL | Treasurer (Ana Lim) |
+| archive_reason | TEXT | Recorded justification for archiving the handler assignment | Any string or NULL | Reassigned to another livelihood project |
 
 Table 29 presents the data dictionary for the IGP Project Handlers (igp_project_handlers) entity. Managed exclusively by the Treasurer and Assistant Treasurer, it links each Income-Generating Project to its assigned member handlers who equally share that project's 30% net income cut.
 
@@ -588,6 +627,10 @@ Table 31 presents the data dictionary for the IGP Livestock Headcounts (afa_igp_
 | fund_channel | VARCHAR(30) | Custody channel used to pay the expense | fcct, cash, collectibles, or NULL | fcct |
 | stage | TEXT | Target livestock stage incremented when purchasing live stock | RTL, Fattening, Breeding, Dispersal, General, or NULL | RTL |
 | expense_data | JSONB | Optional legacy JSON metadata payload preserved for backwards compatibility | Valid JSON object or NULL | {"supplier":"Cebu Agro Supply"} |
+| is_archived | BOOLEAN | Soft-archive flag excluding retired IGP expenses from active project totals (closed-year rows remain archive-only protected) | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the IGP expense was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the expense | Any string or NULL | Treasurer (Ana Lim) |
+| archive_reason | TEXT | Recorded justification for archiving the expense | Any string or NULL | Cancelled supplier order |
 
 Table 32 presents the data dictionary for the IGP Expenses (afa_igp_expenses) entity. It captures operational and capital outlays per livelihood project, including livestock acquisitions that directly increment live inventory counts.
 
@@ -612,6 +655,10 @@ Table 32 presents the data dictionary for the IGP Expenses (afa_igp_expenses) en
 | fund_source | TEXT | Display label of the fund credited with the proceeds | Any string or NULL | DSWD SLP Fund |
 | fund_channel | VARCHAR(30) | Custody channel receiving the proceeds | fcct, cash, collectibles, or NULL | cash |
 | notes | TEXT | Buyer details or discount remarks | Any string or NULL | Sold discounted cracked tray to local bakery |
+| is_archived | BOOLEAN | Soft-archive flag excluding retired IGP sales from active project totals (closed-year rows remain archive-only protected) | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the IGP sale was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the sale | Any string or NULL | Treasurer (Ana Lim) |
+| archive_reason | TEXT | Recorded justification for archiving the sale | Any string or NULL | Voided duplicate sale entry |
 
 Table 33 presents the data dictionary for the IGP Sales (afa_igp_sales) entity. It logs all livelihood revenues—including grade-specific regular and discounted cracked egg sales—and deducts sold stock from available inventories.
 
@@ -725,6 +772,10 @@ Table 37 presents the data dictionary for the IGP Harvest Grades (afa_igp_harves
 | updated_by | TEXT | Display name of the officer who last updated the listing | Any string or NULL | Elena Cruz |
 | managed_by | TEXT | Responsible officer or role maintaining the listing | Any string or NULL | PIO |
 | date_updated | VARCHAR(50) | Date the product listing was last modified | ISO date (YYYY-MM-DD) or NULL | 2026-04-12 |
+| is_archived | BOOLEAN | Soft-archive flag removing retired listings from the public Guest Portal and Member Market | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the product listing was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the product | Any string or NULL | PIO (Elena Cruz) |
+| archive_reason | TEXT | Recorded justification for archiving the product | Any string or NULL | Seasonal crop harvest ended |
 
 Table 38 presents the data dictionary for the Farmers' Market Products (products) entity. It publishes association IGP goods, member harvests, and rentable equipment to both the public Guest Portal and internal Member Market.
 
@@ -767,6 +818,10 @@ Table 39 presents the data dictionary for the Product Grade Prices (product_grad
 | recorded_by | TEXT | Display name of the officer who registered the asset | Any string or NULL | Ana Lim |
 | date_recorded | VARCHAR(50) | Date the asset was logged into association custody | ISO date (YYYY-MM-DD) or NULL | 2026-02-20 |
 | last_updated | VARCHAR(50) | Date of the most recent physical audit or condition update | ISO date (YYYY-MM-DD) or NULL | 2026-04-08 |
+| is_archived | BOOLEAN | Soft-archive flag retiring decommissioned or disposed assets from active custody lists | TRUE, FALSE (default: FALSE) | FALSE |
+| archived_date | VARCHAR(50) | Date the inventory item was archived | ISO date (YYYY-MM-DD) or NULL | 2026-12-06 |
+| archived_by | TEXT | Display name and role of the officer who archived the item | Any string or NULL | Auditor (Carlos Mendoza) |
+| archive_reason | TEXT | Recorded justification for archiving the inventory item | Any string or NULL | Equipment condemned beyond repair |
 
 Table 40 presents the data dictionary for the Association Inventory (inventory) entity. It tracks custodial farm machinery, tools, and rentable equipment from purchase verification through ongoing Auditor condition inspections.
 
@@ -797,8 +852,8 @@ Table 41 presents the data dictionary for the IGP Livestock Headcounts (v_igp_li
 | Field Name | Data Type | Description | Allowed Values | Example Values |
 | :--- | :--- | :--- | :--- | :--- |
 | key | VARCHAR(100) | Primary key identifying a system schema metadata parameter | schema_version | schema_version |
-| value | TEXT | Current applied database migration version identifier | Non-empty version string | 2026-12-03-igp-handlers-v5 |
-| updated_at | TIMESTAMPTZ | Timestamp when the latest schema migration successfully committed | ISO-8601 timestamp (default: NOW()) | 2026-12-02T14:40:12Z |
+| value | TEXT | Current applied database migration version identifier | Non-empty version string | 2026-12-06-archive-columns-v9 |
+| updated_at | TIMESTAMPTZ | Timestamp when the latest schema migration successfully committed | ISO-8601 timestamp (default: NOW()) | 2026-12-06T17:10:00Z |
 
 Table 42 presents the data dictionary for the Schema Metadata (schema_meta) entity. It stores the active schema version marker so serverless API instances can bypass redundant DDL migrations on cold start without acquiring table locks.
 
@@ -819,4 +874,4 @@ Table 42 presents the data dictionary for the Schema Metadata (schema_meta) enti
 | hash | TEXT | Cryptographic SHA-256 digest sealing this entry's content and previous_hash | 64-character hexadecimal string or NULL | 4f2a9c8e1d7b3a0e5c6f1b8d2a4e9f0c... |
 | previous_hash | TEXT | SHA-256 hash pointer linking to the immediately preceding log record in the chain | 64-character hexadecimal string or GENESIS | 8b1e4d9a2c7f0e3a5d6b8c1f4e2a9d7c... |
 
-Table 43 presents the data dictionary for the System Audit Logs (system_logs) entity. It provides a tamper-evident, hash-chained accountability trail whose historical actor snapshots remain intact even if user profiles or officer roles later change.
+Table 43 presents the data dictionary for the System Audit Logs (system_logs) entity. It provides a strictly append-only (`ON CONFLICT (id) DO NOTHING`), tamper-evident, hash-chained accountability trail that cannot be modified or deleted by any role—preserving historical actor snapshots even if user profiles or officer roles later change.
