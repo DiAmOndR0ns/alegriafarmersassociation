@@ -484,30 +484,41 @@ export default function App() {
       try {
         const storageKeys = ['bafa_members', 'bafa_pending_members', 'bafa_meetings', 'bafa_resolutions', 'bafa_transactions', 'bafa_announcements', 'bafa_afa_igp', 'bafa_products', 'bafa_activities', 'bafa_achievements', 'bafa_funds', 'bafa_inventory', 'bafa_delegation_requests', 'bafa_membership_payments', 'bafa_membership_year_snapshots', 'bafa_membership_dues_amount', 'bafa_sync_queue', 'bafa_deleted_ids', 'bafa_pending_cloud_sync', 'bafa_logs', 'bafa_users', 'bafa_current_user', 'bafa_read_announcements', 'bafa_closed_log_years', 'bafa_treasurer_categories'];
         clearSecureItems(['bafa_hog_raising', 'bafa_deleted_archive']);
-        await migrateSecureItems(storageKeys);
+        await migrateSecureItems(storageKeys).catch((migErr) => {
+          console.warn('[Local Storage] Partial migration warning (continuing boot):', migErr);
+        });
         if (cancelled) return;
+        const readSecureSafe = async <T,>(key: string): Promise<T | null> => {
+          try {
+            return await getSecureItem<T>(key);
+          } catch (readErr) {
+            console.warn(`[Local Storage] Clearing unreadable encrypted item "${key}" so cloud sync can repopulate it:`, readErr);
+            removeSecureItem(key);
+            return null;
+          }
+        };
         const [storedMembers, storedPendingMembers, storedMeetings, storedResolutions, storedTransactions, storedAnnouncements, storedLivestockIgp, storedProducts, storedActivities, storedAchievements, storedFunds, storedInventory, storedQueue, storedLogs, storedUsers, storedPendingCloudSync, storedDeletedIds, storedDelegationRequests, storedMembershipPayments, storedMembershipYearSnapshots, storedDuesAmount] = await Promise.all([
-          getSecureItem<Member[]>('bafa_members'),
-          getSecureItem<PendingMember[]>('bafa_pending_members'),
-          getSecureItem<Meeting[]>('bafa_meetings'),
-          getSecureItem<Resolution[]>('bafa_resolutions'),
-          getSecureItem<FinancialTransaction[]>('bafa_transactions'),
-          getSecureItem<Announcement[]>('bafa_announcements'),
-          getSecureItem<LivestockIgpState>('bafa_afa_igp'),
-          getSecureItem<Product[]>('bafa_products'),
-          getSecureItem<AssociationActivity[]>('bafa_activities'),
-          getSecureItem<AssociationAchievement[]>('bafa_achievements'),
-          getSecureItem<OrganizationFund[]>('bafa_funds'),
-          getSecureItem<InventoryItem[]>('bafa_inventory'),
-          getSecureItem<SyncQueueItem[]>('bafa_sync_queue'),
-          getSecureItem<SystemLog[]>('bafa_logs'),
-          getSecureItem<User[]>('bafa_users'),
-          getSecureItem<boolean>('bafa_pending_cloud_sync'),
-          getSecureItem<StoredDeletedIds>('bafa_deleted_ids'),
-          getSecureItem<DelegationRequest[]>('bafa_delegation_requests'),
-          getSecureItem<MembershipPayment[]>('bafa_membership_payments'),
-          getSecureItem<MembershipYearSnapshot[]>('bafa_membership_year_snapshots'),
-          getSecureItem<number>('bafa_membership_dues_amount')
+          readSecureSafe<Member[]>('bafa_members'),
+          readSecureSafe<PendingMember[]>('bafa_pending_members'),
+          readSecureSafe<Meeting[]>('bafa_meetings'),
+          readSecureSafe<Resolution[]>('bafa_resolutions'),
+          readSecureSafe<FinancialTransaction[]>('bafa_transactions'),
+          readSecureSafe<Announcement[]>('bafa_announcements'),
+          readSecureSafe<LivestockIgpState>('bafa_afa_igp'),
+          readSecureSafe<Product[]>('bafa_products'),
+          readSecureSafe<AssociationActivity[]>('bafa_activities'),
+          readSecureSafe<AssociationAchievement[]>('bafa_achievements'),
+          readSecureSafe<OrganizationFund[]>('bafa_funds'),
+          readSecureSafe<InventoryItem[]>('bafa_inventory'),
+          readSecureSafe<SyncQueueItem[]>('bafa_sync_queue'),
+          readSecureSafe<SystemLog[]>('bafa_logs'),
+          readSecureSafe<User[]>('bafa_users'),
+          readSecureSafe<boolean>('bafa_pending_cloud_sync'),
+          readSecureSafe<StoredDeletedIds>('bafa_deleted_ids'),
+          readSecureSafe<DelegationRequest[]>('bafa_delegation_requests'),
+          readSecureSafe<MembershipPayment[]>('bafa_membership_payments'),
+          readSecureSafe<MembershipYearSnapshot[]>('bafa_membership_year_snapshots'),
+          readSecureSafe<number>('bafa_membership_dues_amount')
         ]);
         deletedIdsRef.current = storedDeletedIds || {};
         const hasStoredDeletions = Object.values(deletedIdsRef.current).some(ids => Array.isArray(ids) && ids.length > 0);
@@ -641,7 +652,7 @@ export default function App() {
         }
         const finalLocalUsers = sanitizedUsers;
 
-        const storedCurr = await getSecureItem<User>('bafa_current_user');
+        const storedCurr = await readSecureSafe<User>('bafa_current_user');
         if (storedCurr?.password) {
           const safeCurrentUser = { ...storedCurr };
           delete safeCurrentUser.password;
@@ -952,6 +963,9 @@ export default function App() {
         setSyncQueue([]);
         setLogs(INITIAL_LOGS);
         setUsers([]);
+        if (!cancelled) {
+          setIsHydrating(false);
+        }
       }
     };
     void loadLocalData();
