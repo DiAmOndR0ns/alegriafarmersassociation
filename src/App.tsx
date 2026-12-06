@@ -1662,7 +1662,7 @@ export default function App() {
   // Enforce Zero Residual Storage by clearing local browser cache once cloud database is active
   const handleClearLocalCache = () => {
     if (!dbStatus.connected) {
-      showToastMessage('Cannot purge local browser cache while database is disconnected! Connect to Supabase first to prevent data loss.', 'error');
+      showToastMessage('Cannot clear local browser cache while offline. Reconnect to the server first to prevent data loss.', 'error');
       return;
     }
     setShowClearCacheConfirmModal(true);
@@ -6908,7 +6908,7 @@ export default function App() {
             <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#D6EFD9]">
               <span className="flex items-center gap-2 min-w-0">
                 <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dbStatus.connected ? 'bg-emerald-400' : 'bg-[#F4C76D]'}`} aria-hidden="true" />
-                <span className="truncate">{dbStatus.checking ? 'Checking database…' : dbStatus.connected ? 'Supabase Live' : 'Local Storage'}</span>
+                <span className="truncate">{dbStatus.checking ? 'Connecting…' : dbStatus.connected ? 'Online • Synced' : 'Offline Mode'}</span>
               </span>
               <span className="font-mono text-[10px] text-[#95D5B2] shrink-0">DOLE #2315</span>
             </div>
@@ -7451,7 +7451,7 @@ export default function App() {
       <ConfirmationModal
         isOpen={showClearCacheConfirmModal}
         title="Clear Local Browser Cache?"
-        description="Clear local browser table caches on this device? All official records are safely stored and synced to your live Supabase database."
+        description="Clear local browser table caches on this device? All official records are safely stored and synced to the live association server."
         notice="🔒 Clearing the cache enforces the Zero-Residual confidential storage policy on this computer."
         icon={<Database className="w-6 h-6" />}
         confirmLabel="Yes, Clear Cache"
