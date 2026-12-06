@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { Member, Meeting, Resolution, FinancialTransaction, SystemLog, OfficerRole, User, AssociationActivity, LivestockIgpState, OrganizationFund, PasswordResetResult, DelegationRequest, DelegationScope, MembershipPayment } from '../types';
+import { Member, Meeting, Resolution, FinancialTransaction, SystemLog, OfficerRole, User, AssociationActivity, AssociationAchievement, Announcement, Product, InventoryItem, LivestockIgpState, OrganizationFund, PasswordResetResult, DelegationRequest, DelegationScope, MembershipPayment } from '../types';
 import { getDerivedMemberStatus } from '../utils/membership';
 import {
   FinancialApprovalGroup,
@@ -11,7 +11,7 @@ import {
 import {
   ShieldCheck, Users, Coins, BookOpen, FileCheck, Activity, Check, X,
   KeyRound, Trash2, Clock, Smartphone, AlertTriangle, Printer, Calendar,
-  Sprout, MapPin, Search, Lock, Download, ShieldAlert, Shield, Upload, Database, RefreshCw
+  Sprout, MapPin, Search, Lock, Download, ShieldAlert, Shield, Upload, Database, RefreshCw, Archive, ArchiveRestore
 } from 'lucide-react';
 import { buildAuditChain } from '../utils/audit';
 import { getActiveDelegationScopes } from '../utils/delegation';
@@ -19,6 +19,8 @@ import { getInitialFund } from '../utils/fundBalance';
 import { generateInitialPassword } from '../utils/passwordPolicy';
 import PrintMinutesModal from './PrintMinutesModal';
 import DelegationAccessPanel from './DelegationAccessPanel';
+import ArchiveRecordModal from './ArchiveRecordModal';
+import ArchiveVaultModal, { countArchivedRecords } from './ArchiveVaultModal';
 import {
   Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis, LabelList
 } from 'recharts';
@@ -36,8 +38,39 @@ interface ExecutiveViewProps {
   onUpdateLogs?: (newLogs: SystemLog[]) => void;
   users?: User[];
   onAddOfficer?: (officerData: { name: string; username: string; password: string; role: OfficerRole }) => boolean | Promise<boolean>;
-  onDeleteUser?: (id: string) => void;
+  onToggleArchiveUser?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteUser?: (id: string, reason?: string) => void;
   onUpdateUserRole?: (id: string, newRole: OfficerRole | 'Member') => Promise<void>;
+  announcements?: Announcement[];
+  products?: Product[];
+  achievements?: AssociationAchievement[];
+  inventory?: InventoryItem[];
+  onToggleArchiveMember?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteMember?: (id: string, reason?: string) => void;
+  onToggleArchiveMeeting?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteMeeting?: (id: string, reason?: string) => void;
+  onToggleArchiveResolution?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteResolution?: (id: string, reason?: string) => void;
+  onToggleArchiveTransaction?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteTransaction?: (id: string, reason?: string) => void;
+  onToggleArchiveFund?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteFund?: (id: string, reason?: string) => void;
+  onToggleArchiveAnnouncement?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteAnnouncement?: (id: string, reason?: string) => void;
+  onToggleArchiveActivity?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteActivity?: (id: string, reason?: string) => void;
+  onToggleArchiveAchievement?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteAchievement?: (id: string, reason?: string) => void;
+  onToggleArchiveProduct?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteProduct?: (id: string, reason?: string) => void;
+  onToggleArchiveInventory?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteInventory?: (id: string, reason?: string) => void;
+  onToggleArchiveIgpExpense?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteIgpExpense?: (id: string, reason?: string) => void;
+  onToggleArchiveIgpSale?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteIgpSale?: (id: string, reason?: string) => void;
+  onToggleArchiveIgpHandler?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteIgpHandler?: (id: string, reason?: string) => void;
   onResetPassword?: (id: string, newPass: string, currentPassword?: string) => PasswordResetResult | void | Promise<PasswordResetResult | void>;
   /**
    * Clears an account's authenticator. The officer must re-enrol at their next
@@ -94,8 +127,39 @@ export default function ExecutiveView({
   onUpdateLogs,
   users = [],
   onAddOfficer,
+  onToggleArchiveUser,
   onDeleteUser,
   onUpdateUserRole,
+  announcements = [],
+  products = [],
+  achievements = [],
+  inventory = [],
+  onToggleArchiveMember,
+  onDeleteMember,
+  onToggleArchiveMeeting,
+  onDeleteMeeting,
+  onToggleArchiveResolution,
+  onDeleteResolution,
+  onToggleArchiveTransaction,
+  onDeleteTransaction,
+  onToggleArchiveFund,
+  onDeleteFund,
+  onToggleArchiveAnnouncement,
+  onDeleteAnnouncement,
+  onToggleArchiveActivity,
+  onDeleteActivity,
+  onToggleArchiveAchievement,
+  onDeleteAchievement,
+  onToggleArchiveProduct,
+  onDeleteProduct,
+  onToggleArchiveInventory,
+  onDeleteInventory,
+  onToggleArchiveIgpExpense,
+  onDeleteIgpExpense,
+  onToggleArchiveIgpSale,
+  onDeleteIgpSale,
+  onToggleArchiveIgpHandler,
+  onDeleteIgpHandler,
   onResetPassword,
   onResetMfa,
   onPresidentTurnover,
@@ -267,10 +331,30 @@ export default function ExecutiveView({
   const [mfaResetBusy, setMfaResetBusy] = useState<boolean>(false);
   const [mfaResetDone, setMfaResetDone] = useState<string | null>(null);
 
-  // Officer Governance & Deletion modal state
-  const [officerToDelete, setOfficerToDelete] = useState<User | null>(null);
+  // Officer Governance & Archive Vault modal state
+  const [userToArchive, setUserToArchive] = useState<User | null>(null);
+  const [showArchiveVault, setShowArchiveVault] = useState<boolean>(false);
   const [editingRoleOfficerId, setEditingRoleOfficerId] = useState<string | null>(null);
   const [selectedNewRole, setSelectedNewRole] = useState<OfficerRole | 'Member'>('Secretary');
+
+  const archivedVaultCount = useMemo(
+    () =>
+      countArchivedRecords({
+        members,
+        users,
+        meetings,
+        resolutions,
+        funds,
+        transactions,
+        announcements,
+        activities,
+        achievements,
+        products,
+        inventory,
+        livestockIgp,
+      }),
+    [members, users, meetings, resolutions, funds, transactions, announcements, activities, achievements, products, inventory, livestockIgp]
+  );
 
   // Administrative actions remain locked until this signed-in officer reauthenticates.
   const [adminGateError, setAdminGateError] = useState<string>('');
@@ -448,9 +532,10 @@ export default function ExecutiveView({
     setBatchApprovalRemarks('');
   };
 
-  const totalMembers = members.length;
+  const activeMembersList = members.filter(m => !m.isArchived);
+  const totalMembers = activeMembersList.length;
   // "Active" means dues are settled for the current membership year.
-  const activeMembers = members.filter(m =>
+  const activeMembers = activeMembersList.filter(m =>
     getDerivedMemberStatus(m, membershipPayments, membershipYear ?? new Date().getFullYear()) === 'Active'
   ).length;
   const pendingResolutions = resolutions.filter(r => r.status === 'Pending Approval');
@@ -688,6 +773,23 @@ export default function ExecutiveView({
             >
               <Printer className="w-4 h-4 text-[#D8F3DC] shrink-0" />
               <span className="truncate">Export Executive Report</span>
+            </button>
+          )}
+          {currentRole === 'President' && (
+            <button
+              id="executive-archive-vault-btn"
+              type="button"
+              onClick={() => setShowArchiveVault(true)}
+              className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-black bg-amber-700 hover:bg-amber-800 text-white border border-amber-400/60 rounded-2xl shadow-sm transition-all cursor-pointer uppercase tracking-wider min-w-0"
+              title="Open centralized Archive Vault to restore or permanently delete archived records"
+            >
+              <Archive className="w-4 h-4 text-amber-200 shrink-0" />
+              <span className="truncate">Archive Vault</span>
+              {archivedVaultCount > 0 && (
+                <span className="ml-0.5 inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-amber-200 text-amber-950 text-[10px] font-black leading-none shrink-0">
+                  {archivedVaultCount}
+                </span>
+              )}
             </button>
           )}
           <button
@@ -1813,15 +1915,27 @@ export default function ExecutiveView({
                                   </div>
 
                                   {canManageThisOfficer ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => setOfficerToDelete(officer)}
-                                      className="px-2.5 py-1 text-[10px] font-bold bg-rose-50 border border-rose-300 text-rose-700 hover:bg-rose-100 rounded-lg flex items-center gap-1 transition-all cursor-pointer shadow-xs"
-                                      title="Delete officer and revoke role"
-                                    >
-                                      <Trash2 className="w-3 h-3 text-rose-600" />
-                                      <span>Delete Officer</span>
-                                    </button>
+                                    officer.isArchived ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onToggleArchiveUser?.(officer.id, false)}
+                                        className="px-2.5 py-1 text-[10px] font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 rounded-lg flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                                        title="Restore archived officer account"
+                                      >
+                                        <ArchiveRestore className="w-3 h-3 text-emerald-700" />
+                                        <span>Restore</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setUserToArchive(officer)}
+                                        className="px-2.5 py-1 text-[10px] font-bold bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 rounded-lg flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                                        title="Archive officer account (pauses sign-in; permanently delete via Archive Vault)"
+                                      >
+                                        <Archive className="w-3 h-3 text-amber-800" />
+                                        <span>Archive Officer</span>
+                                      </button>
+                                    )
                                   ) : (
                                     <span className="text-[10px] text-slate-400 font-medium italic">
                                       {isTargetPresident ? 'Chief Executive' : 'Assigned Officer'}
@@ -1901,14 +2015,28 @@ export default function ExecutiveView({
                                       </button>
                                     )}
 
-                                    {canAppointOfficers && (
-                                      <button
-                                        onClick={() => onDeleteUser && onDeleteUser(user.id)}
-                                        className="p-1.5 text-[#85947E] hover:text-[#D32F2F] hover:bg-[#FFEBEE] rounded-lg transition-all cursor-pointer"
-                                        title="Remove user account"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
+                                    {canAppointOfficers && onToggleArchiveUser && (
+                                      user.isArchived ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onToggleArchiveUser(user.id, false)}
+                                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 rounded-lg transition-all cursor-pointer"
+                                          title="Restore archived user account"
+                                        >
+                                          <ArchiveRestore className="w-3 h-3" />
+                                          <span>Restore</span>
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setUserToArchive(user)}
+                                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 rounded-lg transition-all cursor-pointer"
+                                          title="Archive user account (pauses sign-in)"
+                                        >
+                                          <Archive className="w-3 h-3" />
+                                          <span>Archive</span>
+                                        </button>
+                                      )
                                     )}
                                   </div>
                                 </div>
@@ -3008,64 +3136,73 @@ export default function ExecutiveView({
         </div>
       )}
 
-      {/* OFFICER DELETION & ROLE REVOCATION CONFIRMATION MODAL */}
-      {officerToDelete && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 z-[70] animate-fade-in">
-          <div className="bg-white border-2 border-rose-500 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden p-6 text-left space-y-4">
-            <div className="flex items-center gap-3 border-b border-rose-100 pb-3">
-              <div className="w-12 h-12 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
-                <Trash2 className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-slate-900 text-base">Confirm Officer Account Deletion</h3>
-                <p className="text-xs text-rose-600 font-bold uppercase tracking-wider">Role Revocation & System Removal</p>
-              </div>
-            </div>
+      {/* ARCHIVE USER / OFFICER ACCOUNT MODAL (Stage 1 — Permanent delete happens in Archive Vault) */}
+      <ArchiveRecordModal
+        isOpen={Boolean(userToArchive)}
+        entityLabel="User Account"
+        recordTitle={userToArchive ? `${userToArchive.name} (@${userToArchive.username})` : ''}
+        recordSubtitle={userToArchive ? `Role: ${userToArchive.role.replace(/_/g, ' ')}` : undefined}
+        impactNote="Archiving immediately pauses sign-in and revokes active sessions for this account while preserving audit history. You can restore or permanently delete it anytime from the Archive Vault."
+        onClose={() => setUserToArchive(null)}
+        onConfirm={(reason) => {
+          if (userToArchive) onToggleArchiveUser?.(userToArchive.id, true, reason);
+          setUserToArchive(null);
+        }}
+      />
 
-            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 space-y-2.5 text-xs">
-              <p className="text-slate-800 font-semibold">
-                You are about to permanently delete this officer and revoke their administrative role:
-              </p>
-              <div className="bg-white p-3 rounded-xl border border-rose-200 space-y-1">
-                <div className="font-extrabold text-slate-900 text-sm">{officerToDelete.name}</div>
-                <div className="text-slate-600">
-                  Assigned Role: <strong className="text-rose-700 font-bold">{officerToDelete.role.replace('_', ' ')}</strong>
-                </div>
-                <div className="text-slate-500 font-mono text-[11px]">Username: @{officerToDelete.username}</div>
-              </div>
-              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-[11px] font-medium flex items-center gap-2">
-                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  <strong>Automatic Cloud Sync:</strong> This deletion will be immediately synchronized with the cloud database. If performed while offline, it will automatically sync the moment connection is restored without needing to click any button.
-                </span>
-              </div>
-            </div>
-
-            <div className="flex gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setOfficerToDelete(null)}
-                className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl cursor-pointer text-center"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onDeleteUser) {
-                    onDeleteUser(officerToDelete.id);
-                  }
-                  setOfficerToDelete(null);
-                }}
-                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold rounded-xl cursor-pointer text-center shadow-md flex items-center justify-center gap-1.5"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Delete Officer & Role</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* PRESIDENT CENTRALIZED ARCHIVE VAULT */}
+      <ArchiveVaultModal
+        isOpen={showArchiveVault}
+        onClose={() => setShowArchiveVault(false)}
+        members={members}
+        users={users}
+        meetings={meetings}
+        resolutions={resolutions}
+        funds={funds}
+        transactions={transactions}
+        announcements={announcements}
+        activities={activities}
+        achievements={achievements}
+        products={products}
+        inventory={inventory}
+        livestockIgp={livestockIgp}
+        onRestore={(entity, id) => {
+          switch (entity) {
+            case 'member': onToggleArchiveMember?.(id, false); break;
+            case 'user': onToggleArchiveUser?.(id, false); break;
+            case 'meeting': onToggleArchiveMeeting?.(id, false); break;
+            case 'resolution': onToggleArchiveResolution?.(id, false); break;
+            case 'fund': onToggleArchiveFund?.(id, false); break;
+            case 'transaction': onToggleArchiveTransaction?.(id, false); break;
+            case 'announcement': onToggleArchiveAnnouncement?.(id, false); break;
+            case 'activity': onToggleArchiveActivity?.(id, false); break;
+            case 'achievement': onToggleArchiveAchievement?.(id, false); break;
+            case 'product': onToggleArchiveProduct?.(id, false); break;
+            case 'inventory': onToggleArchiveInventory?.(id, false); break;
+            case 'igp_expense': onToggleArchiveIgpExpense?.(id, false); break;
+            case 'igp_sale': onToggleArchiveIgpSale?.(id, false); break;
+            case 'igp_handler': onToggleArchiveIgpHandler?.(id, false); break;
+          }
+        }}
+        onPermanentDelete={(entity, id, reason) => {
+          switch (entity) {
+            case 'member': onDeleteMember?.(id, reason); break;
+            case 'user': onDeleteUser?.(id, reason); break;
+            case 'meeting': onDeleteMeeting?.(id, reason); break;
+            case 'resolution': onDeleteResolution?.(id, reason); break;
+            case 'fund': onDeleteFund?.(id, reason); break;
+            case 'transaction': onDeleteTransaction?.(id, reason); break;
+            case 'announcement': onDeleteAnnouncement?.(id, reason); break;
+            case 'activity': onDeleteActivity?.(id, reason); break;
+            case 'achievement': onDeleteAchievement?.(id, reason); break;
+            case 'product': onDeleteProduct?.(id, reason); break;
+            case 'inventory': onDeleteInventory?.(id, reason); break;
+            case 'igp_expense': onDeleteIgpExpense?.(id, reason); break;
+            case 'igp_sale': onDeleteIgpSale?.(id, reason); break;
+            case 'igp_handler': onDeleteIgpHandler?.(id, reason); break;
+          }
+        }}
+      />
 
       {/* LOAD & RESTORE BACKUP MODAL */}
       {pendingBackup && (

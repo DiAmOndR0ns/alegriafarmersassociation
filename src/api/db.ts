@@ -2004,7 +2004,8 @@ export async function runSchemaMigrations(
   // round-trips (~400ms total) instead of ~150 sequential network round-trips (~60s).
   const batches: Array<{ label: string; list: readonly string[] }> = [
     { label: 'legacy migrations', list: legacyStatements },
-    { label: '3NF normalized schema migrations', list: NORMALIZED_SCHEMA_STATEMENTS }
+    { label: '3NF normalized schema migrations', list: NORMALIZED_SCHEMA_STATEMENTS },
+    { label: 'archive metadata migrations', list: ARCHIVE_COLUMN_MIGRATIONS }
   ];
 
   const failures: Array<{ statement: string; error: string }> = [];
@@ -2620,6 +2621,43 @@ export async function getTableStats(pool: pg.Pool): Promise<{
 let schemaInitialized = false;
 let schemaInitInFlight: Promise<void> | null = null;
 
+export const ARCHIVABLE_TABLES = [
+  'users',
+  'members',
+  'meetings',
+  'resolutions',
+  'financial_transactions',
+  'announcements',
+  'products',
+  'inventory',
+  'activities',
+  'achievements',
+  'organization_funds',
+  'afa_igp_expenses',
+  'afa_igp_sales',
+  'igp_project_handlers',
+] as const;
+
+export const ARCHIVABLE_TABLE_SET = new Set<string>(ARCHIVABLE_TABLES);
+
+const ARCHIVE_COLUMN_MIGRATIONS: readonly string[] = ARCHIVABLE_TABLES.map(
+  (table) =>
+    `ALTER TABLE ${table}
+       ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+       ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+       ADD COLUMN IF NOT EXISTS archived_by TEXT,
+       ADD COLUMN IF NOT EXISTS archive_reason TEXT;`
+);
+
+function mapArchiveFields(r: any) {
+  return {
+    ...(r?.is_archived ? { isArchived: true } : {}),
+    ...(r?.archived_date ? { archivedDate: r.archived_date } : {}),
+    ...(r?.archived_by ? { archivedBy: r.archived_by } : {}),
+    ...(r?.archive_reason ? { archiveReason: r.archive_reason } : {}),
+  };
+}
+
 export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   user: 'users', users: 'users', officer: 'users', officers: 'users',
   member: 'members', members: 'members',
@@ -2642,6 +2680,10 @@ export const ENTITY_TABLE_MAP: Readonly<Record<string, string>> = {
   membershippayment: 'membership_payments', membershippayments: 'membership_payments',
   membership_payment: 'membership_payments', membership_payments: 'membership_payments',
   afa_igp: 'afa_igp', afaigp: 'afa_igp', igp: 'afa_igp',
+  igp_expense: 'afa_igp_expenses', igp_expenses: 'afa_igp_expenses', igpexpense: 'afa_igp_expenses', igpexpenses: 'afa_igp_expenses',
+  afa_igp_expense: 'afa_igp_expenses', afa_igp_expenses: 'afa_igp_expenses',
+  igp_sale: 'afa_igp_sales', igp_sales: 'afa_igp_sales', igpsale: 'afa_igp_sales', igpsales: 'afa_igp_sales',
+  afa_igp_sale: 'afa_igp_sales', afa_igp_sales: 'afa_igp_sales',
   mortality: 'afa_igp_mortalities', mortalities: 'afa_igp_mortalities',
   mortalitylog: 'afa_igp_mortalities', mortalitylogs: 'afa_igp_mortalities',
   afa_igp_mortality: 'afa_igp_mortalities', afa_igp_mortalities: 'afa_igp_mortalities',
@@ -2779,6 +2821,10 @@ export function mergeIgpExpenses(
     fund_source?: string | null;
     fund_channel?: string | null;
     stage?: string | null;
+    is_archived?: boolean | null;
+    archived_date?: string | null;
+    archived_by?: string | null;
+    archive_reason?: string | null;
     expense_data?: Record<string, unknown> | null;
   }>
 ) {
@@ -2816,6 +2862,16 @@ export function mergeIgpExpenses(
       ...(resolvedChannel ? { fundChannel: normalizeFundChannel(resolvedChannel) } : {}),
       ...(row.stage || legacyString('stage') || legacyString('hogStage')
         ? { stage: row.stage || legacyString('stage') || legacyString('hogStage') }
+        : {}),
+      ...(row.is_archived || legacy.isArchived === true ? { isArchived: true } : {}),
+      ...(row.archived_date || legacyString('archivedDate')
+        ? { archivedDate: row.archived_date || legacyString('archivedDate') }
+        : {}),
+      ...(row.archived_by || legacyString('archivedBy')
+        ? { archivedBy: row.archived_by || legacyString('archivedBy') }
+        : {}),
+      ...(row.archive_reason || legacyString('archiveReason')
+        ? { archiveReason: row.archive_reason || legacyString('archiveReason') }
         : {})
     };
   });
@@ -2911,7 +2967,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       { sql: 'SELECT id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date FROM financial_audit_receipts ORDER BY is_primary DESC, id ASC', safe: true },
       { sql: 'SELECT audit_id, item_key, is_checked FROM financial_audit_checklist_items', safe: true },
       { sql: 'SELECT year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid FROM membership_year_roster ORDER BY year DESC, member_name_snapshot ASC', safe: true },
-      { sql: 'SELECT id, project_id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes FROM igp_project_handlers ORDER BY produce ASC, assigned_date ASC, id ASC', safe: true }
+      { sql: 'SELECT id, project_id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes, is_archived, archived_date, archived_by, archive_reason FROM igp_project_handlers ORDER BY produce ASC, assigned_date ASC, id ASC', safe: true }
     ];
 
     // On a real pg.Pool, dispatch queries via `pool.query` so pg-pool distributes
@@ -3218,7 +3274,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       assignedDate: r.assigned_date || '',
       status: r.status === 'Inactive' ? 'Inactive' : 'Active',
       ...(r.assigned_by ? { assignedBy: r.assigned_by } : {}),
-      ...(r.notes ? { notes: r.notes } : {})
+      ...(r.notes ? { notes: r.notes } : {}),
+      ...mapArchiveFields(r)
     }));
 
     const normalizedMortalities: LivestockMortalityLog[] = (igpMortalityRows?.rows || []).map((r) => ({
@@ -3245,7 +3302,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         ...(parsedEggSize ? { eggSize: parsedEggSize } : {}),
         ...(r.notes ? { notes: r.notes } : {}),
         ...(r.fund_source ? { fundSource: r.fund_source } : {}),
-        ...(r.fund_channel ? { fundChannel: normalizeFundChannel(r.fund_channel) } : {})
+        ...(r.fund_channel ? { fundChannel: normalizeFundChannel(r.fund_channel) } : {}),
+        ...mapArchiveFields(r)
       };
     });
     const normalizedHarvests: EggHarvestLog[] = igpHarvestRows.rows.map((r) => {
@@ -3340,7 +3398,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
           birthDate: r.birth_date || undefined,
           ...(normalizedAffiliations && normalizedAffiliations.length > 0 ? { affiliations: normalizedAffiliations } : {}),
           membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
-          inactiveReason: r.inactive_reason || undefined
+          inactiveReason: r.inactive_reason || undefined,
+          ...mapArchiveFields(r)
         };
       });
 
@@ -3366,7 +3425,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         membershipPaidThrough: r.membership_paid_through == null ? undefined : Number(r.membership_paid_through),
         inactiveReason: r.inactive_reason || undefined,
         resetRequested: Boolean(r.reset_requested),
-        mfaEnabled: Boolean(r.mfa_enabled)
+        mfaEnabled: Boolean(r.mfa_enabled),
+        ...mapArchiveFields(r)
       };
     });
 
@@ -3388,7 +3448,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         minutesApprovalStatus: r.minutes_approval_status || undefined,
         approvedBy: r.approved_by || undefined,
         approvedDate: r.approved_date || undefined,
-        approvalRemarks: r.approval_remarks || undefined
+        approvalRemarks: r.approval_remarks || undefined,
+        ...mapArchiveFields(r)
       };
     });
 
@@ -3403,7 +3464,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       voteInFavor: Number(r.vote_in_favor || 0),
       voteAgainst: Number(r.vote_against || 0),
       voteAbstain: Number(r.vote_abstain || 0),
-      status: r.status
+      status: r.status,
+      ...mapArchiveFields(r)
     }));
 
     const financialAudits: FinancialAuditRecord[] = auditsRes.rows.map(r => {
@@ -3485,7 +3547,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         presidentApprovalStatus: r.president_approval_status || undefined,
         presidentApprovedBy: r.president_approved_by || undefined,
         presidentApprovedDate: r.president_approved_date || undefined,
-        presidentApprovalRemarks: r.president_approval_remarks || undefined
+        presidentApprovalRemarks: r.president_approval_remarks || undefined,
+        ...mapArchiveFields(r)
       };
     });
 
@@ -3497,9 +3560,7 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       datePosted: r.date_posted,
       priority: r.priority,
       postedBy: r.posted_by,
-      ...(r.is_archived ? { isArchived: true } : {}),
-      ...(r.archived_date ? { archivedDate: r.archived_date } : {}),
-      ...(r.archived_by ? { archivedBy: r.archived_by } : {})
+      ...mapArchiveFields(r)
     }));
 
     const logs = logsRes.rows.map(r => ({
@@ -3536,7 +3597,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         isPublished: r.is_published,
         updatedBy: r.updated_by,
         managedBy: r.managed_by,
-        dateUpdated: r.date_updated
+        dateUpdated: r.date_updated,
+        ...mapArchiveFields(r)
       };
     });
 
@@ -3559,7 +3621,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       meetingId: r.meeting_id || undefined,
       recordedBy: r.recorded_by || '',
       dateRecorded: r.date_recorded || '',
-      lastUpdated: r.last_updated || ''
+      lastUpdated: r.last_updated || '',
+      ...mapArchiveFields(r)
     }));
 
     const activities = activitiesRes.rows.map(r => ({
@@ -3579,7 +3642,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       documentedNotes: r.documented_notes,
       attendeesCount: Number(r.attendees_count || 0),
       targetAudience: r.target_audience,
-      imageUrl: r.image_url
+      imageUrl: r.image_url,
+      ...mapArchiveFields(r)
     }));
 
     const achievements = achievementsRes.rows.map(r => ({
@@ -3588,7 +3652,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
       title: r.title,
       cebTitle: r.ceb_title,
       description: r.description,
-      icon: r.icon
+      icon: r.icon,
+      ...mapArchiveFields(r)
     }));
 
     const funds = fundsRes.rows.map(r => {
@@ -3615,7 +3680,8 @@ export async function fetchAllDataFromPostgres(pool: pg.Pool) {
         source: r.source_origin || '',
         description: r.description,
         custodian: r.custodian,
-        lastUpdated: r.last_updated
+        lastUpdated: r.last_updated,
+        ...mapArchiveFields(r)
       };
     });
 
@@ -3722,9 +3788,9 @@ async function saveIgpExpenseSegments(
     ids.push(expense.id);
     await client.query(`
       INSERT INTO afa_igp_expenses(
-                                              id, produce, date, category, quantity, description, amount, recorded_by, fund_source, fund_channel, stage, expense_data
+                                              id, produce, date, category, quantity, description, amount, recorded_by, fund_source, fund_channel, stage, is_archived, archived_date, archived_by, archive_reason, expense_data
                                             )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
       ON CONFLICT (id) DO UPDATE SET
   produce = EXCLUDED.produce,
     date = EXCLUDED.date,
@@ -3736,6 +3802,10 @@ async function saveIgpExpenseSegments(
     fund_source = EXCLUDED.fund_source,
     fund_channel = EXCLUDED.fund_channel,
     stage = EXCLUDED.stage,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason,
     expense_data = EXCLUDED.expense_data;
   `, [
       expense.id,
@@ -3749,12 +3819,16 @@ async function saveIgpExpenseSegments(
       cleanText(expense.fundSource, 200),
       cleanOptionalFundChannel(expense.fundChannel),
       cleanText(expense.stage, 100),
+      Boolean(expense.isArchived),
+      cleanDateString(expense.archivedDate, 50),
+      cleanText(expense.archivedBy, 200),
+      cleanText(expense.archiveReason, 1000),
       JSON.stringify(expense)
     ]);
   }
 
   await client.query(
-    'DELETE FROM afa_igp_expenses WHERE NOT (id = ANY($1::varchar[]))',
+    'DELETE FROM afa_igp_expenses WHERE NOT (id = ANY($1::varchar[])) AND COALESCE(is_archived, FALSE) = TRUE',
     [ids]
   );
 }
@@ -3774,9 +3848,9 @@ async function saveIgpSales(
     ids.push(sale.id);
     await client.query(`
       INSERT INTO afa_igp_sales(
-    id, produce, date, stage, quantity, revenue, recorded_by, fund_source, fund_channel, notes, egg_size
+    id, produce, date, stage, quantity, revenue, recorded_by, fund_source, fund_channel, notes, egg_size, is_archived, archived_date, archived_by, archive_reason
   )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
       ON CONFLICT (id) DO UPDATE SET
   produce = EXCLUDED.produce,
     date = EXCLUDED.date,
@@ -3787,7 +3861,11 @@ async function saveIgpSales(
     fund_source = EXCLUDED.fund_source,
     fund_channel = EXCLUDED.fund_channel,
     notes = EXCLUDED.notes,
-    egg_size = EXCLUDED.egg_size;
+    egg_size = EXCLUDED.egg_size,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
       sale.id,
       produce,
@@ -3799,11 +3877,15 @@ async function saveIgpSales(
       cleanText(sale.fundSource, 200),
       cleanOptionalFundChannel(sale.fundChannel),
       cleanText(sale.notes, 2000),
-      cleanEggSize
+      cleanEggSize,
+      Boolean(sale.isArchived),
+      cleanDateString(sale.archivedDate, 50),
+      cleanText(sale.archivedBy, 200),
+      cleanText(sale.archiveReason, 1000)
     ]);
   }
 
-  await client.query('DELETE FROM afa_igp_sales WHERE NOT (id = ANY($1::varchar[]))', [ids]);
+  await client.query('DELETE FROM afa_igp_sales WHERE NOT (id = ANY($1::varchar[])) AND COALESCE(is_archived, FALSE) = TRUE', [ids]);
 }
 
 async function saveIgpLivestock(
@@ -4296,11 +4378,13 @@ async function saveIgpProjectHandlers(
     ids.push(entry.id);
     await client.query(`
       INSERT INTO igp_project_handlers(
-        id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes
+        id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes,
+        is_archived, archived_date, archived_by, archive_reason
       )
       SELECT
         $1::varchar, $2::text, $3::varchar, $4::text, $5::varchar,
-        $6::varchar, $7::varchar, $8::text, $9::text
+        $6::varchar, $7::varchar, $8::text, $9::text,
+        $10::boolean, $11::varchar, $12::text, $13::text
       WHERE EXISTS (SELECT 1 FROM members WHERE id = $3::varchar)
       ON CONFLICT (id) DO UPDATE SET
         produce = EXCLUDED.produce,
@@ -4310,7 +4394,11 @@ async function saveIgpProjectHandlers(
         assigned_date = EXCLUDED.assigned_date,
         status = EXCLUDED.status,
         assigned_by = EXCLUDED.assigned_by,
-        notes = EXCLUDED.notes;
+        notes = EXCLUDED.notes,
+        is_archived = EXCLUDED.is_archived,
+        archived_date = EXCLUDED.archived_date,
+        archived_by = EXCLUDED.archived_by,
+        archive_reason = EXCLUDED.archive_reason;
     `, [
       entry.id,
       produce,
@@ -4320,11 +4408,15 @@ async function saveIgpProjectHandlers(
       cleanDateString(entry.assignedDate, 50),
       entry.status === 'Inactive' ? 'Inactive' : 'Active',
       cleanText(entry.assignedBy, 200),
-      cleanText(entry.notes, 1000)
+      cleanText(entry.notes, 1000),
+      Boolean(entry.isArchived),
+      cleanDateString(entry.archivedDate, 50),
+      cleanText(entry.archivedBy, 200),
+      cleanText(entry.archiveReason, 1000)
     ]);
   }
 
-  await client.query('DELETE FROM igp_project_handlers WHERE NOT (id = ANY($1::varchar[]))', [ids]);
+  await client.query('DELETE FROM igp_project_handlers WHERE NOT (id = ANY($1::varchar[])) AND COALESCE(is_archived, FALSE) = TRUE', [ids]);
 }
 
 export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
@@ -4595,12 +4687,14 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           safeImageUrl(u.avatarUrl), initialRegStatus
         ]);
 
-        // Slim users upsert: authentication, role, and MFA fields only.
+        // Slim users upsert: authentication, role, MFA, and archive state.
         // An existing account keeps its current role unless authorized by `roleUpdate`.
-        // `$8` is the per-row role authorization flag; `$6` (index 5) is `is_approved`.
+        // President accounts can never be archived via sync.
+        const userCanBeArchived = !isCurrentPresident && targetRole.toLowerCase() !== 'president';
+        const userArchived = userCanBeArchived ? Boolean(u.isArchived) : false;
         await client.query(`
-          INSERT INTO users(id, member_id, username, password, role, is_approved, mfa_enabled)
-          VALUES($1, $2, $3, $4, $5, $6, $7)
+          INSERT INTO users(id, member_id, username, password, role, is_approved, mfa_enabled, is_archived, archived_date, archived_by, archive_reason)
+          VALUES($1, $2, $3, $4, $5, $6, $7, $9, $10, $11, $12)
           ON CONFLICT (id) DO UPDATE SET
             member_id = COALESCE(users.member_id, EXCLUDED.member_id),
             username = CASE
@@ -4609,12 +4703,20 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
               ELSE EXCLUDED.username
             END,
             role = CASE WHEN $8::boolean THEN EXCLUDED.role ELSE users.role END,
-            mfa_enabled = COALESCE(users.mfa_enabled, EXCLUDED.mfa_enabled);
+            mfa_enabled = COALESCE(users.mfa_enabled, EXCLUDED.mfa_enabled),
+            is_archived = CASE WHEN lower(replace(users.role, ' ', '_')) = 'president' THEN FALSE ELSE EXCLUDED.is_archived END,
+            archived_date = CASE WHEN lower(replace(users.role, ' ', '_')) = 'president' THEN NULL ELSE EXCLUDED.archived_date END,
+            archived_by = CASE WHEN lower(replace(users.role, ' ', '_')) = 'president' THEN NULL ELSE EXCLUDED.archived_by END,
+            archive_reason = CASE WHEN lower(replace(users.role, ' ', '_')) = 'president' THEN NULL ELSE EXCLUDED.archive_reason END;
         `, [
           resolvedId, resolvedMemberId, cleanUsername, '', targetRole, isApproved,
           // MFA is enabled by enrollment only (auth endpoints), never by a sync row.
           false,
-          !isNewAccount && u.roleAuthorized === true
+          !isNewAccount && u.roleAuthorized === true,
+          userArchived,
+          userArchived ? cleanDateString(u.archivedDate, 50) : null,
+          userArchived ? cleanText(u.archivedBy, 200) : null,
+          userArchived ? cleanText(u.archiveReason, 1000) : null
         ]);
       }
       console.log('[DB DEBUG] Users saved');
@@ -4658,7 +4760,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             cleanTextList(m.primaryCrops), cleanText(m.contactNumber, 50), effectiveMemberStatus,
             cleanDateString(m.joinedDate, 50), cleanMemberIdNum, cleanText(m.rsbsaNumber, 100),
             Boolean(m.isRsbsaRegistered), safeImageUrl(m.avatarUrl), cleanText(m.gender, 20),
-            cleanDateString(m.birthDate, 50)
+            cleanDateString(m.birthDate, 50),
+            Boolean(m.isArchived),
+            m.isArchived ? cleanDateString(m.archivedDate, 50) : null,
+            m.isArchived ? cleanText(m.archivedBy, 200) : null,
+            m.isArchived ? cleanText(m.archiveReason, 1000) : null
           ];
           const placeholders = rowValues.map((val) => {
             values.push(val);
@@ -4667,7 +4773,7 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           tuples.push(`(${placeholders.join(', ')}, 'Confirmed')`);
         }
         await client.query(`
-          INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, registration_status)
+          INSERT INTO members(id, name, farm_location, primary_crops, contact_number, status, joined_date, member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, gender, birth_date, is_archived, archived_date, archived_by, archive_reason, registration_status)
           VALUES ${tuples.join(', ')}
           ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name,
@@ -4682,6 +4788,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             avatar_url = EXCLUDED.avatar_url,
             gender = EXCLUDED.gender,
             birth_date = EXCLUDED.birth_date,
+            is_archived = EXCLUDED.is_archived,
+            archived_date = EXCLUDED.archived_date,
+            archived_by = EXCLUDED.archived_by,
+            archive_reason = EXCLUDED.archive_reason,
             registration_status = 'Confirmed';
         `, values);
       }
@@ -4692,6 +4802,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         WHERE lower(replace(u.role, ' ', '_')) = 'member'
           AND (u.member_id = m.id OR u.id = m.id)
           AND COALESCE(m.registration_status, 'Confirmed') = 'Confirmed'
+          AND COALESCE(m.is_archived, FALSE) = FALSE
+          AND COALESCE(u.is_archived, FALSE) = FALSE
           AND m.status = 'Active';
       `);
       console.log('[DB DEBUG] Members saved');
@@ -4999,8 +5111,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanDateString(tx.liquidationDeadline, 50) ||
           (tx.date ? computeLiquidationDeadline(String(tx.date)) : null);
         await client.query(`
-          INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, fund_channel, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+          INSERT INTO financial_transactions (id, type, category, amount, date, description, recorded_by, activity_id, fund_source, fund_channel, purpose, liquidation_deadline, audited_status, audited_by, audited_date, audit_notes, meeting_id, is_archived, archived_date, archived_by, archive_reason)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
           ON CONFLICT (id) DO UPDATE SET
   type = EXCLUDED.type,
     category = EXCLUDED.category,
@@ -5029,7 +5141,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       WHEN financial_transactions.audited_status = 'Audited' THEN financial_transactions.audit_notes
       ELSE COALESCE(EXCLUDED.audit_notes, financial_transactions.audit_notes)
     END,
-    meeting_id = EXCLUDED.meeting_id;
+    meeting_id = EXCLUDED.meeting_id,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           tx.id, txType === 'income' ? 'income' : 'expense', cleanText(tx.category, 100) || 'Uncategorized',
           cleanNumber(txAmount), cleanDateString(tx.date, 50), cleanText(tx.description, 2000),
@@ -5038,7 +5154,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(tx.purpose, 2000), resolvedDeadline,
           AUDITED_STATUSES.includes(String(tx.auditedStatus)) ? String(tx.auditedStatus) : 'Unaudited',
           cleanText(tx.auditedBy, 200), cleanDateString(tx.auditedDate, 50), cleanText(tx.auditNotes, 2000),
-          meetingId
+          meetingId,
+          Boolean(tx.isArchived),
+          tx.isArchived ? cleanDateString(tx.archivedDate, 50) : null,
+          tx.isArchived ? cleanText(tx.archivedBy, 200) : null,
+          tx.isArchived ? cleanText(tx.archiveReason, 1000) : null
         ]);
         await upsertFinancialAuditForTx({ ...tx, liquidationDeadline: resolvedDeadline });
       }
@@ -5054,8 +5174,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const meetingTitle = cleanText(mt.title, 300);
         if (!meetingTitle) continue;
         await client.query(`
-          INSERT INTO meetings (id, title, date, location, attendance_count, agenda, minutes, officer_in_charge, attendance_record, minutes_approval_status, approved_by, approved_date, approval_remarks)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          INSERT INTO meetings (id, title, date, location, attendance_count, agenda, minutes, officer_in_charge, attendance_record, minutes_approval_status, approved_by, approved_date, approval_remarks, is_archived, archived_date, archived_by, archive_reason)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
           ON CONFLICT (id) DO UPDATE SET
   title = EXCLUDED.title,
     date = EXCLUDED.date,
@@ -5072,14 +5192,22 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     END,
     approved_by = COALESCE(EXCLUDED.approved_by, meetings.approved_by),
     approved_date = COALESCE(EXCLUDED.approved_date, meetings.approved_date),
-    approval_remarks = COALESCE(EXCLUDED.approval_remarks, meetings.approval_remarks);
+    approval_remarks = COALESCE(EXCLUDED.approval_remarks, meetings.approval_remarks),
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           mt.id, meetingTitle, cleanDateString(mt.date, 50), cleanText(mt.location, 200),
           Math.min(Math.max(0, Math.floor(Number(mt.attendanceCount) || 0)), 100000),
           cleanText(mt.agenda, 20000) || '', cleanText(mt.minutes, 20000) || '', cleanText(mt.officerInCharge, 200) || '',
           JSON.stringify(mt.attendanceRecord && typeof mt.attendanceRecord === 'object' ? mt.attendanceRecord : {}),
           cleanText(mt.minutesApprovalStatus, 50), cleanText(mt.approvedBy, 200),
-          cleanDateString(mt.approvedDate, 50), cleanText(mt.approvalRemarks, 2000)
+          cleanDateString(mt.approvedDate, 50), cleanText(mt.approvalRemarks, 2000),
+          Boolean(mt.isArchived),
+          mt.isArchived ? cleanDateString(mt.archivedDate, 50) : null,
+          mt.isArchived ? cleanText(mt.archivedBy, 200) : null,
+          mt.isArchived ? cleanText(mt.archiveReason, 1000) : null
         ]);
         await syncMeetingAttendance(client, mt.id, mt.attendanceRecord);
       }
@@ -5211,8 +5339,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       // Immediately recompute normalized live headcounts so mortalities logged by
       // Caretakers, Auditor, or President automatically deduct in afa_igp_livestocks.
       const [expRows, saleRows, mortRows] = await Promise.all([
-        client.query('SELECT * FROM afa_igp_expenses'),
-        client.query('SELECT * FROM afa_igp_sales'),
+        client.query('SELECT * FROM afa_igp_expenses WHERE COALESCE(is_archived, FALSE) = FALSE'),
+        client.query('SELECT * FROM afa_igp_sales WHERE COALESCE(is_archived, FALSE) = FALSE'),
         client.query('SELECT * FROM afa_igp_mortalities')
       ]);
       const dbExpenses: IgpExpense[] = mergeIgpExpenses(expRows.rows).map((e) => ({
@@ -5292,9 +5420,10 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           INSERT INTO products(
             id, name, ceb_name, category, description, unit, price,
             small_price, medium_price, large_price, xl_price, jumbo_price, cracked_price,
-            quantity_available, stock_status, seller_member_id, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated
+            quantity_available, stock_status, seller_member_id, farmer_name, farmer_sitio, farmer_phone, contact_person, image_url, is_published, updated_by, managed_by, date_updated,
+            is_archived, archived_date, archived_by, archive_reason
           )
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     ceb_name = EXCLUDED.ceb_name,
@@ -5319,7 +5448,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     is_published = EXCLUDED.is_published,
     updated_by = EXCLUDED.updated_by,
     managed_by = EXCLUDED.managed_by,
-    date_updated = EXCLUDED.date_updated;
+    date_updated = EXCLUDED.date_updated,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           p.id, cleanText(p.name, 300) || 'Unnamed product', cleanText(p.cebName, 300), cleanText(p.category, 100),
           cleanText(p.description, 5000), cleanText(p.unit, 50), cleanNumber(p.price),
@@ -5332,7 +5465,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(p.quantityAvailable, 100),
           cleanText(p.stockStatus, 50), cleanText(p.sellerMemberId, 100), cleanText(p.farmerName, 200), cleanText(p.farmerSitio, 200), cleanText(p.farmerPhone, 50),
           cleanText(p.contactPerson, 200), safeImageUrl(p.imageUrl), p.isPublished !== false,
-          cleanText(p.updatedBy, 200), cleanText(p.managedBy, 200), cleanDateString(p.dateUpdated, 50)
+          cleanText(p.updatedBy, 200), cleanText(p.managedBy, 200), cleanDateString(p.dateUpdated, 50),
+          Boolean(p.isArchived),
+          p.isArchived ? cleanDateString(p.archivedDate, 50) : null,
+          p.isArchived ? cleanText(p.archivedBy, 200) : null,
+          p.isArchived ? cleanText(p.archiveReason, 1000) : null
         ]);
         await syncProductGradePrices(client, p.id, cleanSizePrices);
       }
@@ -5347,8 +5484,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         if (!r || typeof r.id !== 'string' || !r.id) continue;
         if (!cleanText(r.resolutionNumber, 100) || !cleanText(r.title, 300)) continue;
         await client.query(`
-          INSERT INTO resolutions(id, resolution_number, title, description, date_agreed, moved_by, seconded_by, vote_in_favor, vote_against, vote_abstain, status)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          INSERT INTO resolutions(id, resolution_number, title, description, date_agreed, moved_by, seconded_by, vote_in_favor, vote_against, vote_abstain, status, is_archived, archived_date, archived_by, archive_reason)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
           ON CONFLICT (id) DO UPDATE SET
   resolution_number = EXCLUDED.resolution_number,
     title = EXCLUDED.title,
@@ -5363,12 +5500,20 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
       WHEN resolutions.status IN ('Approved', 'Archived') AND EXCLUDED.status = 'Pending Approval'
         THEN resolutions.status
       ELSE EXCLUDED.status
-    END;
+    END,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           r.id, cleanText(r.resolutionNumber, 100), cleanText(r.title, 300), cleanText(r.description, 20000),
           cleanDateString(r.dateAgreed, 50), cleanText(r.movedBy, 200), cleanText(r.secondedBy, 200),
           Math.floor(cleanNumber(r.voteInFavor, 100000)), Math.floor(cleanNumber(r.voteAgainst, 100000)),
-          Math.floor(cleanNumber(r.voteAbstain, 100000)), cleanText(r.status, 50)
+          Math.floor(cleanNumber(r.voteAbstain, 100000)), cleanText(r.status, 50),
+          Boolean(r.isArchived),
+          r.isArchived ? cleanDateString(r.archivedDate, 50) : null,
+          r.isArchived ? cleanText(r.archivedBy, 200) : null,
+          r.isArchived ? cleanText(r.archiveReason, 1000) : null
         ]);
       }
       console.log('[DB DEBUG] Resolutions saved');
@@ -5383,8 +5528,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const announcementTitle = cleanText(a.title, 300);
         if (!announcementTitle) continue;
         await client.query(`
-          INSERT INTO announcements(id, title, category, content, date_posted, priority, posted_by, is_archived, archived_date, archived_by)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          INSERT INTO announcements(id, title, category, content, date_posted, priority, posted_by, is_archived, archived_date, archived_by, archive_reason)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
           ON CONFLICT (id) DO UPDATE SET
   title = EXCLUDED.title,
     category = EXCLUDED.category,
@@ -5394,11 +5539,13 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     posted_by = EXCLUDED.posted_by,
     is_archived = EXCLUDED.is_archived,
     archived_date = EXCLUDED.archived_date,
-    archived_by = EXCLUDED.archived_by;
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           a.id, announcementTitle, cleanText(a.category, 100), cleanText(a.content, 20000),
           cleanDateString(a.datePosted, 50), cleanText(a.priority, 50), cleanText(a.postedBy, 200),
-          Boolean(a.isArchived), cleanDateString(a.archivedDate, 50), cleanText(a.archivedBy, 200)
+          Boolean(a.isArchived), cleanDateString(a.archivedDate, 50), cleanText(a.archivedBy, 200),
+          a.isArchived ? cleanText(a.archiveReason, 1000) : null
         ]);
       }
       console.log('[DB DEBUG] Announcements saved');
@@ -5413,8 +5560,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         const activityTitle = cleanText(act.title, 300);
         if (!activityTitle) continue;
         await client.query(`
-          INSERT INTO activities(id, title, ceb_title, category, scheduled_date, date_scheduled, scheduled_time, time_scheduled, location, description, organizer, status, status_reason, documented_notes, attendees_count, target_audience, image_url)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+          INSERT INTO activities(id, title, ceb_title, category, scheduled_date, date_scheduled, scheduled_time, time_scheduled, location, description, organizer, status, status_reason, documented_notes, attendees_count, target_audience, image_url, is_archived, archived_date, archived_by, archive_reason)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
           ON CONFLICT (id) DO UPDATE SET
   title = EXCLUDED.title,
     ceb_title = EXCLUDED.ceb_title,
@@ -5431,7 +5578,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     documented_notes = EXCLUDED.documented_notes,
     attendees_count = EXCLUDED.attendees_count,
     target_audience = EXCLUDED.target_audience,
-    image_url = EXCLUDED.image_url;
+    image_url = EXCLUDED.image_url,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           act.id, activityTitle, cleanText(act.cebTitle, 300), cleanText(act.category, 100),
           cleanDateString(act.scheduledDate || act.dateScheduled, 50),
@@ -5441,7 +5592,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanText(act.location, 200), cleanText(act.description, 20000), cleanText(act.organizer, 200), cleanText(act.status, 50),
           cleanText(act.statusReason, 1000), cleanText(act.documentedNotes, 20000),
           Math.min(Math.max(0, Math.floor(Number(act.attendeesCount) || 0)), 100000),
-          cleanText(act.targetAudience, 300), safeImageUrl(act.imageUrl)
+          cleanText(act.targetAudience, 300), safeImageUrl(act.imageUrl),
+          Boolean(act.isArchived),
+          act.isArchived ? cleanDateString(act.archivedDate, 50) : null,
+          act.isArchived ? cleanText(act.archivedBy, 200) : null,
+          act.isArchived ? cleanText(act.archiveReason, 1000) : null
         ]);
       }
       console.log('[DB DEBUG] Activities saved');
@@ -5459,8 +5614,8 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
         // A fund code is printed on statements; keep it short and alphanumeric.
         const fundCode = (cleanText(f.code, 50) || fundName).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 50) || 'FUND';
         await client.query(`
-          INSERT INTO organization_funds(id, name, code, initial_fund, current_balance, initial_fcct, initial_cash, initial_collectibles, savings_deposit_fcct, cash_on_hand, collectibles, description, custodian, last_updated, category, source_origin)
-  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          INSERT INTO organization_funds(id, name, code, initial_fund, current_balance, initial_fcct, initial_cash, initial_collectibles, savings_deposit_fcct, cash_on_hand, collectibles, description, custodian, last_updated, category, source_origin, is_archived, archived_date, archived_by, archive_reason)
+  VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
           ON CONFLICT (id) DO UPDATE SET
   name = EXCLUDED.name,
     code = EXCLUDED.code,
@@ -5476,7 +5631,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
     custodian = EXCLUDED.custodian,
     last_updated = EXCLUDED.last_updated,
     category = EXCLUDED.category,
-    source_origin = EXCLUDED.source_origin;
+    source_origin = EXCLUDED.source_origin,
+    is_archived = EXCLUDED.is_archived,
+    archived_date = EXCLUDED.archived_date,
+    archived_by = EXCLUDED.archived_by,
+    archive_reason = EXCLUDED.archive_reason;
   `, [
           f.id, fundName, fundCode, cleanNumber(getInitialFund(f)), cleanNumber(f.currentBalance),
           cleanOptionalSignedNumber(f.initialFcct),
@@ -5487,7 +5646,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           cleanOptionalSignedNumber(f.collectibles),
           cleanText(f.description, 2000) || '', cleanText(f.custodian, 200) || '',
           cleanDateString(f.lastUpdated, 50) || new Date().toISOString().split('T')[0],
-          cleanText(f.category, 100), cleanText(f.source, 200)
+          cleanText(f.category, 100), cleanText(f.source, 200),
+          Boolean(f.isArchived),
+          f.isArchived ? cleanDateString(f.archivedDate, 50) : null,
+          f.isArchived ? cleanText(f.archivedBy, 200) : null,
+          f.isArchived ? cleanText(f.archiveReason, 1000) : null
         ]);
         await syncFundOpenings(client, f);
       }
@@ -5585,7 +5748,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             const isOnboardingReason = !reason || ['Unpaid dues', 'Pending Secretary Approval', 'Awaiting Treasurer Fee'].includes(reason);
             if (hasIssuedId && isOnboardingReason) return null;
             return r.inactiveReason ? cleanText(r.inactiveReason, 500) : null;
-          }]
+          }],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5593,7 +5760,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['title', 'title', (r) => r.title], ['date', 'date', (r) => r.date], ['location', 'location', (r) => r.location],
           ['attendance_count', 'attendanceCount', (r) => r.attendanceCount || 0], ['agenda', 'agenda', (r) => r.agenda || ''],
           ['minutes', 'minutes', (r) => r.minutes || ''], ['officer_in_charge', 'officerInCharge', (r) => r.officerInCharge || ''],
-          ['attendance_record', 'attendanceRecord', (r) => JSON.stringify(r.attendanceRecord || {})]
+          ['attendance_record', 'attendanceRecord', (r) => JSON.stringify(r.attendanceRecord || {})],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5610,7 +5781,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['farmer_name', 'farmerName', (r) => r.farmerName || null], ['farmer_sitio', 'farmerSitio', (r) => r.farmerSitio || null],
           ['farmer_phone', 'farmerPhone', (r) => r.farmerPhone || null], ['contact_person', 'contactPerson', (r) => r.contactPerson || null],
           ['image_url', 'imageUrl', (r) => r.imageUrl || null], ['is_published', 'isPublished', (r) => r.isPublished ?? true],
-          ['updated_by', 'updatedBy', (r) => r.updatedBy || null], ['managed_by', 'managedBy', (r) => r.managedBy || null], ['date_updated', 'dateUpdated', (r) => r.dateUpdated || null]
+          ['updated_by', 'updatedBy', (r) => r.updatedBy || null], ['managed_by', 'managedBy', (r) => r.managedBy || null], ['date_updated', 'dateUpdated', (r) => r.dateUpdated || null],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5621,7 +5796,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['location', 'location', (r) => r.location], ['description', 'description', (r) => r.description], ['organizer', 'organizer', (r) => r.organizer],
           ['status', 'status', (r) => r.status], ['status_reason', 'statusReason', (r) => r.statusReason || null],
           ['documented_notes', 'documentedNotes', (r) => r.documentedNotes || null],
-          ['attendees_count', 'attendeesCount', (r) => r.attendeesCount || 0], ['target_audience', 'targetAudience', (r) => r.targetAudience || null], ['image_url', 'imageUrl', (r) => r.imageUrl || null]
+          ['attendees_count', 'attendeesCount', (r) => r.attendeesCount || 0], ['target_audience', 'targetAudience', (r) => r.targetAudience || null], ['image_url', 'imageUrl', (r) => r.imageUrl || null],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5652,7 +5831,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['meeting_id', 'meetingId', (r) => cleanText(r.meetingId, 100)],
           ['recorded_by', 'recordedBy', (r) => cleanText(r.recordedBy, 200) || 'Treasurer'],
           ['date_recorded', 'dateRecorded', (r) => cleanDateString(r.dateRecorded, 50)],
-          ['last_updated', 'lastUpdated', (r) => cleanDateString(r.lastUpdated, 50)]
+          ['last_updated', 'lastUpdated', (r) => cleanDateString(r.lastUpdated, 50)],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5660,7 +5843,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['resolution_number', 'resolutionNumber', (r) => r.resolutionNumber], ['title', 'title', (r) => r.title], ['description', 'description', (r) => r.description],
           ['date_agreed', 'dateAgreed', (r) => r.dateAgreed], ['moved_by', 'movedBy', (r) => r.movedBy], ['seconded_by', 'secondedBy', (r) => r.secondedBy],
           ['vote_in_favor', 'voteInFavor', (r) => r.voteInFavor], ['vote_against', 'voteAgainst', (r) => r.voteAgainst],
-          ['vote_abstain', 'voteAbstain', (r) => r.voteAbstain], ['status', 'status', (r) => r.status]
+          ['vote_abstain', 'voteAbstain', (r) => r.voteAbstain], ['status', 'status', (r) => r.status],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5668,14 +5855,19 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['title', 'title', (r) => r.title], ['category', 'category', (r) => r.category], ['content', 'content', (r) => r.content],
           ['date_posted', 'datePosted', (r) => r.datePosted], ['priority', 'priority', (r) => r.priority], ['posted_by', 'postedBy', (r) => r.postedBy],
           ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
-          ['archived_date', 'archivedDate', (r) => r.archivedDate || null],
-          ['archived_by', 'archivedBy', (r) => r.archivedBy || null]
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
         table: 'achievements', deletedIds: deletedAchievementIds, fields: [
           ['year', 'year', (r) => r.year], ['title', 'title', (r) => r.title], ['ceb_title', 'cebTitle', (r) => r.cebTitle || null],
-          ['description', 'description', (r) => r.description], ['icon', 'icon', (r) => r.icon || 'Trophy']
+          ['description', 'description', (r) => r.description], ['icon', 'icon', (r) => r.icon || 'Trophy'],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {
@@ -5690,7 +5882,11 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
           ['collectibles', 'collectibles', (r) => cleanOptionalSignedNumber(r.collectibles)],
           ['description', 'description', (r) => r.description || ''],
           ['custodian', 'custodian', (r) => r.custodian || ''], ['last_updated', 'lastUpdated', (r) => r.lastUpdated || new Date().toISOString().split('T')[0]],
-          ['category', 'category', (r) => r.category || null], ['source_origin', 'source', (r) => r.source || null]
+          ['category', 'category', (r) => r.category || null], ['source_origin', 'source', (r) => r.source || null],
+          ['is_archived', 'isArchived', (r) => Boolean(r.isArchived)],
+          ['archived_date', 'archivedDate', (r) => r.isArchived ? cleanDateString(r.archivedDate, 50) : null],
+          ['archived_by', 'archivedBy', (r) => r.isArchived ? cleanText(r.archivedBy, 200) : null],
+          ['archive_reason', 'archiveReason', (r) => r.isArchived ? cleanText(r.archiveReason, 1000) : null]
         ]
       },
       {

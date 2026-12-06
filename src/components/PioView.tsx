@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { Announcement, AssociationActivity, AssociationAchievement } from '../types';
+import { Announcement, AssociationActivity, AssociationAchievement, OfficerRole } from '../types';
 import { compressImageFile, hasAttachedImage } from '../utils/imageUpload';
+import ArchiveRecordModal from './ArchiveRecordModal';
+import PermanentDeleteModal from './PermanentDeleteModal';
 import { 
   Megaphone, Plus, Trash2, Calendar, Shield, Tag, AlertTriangle, 
   CloudSun, DollarSign, Printer, CheckCircle, Clock, MapPin, 
@@ -9,17 +11,20 @@ import {
 } from 'lucide-react';
 
 interface PioViewProps {
+  currentRole?: OfficerRole;
   announcements: Announcement[];
   activities: AssociationActivity[];
   achievements: AssociationAchievement[];
   onAddAnnouncement: (ann: Omit<Announcement, 'id' | 'datePosted'>) => void;
-  onToggleArchiveAnnouncement?: (id: string, archive: boolean) => void;
-  onDeleteAnnouncement: (id: string) => void;
+  onToggleArchiveAnnouncement?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteAnnouncement?: (id: string, reason?: string) => void;
   onAddAchievement: (achievement: Omit<AssociationAchievement, 'id'>) => void;
-  onDeleteAchievement: (id: string) => void;
+  onToggleArchiveAchievement?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteAchievement?: (id: string, reason?: string) => void;
   onAddActivity: (activity: Omit<AssociationActivity, 'id'>) => void;
   onUpdateActivity: (activity: AssociationActivity) => void;
-  onDeleteActivity: (id: string) => void;
+  onToggleArchiveActivity?: (id: string, archive: boolean, reason?: string) => void;
+  onDeleteActivity?: (id: string, reason?: string) => void;
   onOpenReportModal?: () => void;
   /** Name credited as the author of new announcements (defaults to the PIO). */
   postedByName?: string;
@@ -28,6 +33,7 @@ interface PioViewProps {
 }
 
 export default function PioView({
+  currentRole,
   announcements,
   activities = [],
   achievements = [],
@@ -35,9 +41,11 @@ export default function PioView({
   onToggleArchiveAnnouncement,
   onDeleteAnnouncement,
   onAddAchievement,
+  onToggleArchiveAchievement,
   onDeleteAchievement,
   onAddActivity,
   onUpdateActivity,
+  onToggleArchiveActivity,
   onDeleteActivity,
   onOpenReportModal,
   postedByName = 'PIO',
@@ -46,6 +54,24 @@ export default function PioView({
 }: PioViewProps) {
   const [activeTab, setActiveTab] = useState<'bulletins' | 'activities' | 'achievements'>('bulletins');
   const [bulletinFilter, setBulletinFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [activityFilter, setActivityFilter] = useState<'active' | 'archived'>('active');
+  const [achievementFilter, setAchievementFilter] = useState<'active' | 'archived'>('active');
+  const [archiveTarget, setArchiveTarget] = useState<{
+    type: 'announcement' | 'activity' | 'achievement';
+    id: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const [permDeleteTarget, setPermDeleteTarget] = useState<{
+    type: 'announcement' | 'activity' | 'achievement';
+    id: string;
+    title: string;
+    archivedDate?: string;
+    archivedBy?: string;
+    archiveReason?: string;
+  } | null>(null);
+
+  const isPresident = currentRole === 'President';
 
   const activeAnnouncements = announcements.filter(ann => !ann.isArchived);
   const archivedAnnouncements = announcements.filter(ann => Boolean(ann.isArchived));
@@ -55,6 +81,14 @@ export default function PioView({
       : bulletinFilter === 'archived'
         ? archivedAnnouncements
         : announcements;
+
+  const activeActivities = activities.filter(a => !a.isArchived);
+  const archivedActivities = activities.filter(a => Boolean(a.isArchived));
+  const visibleActivities = activityFilter === 'active' ? activeActivities : archivedActivities;
+
+  const activeAchievements = achievements.filter(a => !a.isArchived);
+  const archivedAchievements = achievements.filter(a => Boolean(a.isArchived));
+  const visibleAchievements = achievementFilter === 'active' ? activeAchievements : archivedAchievements;
 
   // Announcement State
   const [showAddModal, setShowAddModal] = useState(false);
@@ -411,20 +445,99 @@ export default function PioView({
           </form>
 
           <div className="space-y-3">
-            {achievements.length ? achievements.map(achievement => (
-              <article key={achievement.id} className="bg-white border border-[#D5CFC1] rounded-2xl p-4 flex justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-1.5 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setAchievementFilter('active')}
+                className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${achievementFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+              >
+                Active ({activeAchievements.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAchievementFilter('archived')}
+                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${achievementFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>Archived ({archivedAchievements.length})</span>
+              </button>
+            </div>
+            {visibleAchievements.length ? visibleAchievements.map(achievement => (
+              <article key={achievement.id} className={`border rounded-2xl p-4 flex justify-between gap-4 ${achievement.isArchived ? 'bg-[#FAF8F5] border-amber-300/80' : 'bg-white border-[#D5CFC1]'}`}>
                 <div>
-                  <p className="text-xs font-bold text-amber-700">{achievement.year}</p>
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-bold text-amber-700">{achievement.year}</p>
+                    {achievement.isArchived && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                        Archived
+                      </span>
+                    )}
+                  </div>
                   <h4 className="font-black text-[#1B4332]">{achievement.title}</h4>
                   <p className="text-sm text-slate-700 mt-1 whitespace-pre-line">{achievement.description}</p>
+                  {achievement.isArchived && achievement.archivedDate && (
+                    <p className="text-[11px] text-amber-800 mt-1.5">
+                      Archived {achievement.archivedDate}{achievement.archivedBy ? ` by ${achievement.archivedBy}` : ''}{achievement.archiveReason ? ` — "${achievement.archiveReason}"` : ''}
+                    </p>
+                  )}
                 </div>
-                <button type="button" aria-label={`Delete ${achievement.title}`} onClick={() => onDeleteAchievement(achievement.id)} className="self-start p-2 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg">
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-start gap-1.5 shrink-0">
+                  {achievement.isArchived ? (
+                    <>
+                      {onToggleArchiveAchievement && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleArchiveAchievement(achievement.id, false)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <ArchiveRestore className="w-3.5 h-3.5" />
+                          <span>Restore</span>
+                        </button>
+                      )}
+                      {isPresident && onDeleteAchievement && (
+                        <button
+                          type="button"
+                          aria-label={`Permanently delete ${achievement.title}`}
+                          onClick={() => setPermDeleteTarget({
+                            type: 'achievement',
+                            id: achievement.id,
+                            title: achievement.title,
+                            archivedDate: achievement.archivedDate,
+                            archivedBy: achievement.archivedBy,
+                            archiveReason: achievement.archiveReason,
+                          })}
+                          className="p-2 text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer"
+                          title="Delete Permanently (President Only)"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    onToggleArchiveAchievement && (
+                      <button
+                        type="button"
+                        aria-label={`Archive ${achievement.title}`}
+                        onClick={() => setArchiveTarget({
+                          type: 'achievement',
+                          id: achievement.id,
+                          title: achievement.title,
+                          subtitle: `Year: ${achievement.year}`,
+                        })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>Archive</span>
+                      </button>
+                    )
+                  )}
+                </div>
               </article>
             )) : (
               <div className="bg-white border border-dashed border-[#B8CDBE] rounded-2xl p-8 text-center text-sm text-[#6A7F72]">
-                No achievements added yet. New entries will appear in the public guest portal.
+                {achievementFilter === 'archived'
+                  ? 'No archived achievements yet.'
+                  : 'No achievements added yet. New entries will appear in the public guest portal.'}
               </div>
             )}
           </div>
@@ -529,7 +642,18 @@ export default function PioView({
                           <button
                             id={`archive-ann-${ann.id}`}
                             type="button"
-                            onClick={() => onToggleArchiveAnnouncement(ann.id, !ann.isArchived)}
+                            onClick={() => {
+                              if (ann.isArchived) {
+                                onToggleArchiveAnnouncement(ann.id, false);
+                              } else {
+                                setArchiveTarget({
+                                  type: 'announcement',
+                                  id: ann.id,
+                                  title: ann.title,
+                                  subtitle: `${ann.category} • Posted ${ann.datePosted}`,
+                                });
+                              }
+                            }}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
                               ann.isArchived
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
@@ -550,15 +674,24 @@ export default function PioView({
                             )}
                           </button>
                         )}
-                        <button
-                          id={`delete-ann-${ann.id}`}
-                          type="button"
-                          onClick={() => onDeleteAnnouncement(ann.id)}
-                          className="text-slate-500 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-all shrink-0 cursor-pointer"
-                          title="Delete Announcement Permanently"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {ann.isArchived && isPresident && onDeleteAnnouncement && (
+                          <button
+                            id={`delete-ann-${ann.id}`}
+                            type="button"
+                            onClick={() => setPermDeleteTarget({
+                              type: 'announcement',
+                              id: ann.id,
+                              title: ann.title,
+                              archivedDate: ann.archivedDate,
+                              archivedBy: ann.archivedBy,
+                              archiveReason: ann.archiveReason,
+                            })}
+                            className="text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 p-1.5 rounded-lg transition-all shrink-0 cursor-pointer"
+                            title="Delete Announcement Permanently (President Only)"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -578,19 +711,48 @@ export default function PioView({
       {/* TAB 2: ASSOCIATION ACTIVITIES & EVENTS */}
       {activeTab === 'activities' && (
         <div className="space-y-4">
-          {activities.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActivityFilter('active')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+              >
+                Active ({activeActivities.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivityFilter('archived')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>Archived ({archivedActivities.length})</span>
+              </button>
+            </div>
+            <span className="text-[11px] text-[#4A5F57]">
+              Archive activities instead of deleting directly; only the President may permanently remove archived entries.
+            </span>
+          </div>
+          {visibleActivities.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {activities.map((act) => (
+              {visibleActivities.map((act) => (
                 <div
                   key={act.id}
-                  className="bg-white border border-[#D5CFC1] rounded-2xl p-5 shadow-md flex flex-col justify-between space-y-4 hover:border-[#1B4332] transition-all"
+                  className={`border rounded-2xl p-5 shadow-md flex flex-col justify-between space-y-4 hover:border-[#1B4332] transition-all ${act.isArchived ? 'bg-[#FAF8F5] border-amber-300/80' : 'bg-white border-[#D5CFC1]'}`}
                 >
                   <div className="space-y-3">
                     <div className="flex justify-between items-start gap-2 border-b border-[#E9E4D9] pb-3">
                       <div>
-                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-300">
-                          {act.category}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-300">
+                            {act.category}
+                          </span>
+                          {act.isArchived && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                              Archived
+                            </span>
+                          )}
+                        </div>
                         <h3 className="text-base font-bold text-[#1B4332] mt-1.5">{act.title}</h3>
                       </div>
 
@@ -605,7 +767,7 @@ export default function PioView({
                           {act.status}
                         </span>
 
-                        {!postingOnly && <button
+                        {!postingOnly && !act.isArchived && <button
                           type="button"
                           onClick={() => handleOpenEditActivity(act)}
                           className="p-1.5 rounded-lg bg-[#F5FAF6] border border-[#D5CFC1] text-[#4B6259] hover:text-[#1B4332] transition-all cursor-pointer"
@@ -614,18 +776,55 @@ export default function PioView({
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>}
 
-                        {!postingOnly && <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Are you sure you want to delete "${act.title}"?`)) {
-                              onDeleteActivity(act.id);
-                            }
-                          }}
-                          className="p-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 transition-all cursor-pointer"
-                          title="Delete Activity"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>}
+                        {!postingOnly && act.isArchived ? (
+                          <>
+                            {onToggleArchiveActivity && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleArchiveActivity(act.id, false)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                                title="Restore Activity"
+                              >
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                                <span>Restore</span>
+                              </button>
+                            )}
+                            {isPresident && onDeleteActivity && (
+                              <button
+                                type="button"
+                                onClick={() => setPermDeleteTarget({
+                                  type: 'activity',
+                                  id: act.id,
+                                  title: act.title,
+                                  archivedDate: act.archivedDate,
+                                  archivedBy: act.archivedBy,
+                                  archiveReason: act.archiveReason,
+                                })}
+                                className="p-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 transition-all cursor-pointer"
+                                title="Delete Permanently (President Only)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          !postingOnly && onToggleArchiveActivity && (
+                            <button
+                              type="button"
+                              onClick={() => setArchiveTarget({
+                                type: 'activity',
+                                id: act.id,
+                                title: act.title,
+                                subtitle: `${act.scheduledDate} • ${act.location}`,
+                              })}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 transition-all cursor-pointer"
+                              title="Archive Activity"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>Archive</span>
+                            </button>
+                          )
+                        )}
                       </div>
                     </div>
 
@@ -1085,6 +1284,54 @@ export default function PioView({
           </div>
         </div>
       )}
+      <ArchiveRecordModal
+        isOpen={Boolean(archiveTarget)}
+        entityLabel={
+          archiveTarget?.type === 'announcement'
+            ? 'Announcement'
+            : archiveTarget?.type === 'activity'
+              ? 'Activity'
+              : 'Achievement'
+        }
+        recordTitle={archiveTarget?.title || ''}
+        recordSubtitle={archiveTarget?.subtitle}
+        impactNote={
+          archiveTarget?.type === 'activity'
+            ? 'Archiving hides this activity and its auto-posted board announcement from public and member views. Both can be restored anytime.'
+            : 'Archiving hides this record from the public Guest Portal and Member Board. You can restore it anytime.'
+        }
+        onClose={() => setArchiveTarget(null)}
+        onConfirm={(reason) => {
+          if (!archiveTarget) return;
+          if (archiveTarget.type === 'announcement') onToggleArchiveAnnouncement?.(archiveTarget.id, true, reason);
+          else if (archiveTarget.type === 'activity') onToggleArchiveActivity?.(archiveTarget.id, true, reason);
+          else onToggleArchiveAchievement?.(archiveTarget.id, true, reason);
+          setArchiveTarget(null);
+        }}
+      />
+
+      <PermanentDeleteModal
+        isOpen={Boolean(permDeleteTarget)}
+        entityLabel={
+          permDeleteTarget?.type === 'announcement'
+            ? 'Announcement'
+            : permDeleteTarget?.type === 'activity'
+              ? 'Activity'
+              : 'Achievement'
+        }
+        recordTitle={permDeleteTarget?.title || ''}
+        archivedDate={permDeleteTarget?.archivedDate}
+        archivedBy={permDeleteTarget?.archivedBy}
+        archiveReason={permDeleteTarget?.archiveReason}
+        onClose={() => setPermDeleteTarget(null)}
+        onConfirm={(reason) => {
+          if (!permDeleteTarget) return;
+          if (permDeleteTarget.type === 'announcement') onDeleteAnnouncement?.(permDeleteTarget.id, reason);
+          else if (permDeleteTarget.type === 'activity') onDeleteActivity?.(permDeleteTarget.id, reason);
+          else onDeleteAchievement?.(permDeleteTarget.id, reason);
+          setPermDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }

@@ -339,6 +339,10 @@ describe('IGP expense persistence', () => {
       'AFA Allocated Fund',
       null,
       'RTL',
+      false,
+      null,
+      null,
+      null,
       JSON.stringify({
         id: 'rtl-expense-1',
         date: '2026-11-17',
@@ -566,7 +570,8 @@ describe('IGP expense persistence', () => {
     expect(igpInsert?.values).toEqual(['main_state', ['Poultry Raising (RTL)'], null]);
     expect(salesInsert?.values).toEqual([
       sale.id, sale.produce, sale.date, sale.stage, sale.quantity,
-      sale.revenue, sale.recordedBy, sale.fundSource, null, sale.notes, null
+      sale.revenue, sale.recordedBy, sale.fundSource, null, sale.notes, null,
+      false, null, null, null
     ]);
     expect(harvestInsert?.values).toEqual([
       harvest.id, harvest.produce, harvest.date, harvest.time, harvest.collectedBy,

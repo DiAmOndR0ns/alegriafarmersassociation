@@ -4,9 +4,11 @@ import {
 } from '../types';
 import {
   Briefcase, Plus, Trash2, Printer, Calculator, Lock, ArrowDownRight, ArrowUpRight,
-  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle, FileText, Users, UserPlus, UserCheck, UserX
+  Pencil, X, PiggyBank, Sparkles, Filter, CheckCircle, AlertTriangle, FileText, Users, UserPlus, UserCheck, UserX, Archive, ArchiveRestore
 } from 'lucide-react';
 import AttendanceDividendCalculatorModal from './AttendanceDividendCalculatorModal';
+import ArchiveRecordModal from './ArchiveRecordModal';
+import PermanentDeleteModal from './PermanentDeleteModal';
 import { HANDLERS_SHARE_RATE } from '../utils/igpDividends';
 import {
   EGG_SIZE_SHORT_LABELS,
@@ -26,17 +28,20 @@ interface LivestockMonitorProps {
   meetings?: Meeting[];
   onAddExpense: (expense: Omit<IgpExpense, 'id' | 'recordedBy'>) => void;
   onUpdateExpense?: (expense: IgpExpense) => void;
-  onDeleteExpense?: (expenseId: string) => void;
+  onToggleArchiveExpense?: (expenseId: string, archive: boolean, reason?: string) => void;
+  onDeleteExpense?: (expenseId: string, reason?: string) => void;
   onAddSale: (sale: Omit<IgpSale, 'id' | 'recordedBy'>) => void;
   onUpdateSale?: (sale: IgpSale) => void;
-  onDeleteSale?: (saleId: string) => void;
+  onToggleArchiveSale?: (saleId: string, archive: boolean, reason?: string) => void;
+  onDeleteSale?: (saleId: string, reason?: string) => void;
   // Egg harvest workflow: members submit, Auditor verifies, President signs off
   onSubmitEggHarvest?: (harvest: Omit<EggHarvestLog, 'id' | 'status'>) => void;
   onUpdateEggHarvestStatus?: (id: string, action: 'audit' | 'return', remarks?: string) => void;
   onAddMortality?: (entry: Omit<LivestockMortalityLog, 'id' | 'recordedBy'>) => void;
   onAddHandler?: (entry: Omit<IgpProjectHandler, 'id' | 'assignedBy'>) => void;
   onToggleHandlerStatus?: (handlerId: string) => void;
-  onDeleteHandler?: (handlerId: string) => void;
+  onToggleArchiveHandler?: (handlerId: string, archive: boolean, reason?: string) => void;
+  onDeleteHandler?: (handlerId: string, reason?: string) => void;
   isAuditor?: boolean;
   isPresident?: boolean;
   onAddProduce?: (produce: string) => void;
@@ -111,9 +116,11 @@ export default function LivestockMonitor({
   meetings = [],
   onAddExpense,
   onUpdateExpense,
+  onToggleArchiveExpense,
   onDeleteExpense,
   onAddSale,
   onUpdateSale,
+  onToggleArchiveSale,
   onDeleteSale,
   onAddProduce,
   onDeleteProduce,
@@ -131,10 +138,26 @@ export default function LivestockMonitor({
   onAddMortality,
   onAddHandler,
   onToggleHandlerStatus,
+  onToggleArchiveHandler,
   onDeleteHandler,
   isAuditor = false,
   isPresident = false,
 }: LivestockMonitorProps) {
+  const [archiveTarget, setArchiveTarget] = useState<{
+    type: 'expense' | 'handler';
+    id: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const [permDeleteTarget, setPermDeleteTarget] = useState<{
+    type: 'expense' | 'handler';
+    id: string;
+    title: string;
+    archivedDate?: string;
+    archivedBy?: string;
+    archiveReason?: string;
+  } | null>(null);
+  const [showArchivedHandlers, setShowArchivedHandlers] = useState(false);
   // ---------- Projects (no hardcoded defaults — every IGP is addable and deletable) ----------
   const rawProduces = Array.isArray(state.produces) ? state.produces : [];
   const produces = useMemo(
@@ -176,23 +199,25 @@ export default function LivestockMonitor({
   const isPoultry = Boolean(selected) && isPoultryProject(selected);
   const isLivestock = Boolean(selected) && isLivestockProject(selected);
 
-  // Selected-project records (used for the ledger, finance cards and reports).
+  // Selected-project active records (archived items excluded from live totals/inventory).
+  const activeStateExpenses = useMemo(() => state.expenses.filter((e) => !e.isArchived), [state.expenses]);
+  const activeStateSales = useMemo(() => state.sales.filter((s) => !s.isArchived), [state.sales]);
   const expenses = useMemo(
-    () => (selected ? state.expenses.filter((e) => (e.produce || produces[0]) === selected) : []),
-    [state.expenses, selected, produces]
+    () => (selected ? activeStateExpenses.filter((e) => (e.produce || produces[0]) === selected) : []),
+    [activeStateExpenses, selected, produces]
   );
   const sales = useMemo(
-    () => (selected ? state.sales.filter((s) => (s.produce || produces[0]) === selected) : []),
-    [state.sales, selected, produces]
+    () => (selected ? activeStateSales.filter((s) => (s.produce || produces[0]) === selected) : []),
+    [activeStateSales, selected, produces]
   );
 
   const livestockInventory = state.livestockInventory || [];
   const mortalityLogs = state.mortalityLogs || [];
   const inventoryFor = (produce: string) => (produce ? livestockInventory.find((item) => item.produce === produce) : undefined);
   const currentStageCount = (produce: string, stages: string[]) =>
-    produce ? getIgpInventoryStageCount(produce, stages, livestockInventory, state.expenses, state.sales, produces[0], mortalityLogs) : 0;
+    produce ? getIgpInventoryStageCount(produce, stages, livestockInventory, activeStateExpenses, activeStateSales, produces[0], mortalityLogs) : 0;
   const currentInventoryTotal = (produce: string) =>
-    produce ? getIgpInventoryTotal(produce, livestockInventory, state.expenses, state.sales, produces[0], mortalityLogs) : 0;
+    produce ? getIgpInventoryTotal(produce, livestockInventory, activeStateExpenses, activeStateSales, produces[0], mortalityLogs) : 0;
   const projectMortalities = useMemo(
     () => mortalityLogs.filter((m) => (m.produce || produces[0]) === selected).sort((a, b) => b.date.localeCompare(a.date)),
     [mortalityLogs, selected, produces]
@@ -205,7 +230,14 @@ export default function LivestockMonitor({
   const selectedProjectHandlers = useMemo(
     () =>
       allProjectHandlers.filter(
-        (h) => h.produce.trim().toLowerCase() === (selected || '').trim().toLowerCase()
+        (h) => !h.isArchived && h.produce.trim().toLowerCase() === (selected || '').trim().toLowerCase()
+      ),
+    [allProjectHandlers, selected]
+  );
+  const archivedProjectHandlers = useMemo(
+    () =>
+      allProjectHandlers.filter(
+        (h) => Boolean(h.isArchived) && h.produce.trim().toLowerCase() === (selected || '').trim().toLowerCase()
       ),
     [allProjectHandlers, selected]
   );
@@ -1264,23 +1296,29 @@ export default function LivestockMonitor({
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const locked = closedMsg(r.date);
-                                if (locked) {
-                                  window.alert(locked);
-                                  return;
-                                }
-                                if (window.confirm(`Delete this ${r.kind.toLowerCase()} record of ${peso(Math.abs(r.amount))}?`)) {
-                                  onDeleteExpense?.(r.id);
-                                }
-                              }}
-                              className="p-1 rounded-lg hover:bg-rose-100 text-rose-700 transition-colors cursor-pointer"
-                              title="Delete expense"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {onToggleArchiveExpense && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const locked = closedMsg(r.date);
+                                  if (locked) {
+                                    window.alert(locked);
+                                    return;
+                                  }
+                                  setArchiveTarget({
+                                    type: 'expense',
+                                    id: r.id,
+                                    title: `${r.detail} (${peso(Math.abs(r.amount))})`,
+                                    subtitle: `${r.date} • ${selected}`,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold transition-colors cursor-pointer"
+                                title="Archive expense (recoverable anytime)"
+                              >
+                                <Archive className="w-3 h-3" />
+                                <span>Archive</span>
+                              </button>
+                            )}
                           </div>
                           ) : (
                             <span className="text-[10px] font-bold text-slate-400">Treasurer only</span>
@@ -1581,19 +1619,23 @@ export default function LivestockMonitor({
                                       {isActiveHandler ? 'Deactivate' : 'Reactivate'}
                                     </button>
                                   )}
-                                  {onDeleteHandler && (
+                                  {onToggleArchiveHandler && (
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        if (window.confirm(`Remove ${h.memberName} as handler for ${selected}?`)) {
-                                          onDeleteHandler(h.id);
-                                        }
-                                      }}
-                                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                      title="Remove handler"
-                                      aria-label={`Remove ${h.memberName}`}
+                                      onClick={() =>
+                                        setArchiveTarget({
+                                          type: 'handler',
+                                          id: h.id,
+                                          title: h.memberName,
+                                          subtitle: `${h.roleLabel || 'Handler'} • ${selected}`,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                                      title="Archive handler"
+                                      aria-label={`Archive ${h.memberName}`}
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Archive className="w-3 h-3" />
+                                      <span>Archive</span>
                                     </button>
                                   )}
                                 </div>
@@ -1604,6 +1646,64 @@ export default function LivestockMonitor({
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+              {archivedProjectHandlers.length > 0 && (
+                <div className="pt-2 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedHandlers((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 hover:underline cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>{showArchivedHandlers ? 'Hide' : 'Show'} Archived Handlers ({archivedProjectHandlers.length})</span>
+                  </button>
+                  {showArchivedHandlers && (
+                    <div className="mt-2 space-y-1.5">
+                      {archivedProjectHandlers.map((h) => (
+                        <div key={h.id} className="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-200 rounded-xl px-3 py-2 text-xs">
+                          <div>
+                            <span className="font-bold text-slate-900">{h.memberName}</span>
+                            <span className="text-slate-600 ml-2">({h.roleLabel || 'Handler'})</span>
+                            {h.archivedDate && (
+                              <span className="text-[11px] text-amber-800 ml-2">• Archived {h.archivedDate}</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {onToggleArchiveHandler && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleArchiveHandler(h.id, false)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[11px] cursor-pointer"
+                              >
+                                <ArchiveRestore className="w-3 h-3" />
+                                <span>Restore</span>
+                              </button>
+                            )}
+                            {isPresident && onDeleteHandler && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPermDeleteTarget({
+                                    type: 'handler',
+                                    id: h.id,
+                                    title: h.memberName,
+                                    archivedDate: h.archivedDate,
+                                    archivedBy: h.archivedBy,
+                                    archiveReason: h.archiveReason,
+                                  })
+                                }
+                                className="p-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+                                title="Delete Permanently (President Only)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2476,10 +2576,45 @@ export default function LivestockMonitor({
         onClose={() => setShowDividends(false)}
         members={members}
         meetings={meetings}
-        livestockIgpState={state}
+        livestockIgpState={{ ...state, expenses: activeStateExpenses, sales: activeStateSales, projectHandlers: allProjectHandlers.filter(h => !h.isArchived) }}
         users={users}
         membershipPayments={membershipPayments}
         membershipYear={membershipYear}
+      />
+
+      <ArchiveRecordModal
+        isOpen={Boolean(archiveTarget)}
+        entityLabel={archiveTarget?.type === 'handler' ? 'IGP Project Handler' : 'IGP Expense'}
+        recordTitle={archiveTarget?.title || ''}
+        recordSubtitle={archiveTarget?.subtitle}
+        impactNote={
+          archiveTarget?.type === 'handler'
+            ? 'Archiving removes this caretaker from active 30% handler dividend calculations without deleting historical assignment logs.'
+            : 'Archiving removes this open-year expense from live totals and headcount while keeping it recoverable from the Archive Vault.'
+        }
+        onClose={() => setArchiveTarget(null)}
+        onConfirm={(reason) => {
+          if (!archiveTarget) return;
+          if (archiveTarget.type === 'expense') onToggleArchiveExpense?.(archiveTarget.id, true, reason);
+          else onToggleArchiveHandler?.(archiveTarget.id, true, reason);
+          setArchiveTarget(null);
+        }}
+      />
+
+      <PermanentDeleteModal
+        isOpen={Boolean(permDeleteTarget)}
+        entityLabel={permDeleteTarget?.type === 'handler' ? 'IGP Project Handler' : 'IGP Expense'}
+        recordTitle={permDeleteTarget?.title || ''}
+        archivedDate={permDeleteTarget?.archivedDate}
+        archivedBy={permDeleteTarget?.archivedBy}
+        archiveReason={permDeleteTarget?.archiveReason}
+        onClose={() => setPermDeleteTarget(null)}
+        onConfirm={(reason) => {
+          if (!permDeleteTarget) return;
+          if (permDeleteTarget.type === 'expense') onDeleteExpense?.(permDeleteTarget.id, reason);
+          else onDeleteHandler?.(permDeleteTarget.id, reason);
+          setPermDeleteTarget(null);
+        }}
       />
 
     </div>

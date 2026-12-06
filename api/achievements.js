@@ -2030,7 +2030,8 @@ async function runSchemaMigrations(client, options = {}) {
   ];
   const batches = [
     { label: "legacy migrations", list: legacyStatements },
-    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS }
+    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS },
+    { label: "archive metadata migrations", list: ARCHIVE_COLUMN_MIGRATIONS }
   ];
   const failures = [];
   for (const batch of batches) {
@@ -2509,6 +2510,30 @@ async function initDatabaseSchemaOnClient(realClient, options = { includeNormali
 }
 var schemaInitialized = false;
 var schemaInitInFlight = null;
+var ARCHIVABLE_TABLES = [
+  "users",
+  "members",
+  "meetings",
+  "resolutions",
+  "financial_transactions",
+  "announcements",
+  "products",
+  "inventory",
+  "activities",
+  "achievements",
+  "organization_funds",
+  "afa_igp_expenses",
+  "afa_igp_sales",
+  "igp_project_handlers"
+];
+var ARCHIVABLE_TABLE_SET = new Set(ARCHIVABLE_TABLES);
+var ARCHIVE_COLUMN_MIGRATIONS = ARCHIVABLE_TABLES.map(
+  (table) => `ALTER TABLE ${table}
+       ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+       ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+       ADD COLUMN IF NOT EXISTS archived_by TEXT,
+       ADD COLUMN IF NOT EXISTS archive_reason TEXT;`
+);
 async function ensureDatabaseSchema(pool) {
   if (schemaInitialized) return;
   if (schemaInitInFlight) return schemaInitInFlight;
@@ -2618,6 +2643,7 @@ async function handler(req, res) {
                   quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone,
                   contact_person, image_url, is_published
            FROM products
+           WHERE is_archived IS NOT TRUE
            ORDER BY name ASC`
         ),
         pool.query(
@@ -2627,7 +2653,8 @@ async function handler(req, res) {
         ).catch(() => ({ rows: [] })),
         pool.query(
           `SELECT id, produce, date, stage, egg_size, egg_grade_code, quantity, revenue, recorded_by
-           FROM afa_igp_sales`
+           FROM afa_igp_sales
+           WHERE is_archived IS NOT TRUE`
         ).catch(() => ({ rows: [] })),
         pool.query(
           `SELECT product_id, grade_code, price
@@ -2757,7 +2784,7 @@ async function handler(req, res) {
       return sendResponse(res, 200, { success: true, products });
     }
     const result = await pool.query(
-      "SELECT id, year, title, ceb_title, description, icon FROM achievements ORDER BY year DESC, title ASC"
+      "SELECT id, year, title, ceb_title, description, icon FROM achievements WHERE is_archived IS NOT TRUE ORDER BY year DESC, title ASC"
     );
     const achievements = result.rows.map((row) => ({
       id: row.id,

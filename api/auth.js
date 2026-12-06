@@ -1974,7 +1974,8 @@ async function runSchemaMigrations(client, options = {}) {
   ];
   const batches = [
     { label: "legacy migrations", list: legacyStatements },
-    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS }
+    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS },
+    { label: "archive metadata migrations", list: ARCHIVE_COLUMN_MIGRATIONS }
   ];
   const failures = [];
   for (const batch of batches) {
@@ -2453,6 +2454,30 @@ async function initDatabaseSchemaOnClient(realClient, options = { includeNormali
 }
 var schemaInitialized = false;
 var schemaInitInFlight = null;
+var ARCHIVABLE_TABLES = [
+  "users",
+  "members",
+  "meetings",
+  "resolutions",
+  "financial_transactions",
+  "announcements",
+  "products",
+  "inventory",
+  "activities",
+  "achievements",
+  "organization_funds",
+  "afa_igp_expenses",
+  "afa_igp_sales",
+  "igp_project_handlers"
+];
+var ARCHIVABLE_TABLE_SET = new Set(ARCHIVABLE_TABLES);
+var ARCHIVE_COLUMN_MIGRATIONS = ARCHIVABLE_TABLES.map(
+  (table) => `ALTER TABLE ${table}
+       ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+       ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+       ADD COLUMN IF NOT EXISTS archived_by TEXT,
+       ADD COLUMN IF NOT EXISTS archive_reason TEXT;`
+);
 async function ensureDatabaseSchema(pool) {
   if (schemaInitialized) return;
   if (schemaInitInFlight) return schemaInitInFlight;
@@ -2893,7 +2918,7 @@ function rejectCrossOriginMutation(req) {
 }
 async function getAuthenticatedUser(req) {
   const user = await readAuthenticatedUser(req);
-  return user && user.isApproved ? user : null;
+  return user && user.isApproved && !user.isArchived ? user : null;
 }
 async function hasPresidentAccount() {
   if (!isDatabaseConfigured()) return null;
@@ -2960,7 +2985,8 @@ function safeUser(row) {
     rsbsaNumber: row.rsbsa_number || void 0,
     isRsbsaRegistered: Boolean(row.is_rsbsa_registered),
     mustChangePassword: Boolean(row.must_change_password),
-    mfaEnabled: Boolean(row.mfa_enabled)
+    mfaEnabled: Boolean(row.mfa_enabled),
+    isArchived: Boolean(row.is_archived)
   };
 }
 var MFA_ENFORCED_ROLES = [
@@ -3183,6 +3209,9 @@ async function loginHandler(req, res) {
     const result = await pool.query(`${USER_PROFILE_SELECT} WHERE lower(u.username) = lower($1) LIMIT 1`, [body.username.trim()]);
     const user = result.rows[0];
     if (!user) return errorResponse(res, 401, "Invalid username or password.");
+    if (user.is_archived) {
+      return errorResponse(res, 403, "This account has been archived. Contact an officer to restore access.");
+    }
     if (!user.is_approved) return errorResponse(res, 401, "Invalid username or password.");
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
       return errorResponse(res, 423, "Account temporarily locked. Try again later.");

@@ -44,6 +44,7 @@ export default async function handler(req: any, res: any) {
                   quantity_available, stock_status, farmer_name, farmer_sitio, farmer_phone,
                   contact_person, image_url, is_published
            FROM products
+           WHERE is_archived IS NOT TRUE
            ORDER BY name ASC`
         ),
         pool.query(
@@ -53,7 +54,8 @@ export default async function handler(req: any, res: any) {
         ).catch(() => ({ rows: [] as any[] })),
         pool.query(
           `SELECT id, produce, date, stage, egg_size, egg_grade_code, quantity, revenue, recorded_by
-           FROM afa_igp_sales`
+           FROM afa_igp_sales
+           WHERE is_archived IS NOT TRUE`
         ).catch(() => ({ rows: [] as any[] })),
         pool.query(
           `SELECT product_id, grade_code, price
@@ -195,7 +197,7 @@ export default async function handler(req: any, res: any) {
     }
 
     const result = await pool.query(
-      'SELECT id, year, title, ceb_title, description, icon FROM achievements ORDER BY year DESC, title ASC'
+      'SELECT id, year, title, ceb_title, description, icon FROM achievements WHERE is_archived IS NOT TRUE ORDER BY year DESC, title ASC'
     );
     const achievements = result.rows.map(row => ({
       id: row.id,

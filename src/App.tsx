@@ -1114,7 +1114,11 @@ export default function App() {
    * Immediately and permanently removes an item from PostgreSQL Cloud Database,
    * falling back to offline deletion tracking if network is unavailable.
    */
-  const deleteFromDatabase = async (entity: string, idOrIds: string | string[]): Promise<boolean> => {
+  const deleteFromDatabase = async (
+    entity: string,
+    idOrIds: string | string[],
+    options?: { confirmPermanent?: boolean; reason?: string }
+  ): Promise<boolean> => {
     const ids = Array.isArray(idOrIds) ? idOrIds.filter(Boolean) : [idOrIds].filter(Boolean);
     if (ids.length === 0) return true;
 
@@ -1153,8 +1157,10 @@ export default function App() {
       achievement: 'achievements',
       achievements: 'achievements',
     };
-    const mappedKey = entityKeyMap[entity] || (entity as keyof StoredDeletedIds);
-    ids.forEach(id => storeDeletedId(mappedKey, id));
+    const mappedKey = entityKeyMap[entity] as keyof StoredDeletedIds | undefined;
+    if (mappedKey) {
+      ids.forEach(id => storeDeletedId(mappedKey, id));
+    }
 
     if (!navigator.onLine) {
       console.log(`[Offline Delete Queue]: Queued ${entity} (${ids.join(', ')}) for deletion on connection`);
@@ -1167,7 +1173,12 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ entity, ids })
+        body: JSON.stringify({
+          entity,
+          ids,
+          ...(options?.confirmPermanent ? { confirmPermanent: true } : {}),
+          ...(options?.reason ? { reason: options.reason } : {}),
+        })
       }).catch(() => null);
 
       if (res && res.ok) {
@@ -1178,10 +1189,18 @@ export default function App() {
             isSuccess = true;
           }
         } catch { }
+      } else if (res && (res.status === 400 || res.status === 403 || res.status === 409)) {
+        let errMessage = 'Permanent deletion was blocked by server policy.';
+        try {
+          const errData = await res.json();
+          if (errData?.message) errMessage = errData.message;
+        } catch { }
+        showToastMessage(errMessage, 'error');
+        return false;
       }
 
-      // If /api/db/delete failed or returned 404 (common on edge/Vercel before redeployment), fallback to /api/sync/push
-      if (!isSuccess) {
+      // If /api/db/delete failed with 404/network error, fallback to /api/sync/push
+      if (!isSuccess && mappedKey) {
         console.log(`[Cloud DB Delete Fallback]: Dispatching deletion to /api/sync/push for ${entity}...`);
         const pushRes = await fetch('/api/sync/push', {
           method: 'POST',
@@ -2525,23 +2544,112 @@ export default function App() {
     }
   };
 
-  const handleDeleteMember = async (id: string) => {
-    const targetMember = members.find(m => m.id === id);
-    const mName = targetMember ? targetMember.name : 'Farmer';
+  const getArchiveActorLabel = () =>
+    currentUser ? `${currentUser.role.replace(/_/g, ' ')} (${currentUser.name})` : 'Officer';
 
-    // 1. Immediately remove from local state and storage
+  const handleToggleArchiveMember = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || !['President', 'Secretary', 'Assistant_Secretary', 'Treasurer', 'Assistant_Treasurer'].includes(currentUser.role)) {
+      showToastMessage('Only the President, Secretary, or Treasurer may archive or restore members.', 'error');
+      return;
+    }
+    const targetMember = members.find(m => m.id === id);
+    if (!targetMember) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+
+    const updatedMembers = members.map(m =>
+      m.id === id
+        ? archive
+          ? { ...m, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...m, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : m
+    );
+    setMembers(updatedMembers);
+    updateStorage('bafa_members', updatedMembers);
+
+    // Pause or restore linked plain Member portal login without deleting officer accounts or payment history.
+    const matchedPlainUsers = users.filter(u =>
+      u.role === 'Member' && (
+        u.id === id ||
+        u.memberId === id ||
+        (targetMember.memberIdNumber && u.memberIdNumber === targetMember.memberIdNumber)
+      )
+    );
+    const matchedIds = new Set(matchedPlainUsers.map(u => u.id));
+    const updatedUsers = matchedIds.size > 0
+      ? users.map(u =>
+        matchedIds.has(u.id)
+          ? archive
+            ? { ...u, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason || 'Linked member archived' }
+            : { ...u, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+          : u
+      )
+      : users;
+    if (matchedIds.size > 0) {
+      setUsers(updatedUsers);
+      updateStorage('bafa_users', updatedUsers);
+    }
+    appDataRef.current = { ...appDataRef.current, members: updatedMembers, users: updatedUsers };
+
+    logAction(
+      archive ? 'Archived Member Record' : 'Restored Member Record',
+      `${archive ? 'Archived' : 'Restored'} member "${targetMember.name}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(
+        archive
+          ? `Archived ${targetMember.name}. Payment history is preserved and you can restore anytime.`
+          : `Restored ${targetMember.name} to the active member roster.`,
+        'info'
+      );
+      pushAllDataToCloud(
+        { members: updatedMembers, ...(matchedIds.size > 0 ? { users: updatedUsers } : {}) },
+        { silent: true, source: archive ? 'Member Archived' : 'Member Restored' }
+      );
+    } else {
+      addToSyncQueue('update', 'member', updatedMembers.find(m => m.id === id));
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} ${targetMember.name} offline. Will sync on reconnection.`, 'info');
+    }
+  };
+
+  const handleDeleteMember = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived members.', 'error');
+      return;
+    }
+    const targetMember = members.find(m => m.id === id);
+    if (!targetMember) return;
+    if (!targetMember.isArchived) {
+      showToastMessage('Archive this member first before permanent deletion.', 'error');
+      return;
+    }
+    const mName = targetMember.name;
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+
+    // Identify linked plain Member portal accounts (never officers)
+    const matchedUsers = users.filter(u =>
+      u.role === 'Member' && (
+        u.id === id ||
+        u.memberId === id ||
+        (targetMember.memberIdNumber && u.memberIdNumber === targetMember.memberIdNumber)
+      )
+    );
+    const matchedUserIds = matchedUsers.map(u => u.id);
+
+    // Ensure linked member accounts are archived before deleting them
+    if (isOnline) {
+      const ok = await deleteFromDatabase('member', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+      for (const uid of matchedUserIds) {
+        await deleteFromDatabase('user', uid, { confirmPermanent: true, reason: cleanReason });
+      }
+    }
+
     const updated = members.filter(m => m.id !== id);
     setMembers(updated);
     updateStorage('bafa_members', updated);
     storeDeletedId('members', id);
-
-    // 2. Identify linked portal user accounts by ID, memberIdNumber, or matching name
-    const matchedUsers = users.filter(u =>
-      u.id === id ||
-      (targetMember?.memberIdNumber && u.memberIdNumber === targetMember.memberIdNumber) ||
-      (targetMember?.name && u.role === 'Member' && u.name.trim().toLowerCase() === targetMember.name.trim().toLowerCase())
-    );
-    const matchedUserIds = matchedUsers.map(u => u.id);
 
     const updatedUsers = users.filter(u => !matchedUserIds.includes(u.id));
     if (matchedUserIds.length > 0) {
@@ -2549,115 +2657,218 @@ export default function App() {
       updateStorage('bafa_users', updatedUsers);
       matchedUserIds.forEach(uid => storeDeletedId('users', uid));
     }
+    appDataRef.current = { ...appDataRef.current, members: updated, users: updatedUsers };
 
-    // Keep appDataRef up to date immediately for immediate subsequent sync dispatches
-    appDataRef.current = {
-      ...appDataRef.current,
-      members: updated,
-      users: updatedUsers
-    };
-
-    // 3. Directly dispatch immediate database delete requests
-    const deletePromises: Promise<boolean>[] = [deleteFromDatabase('member', id)];
-    matchedUserIds.forEach(uid => {
-      deletePromises.push(deleteFromDatabase('user', uid));
-    });
-
+    logAction('Permanently Deleted Member', `Permanently deleted archived member "${mName}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      logAction('Deleted Farmer Registration', `Removed member registration for: ${mName}`);
-      showToastMessage(`Removed ${mName} from roster. Syncing to database...`, 'warning');
-
-      // Await direct deletes, then dispatch state push with explicit deletedIds payload
-      try {
-        await Promise.allSettled(deletePromises);
-      } catch { }
-
-      const allDeleted = getStoredDeletedIds();
+      showToastMessage(`Permanently deleted ${mName} from database.`, 'warning');
       pushAllDataToCloud(
-        {
-          members: updated,
-          users: updatedUsers,
-          deletedIds: allDeleted
-        },
-        { silent: true, source: 'Member Deletion' }
+        { members: updated, users: updatedUsers, deletedIds: getStoredDeletedIds() },
+        { silent: true, source: 'Permanent Member Deletion' }
       );
     } else {
-      addToSyncQueue('delete', 'member', { id, name: mName });
-      matchedUserIds.forEach(uid => {
-        addToSyncQueue('delete', 'user', { id: uid, name: mName });
-      });
-      showToastMessage(`Removed ${mName} offline. Will automatically sync to database on connection.`, 'warning');
+      addToSyncQueue('delete', 'member', { id, name: mName, reason: cleanReason });
+      showToastMessage(`Queued permanent deletion of ${mName} offline.`, 'warning');
     }
   };
 
-  const handleDeleteMeeting = (id: string) => {
+  const handleToggleArchiveMeeting = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || !['President', 'Secretary', 'Assistant_Secretary'].includes(currentUser.role)) {
+      showToastMessage('Only the President or Secretary may archive or restore meetings.', 'error');
+      return;
+    }
     const targetMeeting = meetings.find(m => m.id === id);
-    const title = targetMeeting ? targetMeeting.title : 'Assembly Record';
+    if (!targetMeeting) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = meetings.map(m =>
+      m.id === id
+        ? archive
+          ? { ...m, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...m, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : m
+    );
+    setMeetings(updated);
+    appDataRef.current.meetings = updated;
+    updateStorage('bafa_meetings', updated);
+    logAction(
+      archive ? 'Archived Assembly Minutes' : 'Restored Assembly Minutes',
+      `${archive ? 'Archived' : 'Restored'} meeting "${targetMeeting.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} meeting "${targetMeeting.title}".`, 'info');
+      pushAllDataToCloud({ meetings: updated }, { silent: true, source: archive ? 'Meeting Archived' : 'Meeting Restored' });
+    } else {
+      addToSyncQueue('update', 'meeting', updated.find(m => m.id === id));
+    }
+  };
+
+  const handleDeleteMeeting = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived meetings.', 'error');
+      return;
+    }
+    const targetMeeting = meetings.find(m => m.id === id);
+    if (!targetMeeting) return;
+    if (!targetMeeting.isArchived) {
+      showToastMessage('Archive this meeting first before permanent deletion.', 'error');
+      return;
+    }
+    const title = targetMeeting.title;
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('meeting', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = meetings.filter(m => m.id !== id);
     setMeetings(updated);
+    appDataRef.current.meetings = updated;
     updateStorage('bafa_meetings', updated);
     storeDeletedId('meetings', id);
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('meeting', id);
-
-    logAction('Deleted Assembly Minutes', `Removed assembly record: "${title}"`);
-
+    logAction('Permanently Deleted Assembly Minutes', `Permanently deleted archived meeting "${title}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      showToastMessage(`Deleted meeting "${title}". Auto-syncing to database...`, 'warning');
-      pushAllDataToCloud({ meetings: updated }, { silent: true, source: 'Meeting Deletion' });
+      showToastMessage(`Permanently deleted meeting "${title}".`, 'warning');
+      pushAllDataToCloud({ meetings: updated }, { silent: true, source: 'Permanent Meeting Deletion' });
     } else {
-      addToSyncQueue('delete', 'meeting', { id, title });
-      showToastMessage(`Meeting deleted offline. Will automatically sync to database.`, 'warning');
+      addToSyncQueue('delete', 'meeting', { id, title, reason: cleanReason });
     }
   };
 
-  const handleDeleteResolution = (id: string) => {
+  const handleToggleArchiveResolution = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || !['President', 'Secretary', 'Assistant_Secretary'].includes(currentUser.role)) {
+      showToastMessage('Only the President or Secretary may archive or restore resolutions.', 'error');
+      return;
+    }
     const targetRes = resolutions.find(r => r.id === id);
-    const title = targetRes ? `${targetRes.resolutionNumber}: ${targetRes.title}` : 'Resolution';
+    if (!targetRes) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = resolutions.map(r =>
+      r.id === id
+        ? archive
+          ? { ...r, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...r, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : r
+    );
+    setResolutions(updated);
+    appDataRef.current.resolutions = updated;
+    updateStorage('bafa_resolutions', updated);
+    logAction(
+      archive ? 'Archived Resolution' : 'Restored Resolution',
+      `${archive ? 'Archived' : 'Restored'} resolution "${targetRes.resolutionNumber}: ${targetRes.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} resolution "${targetRes.resolutionNumber}".`, 'info');
+      pushAllDataToCloud({ resolutions: updated }, { silent: true, source: archive ? 'Resolution Archived' : 'Resolution Restored' });
+    } else {
+      addToSyncQueue('update', 'resolution', updated.find(r => r.id === id));
+    }
+  };
+
+  const handleDeleteResolution = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived resolutions.', 'error');
+      return;
+    }
+    const targetRes = resolutions.find(r => r.id === id);
+    if (!targetRes) return;
+    if (!targetRes.isArchived) {
+      showToastMessage('Archive this resolution first before permanent deletion.', 'error');
+      return;
+    }
+    const title = `${targetRes.resolutionNumber}: ${targetRes.title}`;
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('resolution', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = resolutions.filter(r => r.id !== id);
     setResolutions(updated);
+    appDataRef.current.resolutions = updated;
     updateStorage('bafa_resolutions', updated);
     storeDeletedId('resolutions', id);
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('resolution', id);
-
-    logAction('Deleted Resolution', `Removed resolution: "${title}"`);
-
+    logAction('Permanently Deleted Resolution', `Permanently deleted archived resolution "${title}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      showToastMessage(`Deleted resolution "${title}". Auto-syncing to database...`, 'warning');
-      pushAllDataToCloud({ resolutions: updated }, { silent: true, source: 'Resolution Deletion' });
+      showToastMessage(`Permanently deleted resolution "${title}".`, 'warning');
+      pushAllDataToCloud({ resolutions: updated }, { silent: true, source: 'Permanent Resolution Deletion' });
     } else {
-      addToSyncQueue('delete', 'resolution', { id, title });
-      showToastMessage(`Resolution deleted offline. Will automatically sync to database.`, 'warning');
+      addToSyncQueue('delete', 'resolution', { id, title, reason: cleanReason });
     }
   };
 
-  const handleDeleteTransaction = (id: string) => {
-    // ADVISER RULE: Treasurers cannot delete recorded financial logs, even when a record is flagged.
+  const handleToggleArchiveTransaction = (id: string, archive: boolean, reason?: string) => {
     if (currentUser?.role === 'Treasurer' || currentUser?.role === 'Assistant_Treasurer') {
-      showToastMessage('The Treasurer cannot delete financial logs. Please ask the President or Auditor to review the record.', 'error');
+      showToastMessage('Treasurers cannot archive or delete financial logs. Ask the President or Auditor to review.', 'error');
+      return;
+    }
+    if (!currentUser || !['President', 'Auditor'].includes(currentUser.role)) {
+      showToastMessage('Only the President or Auditor may archive or restore financial transactions.', 'error');
       return;
     }
     const targetTx = transactions.find(t => t.id === id);
-    const desc = targetTx ? `${targetTx.description} (PHP ${targetTx.amount.toLocaleString()})` : 'Transaction';
+    if (!targetTx) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = transactions.map(t =>
+      t.id === id
+        ? archive
+          ? { ...t, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...t, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : t
+    );
+    setTransactions(updated);
+    appDataRef.current.transactions = updated;
+    updateStorage('bafa_transactions', updated);
+    logAction(
+      archive ? 'Archived Financial Transaction' : 'Restored Financial Transaction',
+      `${archive ? 'Archived' : 'Restored'} transaction "${targetTx.description}" (PHP ${targetTx.amount.toLocaleString()})${cleanReason ? ` — Reason: ${cleanReason}` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} transaction "${targetTx.description}".`, 'info');
+      pushAllDataToCloud({ financialTransactions: updated }, { silent: true, source: archive ? 'Transaction Archived' : 'Transaction Restored' });
+    } else {
+      addToSyncQueue('update', 'transaction', updated.find(t => t.id === id));
+    }
+  };
+
+  const handleDeleteTransaction = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived draft transactions.', 'error');
+      return;
+    }
+    const targetTx = transactions.find(t => t.id === id);
+    if (!targetTx) return;
+    if (!targetTx.isArchived) {
+      showToastMessage('Archive this transaction first before permanent deletion.', 'error');
+      return;
+    }
+    if (targetTx.auditedStatus === 'Audited' || targetTx.presidentApprovalStatus === 'Approved') {
+      showToastMessage('Audited or President-approved financial transactions are archive-only and cannot be permanently deleted.', 'error');
+      return;
+    }
+    const desc = `${targetTx.description} (PHP ${targetTx.amount.toLocaleString()})`;
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('transaction', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = transactions.filter(t => t.id !== id);
     setTransactions(updated);
+    appDataRef.current.transactions = updated;
     updateStorage('bafa_transactions', updated);
     storeDeletedId('financialTransactions', id);
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('transaction', id);
-
-    logAction('Deleted Financial Transaction', `Removed transaction entry: "${desc}"`);
-
+    logAction('Permanently Deleted Financial Transaction', `Permanently deleted archived draft transaction "${desc}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      showToastMessage(`Deleted transaction "${desc}". Auto-syncing to database...`, 'warning');
-      pushAllDataToCloud({ financialTransactions: updated }, { silent: true, source: 'Transaction Deletion' });
+      showToastMessage(`Permanently deleted transaction "${desc}".`, 'warning');
+      pushAllDataToCloud({ financialTransactions: updated }, { silent: true, source: 'Permanent Transaction Deletion' });
     } else {
-      addToSyncQueue('delete', 'transaction', { id, desc });
-      showToastMessage(`Transaction deleted offline. Will automatically sync to database.`, 'warning');
+      addToSyncQueue('delete', 'transaction', { id, desc, reason: cleanReason });
     }
   };
 
@@ -2979,32 +3190,73 @@ export default function App() {
     }
   };
 
-  const handleDeleteFund = async (id: string) => {
-    if (!isTreasurerAuthorized(currentUser?.role)) {
-      showToastMessage('Only the Treasurer or Assistant Treasurer may remove fund sources.', 'error');
+  const handleToggleArchiveFund = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || (!isTreasurerAuthorized(currentUser.role) && currentUser.role !== 'President')) {
+      showToastMessage('Only the Treasurer or President may archive or restore fund sources.', 'error');
       return;
     }
     const target = funds.find(f => f.id === id);
+    if (!target) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = funds.map(f =>
+      f.id === id
+        ? archive
+          ? { ...f, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...f, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : f
+    );
+    setFunds(updated);
+    appDataRef.current.funds = updated;
+    updateStorage('bafa_funds', updated);
+    logAction(
+      archive ? 'Archived Fund Source' : 'Restored Fund Source',
+      `${archive ? 'Archived' : 'Restored'} fund source "${target.name}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} fund source "${target.name}".`, 'info');
+      pushAllDataToCloud({ funds: updated }, { silent: true, source: archive ? 'Fund Archived' : 'Fund Restored' });
+    } else {
+      addToSyncQueue('update', 'fund', updated.find(f => f.id === id));
+    }
+  };
+
+  const handleDeleteFund = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived fund sources.', 'error');
+      return;
+    }
+    const target = funds.find(f => f.id === id);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this fund source first before permanent deletion.', 'error');
+      return;
+    }
+    if (Math.abs(Number(target.currentBalance || 0)) > 0.005) {
+      showToastMessage('Funds with a non-zero balance cannot be permanently deleted.', 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('fund', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = funds.filter(f => f.id !== id);
     setFunds(updated);
     appDataRef.current.funds = updated;
     updateStorage('bafa_funds', updated);
     storeDeletedId('funds', id);
 
-    // Immediately and permanently remove from PostgreSQL Cloud Database (with offline tombstone persistence)
-    await deleteFromDatabase('fund', id);
-
+    logAction('Permanently Deleted Fund Source', `Permanently deleted archived fund source "${target.name}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      logAction('Removed Fund Source', `Deleted fund source "${target?.name || id}"`);
-      showToastMessage(`Fund source "${target?.name || id}" permanently removed.`, 'info');
-      const allDeleted = getStoredDeletedIds();
+      showToastMessage(`Fund source "${target.name}" permanently removed.`, 'warning');
       pushAllDataToCloud(
-        { funds: updated, deletedIds: allDeleted },
-        { silent: false, source: 'Fund Source Removed' }
+        { funds: updated, deletedIds: getStoredDeletedIds() },
+        { silent: false, source: 'Permanent Fund Deletion' }
       );
     } else {
-      addToSyncQueue('delete', 'fund', { id });
-      showToastMessage('Fund source removed offline. Will permanently delete on reconnection.', 'info');
+      addToSyncQueue('delete', 'fund', { id, reason: cleanReason });
     }
   };
 
@@ -3445,24 +3697,94 @@ export default function App() {
     }
   };
 
-  const handleDeletePigExpense = (expenseId: string) => {
+  const handleToggleArchivePigExpense = (expenseId: string, archive: boolean, reason?: string) => {
+    if (!currentUser || (!isTreasurerAuthorized(currentUser.role) && currentUser.role !== 'President')) {
+      showToastMessage('Only the Treasurer or President may archive or restore IGP expenses.', 'error');
+      return;
+    }
     const target = (livestockIgp.expenses || []).find((e) => e.id === expenseId);
+    if (!target) return;
+    const closedYears = livestockIgp.closedYears || [];
+    const entryYear = Number(String(target.date || '').slice(0, 4));
+    if (closedYears.includes(entryYear)) {
+      showToastMessage(`Cannot modify IGP records for closed year ${entryYear}.`, 'error');
+      return;
+    }
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updatedExpenses = (livestockIgp.expenses || []).map((e) =>
+      e.id === expenseId
+        ? archive
+          ? { ...e, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...e, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : e
+    );
+    const activeExpenses = updatedExpenses.filter((e) => !e.isArchived);
+    const activeSales = (livestockIgp.sales || []).filter((s) => !s.isArchived);
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      expenses: updatedExpenses,
+      livestockInventory: deriveIgpLivestockInventory(activeExpenses, activeSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+    logAction(
+      archive ? 'Archived IGP Expense' : 'Restored IGP Expense',
+      `${archive ? 'Archived' : 'Restored'} ${target.produce || 'IGP'} expense "${target.category}" (PHP ${target.amount.toLocaleString()})${cleanReason ? ` — Reason: ${cleanReason}` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} IGP expense.`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: archive ? 'IGP Expense Archived' : 'IGP Expense Restored' });
+    } else {
+      addToSyncQueue('update', 'livestock_expense', updatedExpenses.find((e) => e.id === expenseId));
+    }
+  };
+
+  const handleDeletePigExpense = async (expenseId: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived IGP expenses.', 'error');
+      return;
+    }
+    const target = (livestockIgp.expenses || []).find((e) => e.id === expenseId);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this IGP expense first before permanent deletion.', 'error');
+      return;
+    }
+    const closedYears = livestockIgp.closedYears || [];
+    const entryYear = Number(String(target.date || '').slice(0, 4));
+    if (closedYears.includes(entryYear)) {
+      showToastMessage(`Closed-year (${entryYear}) IGP records are archive-only and cannot be permanently deleted.`, 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('igp_expense', expenseId, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updatedExpenses = (livestockIgp.expenses || []).filter((e) => e.id !== expenseId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       expenses: updatedExpenses,
-      livestockInventory: deriveIgpLivestockInventory(updatedExpenses, livestockIgp.sales || [], livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
+      livestockInventory: deriveIgpLivestockInventory(
+        updatedExpenses.filter((e) => !e.isArchived),
+        (livestockIgp.sales || []).filter((s) => !s.isArchived),
+        livestockIgp.produces?.[0],
+        livestockIgp.mortalityLogs || []
+      )
     };
     setLivestockIgp(updatedState);
     appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
+    logAction('Permanently Deleted IGP Expense', `Permanently deleted archived ${target.produce || 'IGP'} expense "${target.category}" (PHP ${target.amount.toLocaleString()}) — Reason: ${cleanReason}`);
     if (isOnline) {
-      logAction('Deleted IGP Expense', `Removed ${target?.produce || 'IGP'} expense for "${target?.category || expenseId}" (PHP ${(target?.amount || 0).toLocaleString()})`);
-      showToastMessage('IGP expense deleted.', 'info');
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'IGP Expense Deletion' });
+      showToastMessage('Archived IGP expense permanently deleted.', 'warning');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Permanent IGP Expense Deletion' });
     } else {
-      addToSyncQueue('delete', 'livestock_expense', { id: expenseId });
+      addToSyncQueue('delete', 'livestock_expense', { id: expenseId, reason: cleanReason });
     }
   };
 
@@ -3471,7 +3793,12 @@ export default function App() {
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
+      livestockInventory: deriveIgpLivestockInventory(
+        (livestockIgp.expenses || []).filter((e) => !e.isArchived),
+        updatedSales.filter((s) => !s.isArchived),
+        livestockIgp.produces?.[0],
+        livestockIgp.mortalityLogs || []
+      )
     };
     setLivestockIgp(updatedState);
     appDataRef.current.livestockIgp = updatedState;
@@ -3486,24 +3813,97 @@ export default function App() {
     }
   };
 
-  const handleDeleteHogSale = (saleId: string) => {
+  const handleToggleArchiveHogSale = (saleId: string, archive: boolean, reason?: string) => {
+    if (!currentUser || (!isTreasurerAuthorized(currentUser.role) && currentUser.role !== 'President')) {
+      showToastMessage('Only the Treasurer or President may archive or restore IGP sales.', 'error');
+      return;
+    }
     const target = (livestockIgp.sales || []).find((s) => s.id === saleId);
+    if (!target) return;
+    const closedYears = livestockIgp.closedYears || [];
+    const entryYear = Number(String(target.date || '').slice(0, 4));
+    if (closedYears.includes(entryYear)) {
+      showToastMessage(`Cannot modify IGP records for closed year ${entryYear}.`, 'error');
+      return;
+    }
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updatedSales = (livestockIgp.sales || []).map((s) =>
+      s.id === saleId
+        ? archive
+          ? { ...s, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...s, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : s
+    );
+    const updatedState: LivestockIgpState = {
+      ...livestockIgp,
+      sales: updatedSales,
+      livestockInventory: deriveIgpLivestockInventory(
+        (livestockIgp.expenses || []).filter((e) => !e.isArchived),
+        updatedSales.filter((s) => !s.isArchived),
+        livestockIgp.produces?.[0],
+        livestockIgp.mortalityLogs || []
+      )
+    };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+    logAction(
+      archive ? 'Archived IGP Revenue' : 'Restored IGP Revenue',
+      `${archive ? 'Archived' : 'Restored'} ${target.produce || 'IGP'} revenue (PHP ${target.revenue.toLocaleString()})${cleanReason ? ` — Reason: ${cleanReason}` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} IGP revenue record.`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: archive ? 'IGP Sale Archived' : 'IGP Sale Restored' });
+    } else {
+      addToSyncQueue('update', 'livestock_sale', updatedSales.find((s) => s.id === saleId));
+    }
+  };
+
+  const handleDeleteHogSale = async (saleId: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived IGP revenue records.', 'error');
+      return;
+    }
+    const target = (livestockIgp.sales || []).find((s) => s.id === saleId);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this IGP revenue record first before permanent deletion.', 'error');
+      return;
+    }
+    const closedYears = livestockIgp.closedYears || [];
+    const entryYear = Number(String(target.date || '').slice(0, 4));
+    if (closedYears.includes(entryYear)) {
+      showToastMessage(`Closed-year (${entryYear}) IGP records are archive-only and cannot be permanently deleted.`, 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('igp_sale', saleId, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updatedSales = (livestockIgp.sales || []).filter((s) => s.id !== saleId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
       sales: updatedSales,
-      livestockInventory: deriveIgpLivestockInventory(livestockIgp.expenses || [], updatedSales, livestockIgp.produces?.[0], livestockIgp.mortalityLogs || [])
+      livestockInventory: deriveIgpLivestockInventory(
+        (livestockIgp.expenses || []).filter((e) => !e.isArchived),
+        updatedSales.filter((s) => !s.isArchived),
+        livestockIgp.produces?.[0],
+        livestockIgp.mortalityLogs || []
+      )
     };
     setLivestockIgp(updatedState);
     appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
+    logAction('Permanently Deleted IGP Revenue', `Permanently deleted archived ${target.produce || 'IGP'} revenue (PHP ${target.revenue.toLocaleString()}) — Reason: ${cleanReason}`);
     if (isOnline) {
-      logAction('Deleted IGP Revenue', `Removed ${target?.produce || 'IGP'} revenue record (PHP ${(target?.revenue || 0).toLocaleString()})`);
-      showToastMessage('IGP revenue record deleted.', 'info');
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'IGP Revenue Deletion' });
+      showToastMessage('Archived IGP revenue record permanently deleted.', 'warning');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Permanent IGP Sale Deletion' });
     } else {
-      addToSyncQueue('delete', 'livestock_sale', { id: saleId });
+      addToSyncQueue('delete', 'livestock_sale', { id: saleId, reason: cleanReason });
     }
   };
 
@@ -3539,13 +3939,56 @@ export default function App() {
     }
   };
 
-  const handleDeleteProduct = (id: string) => {
+  const handleToggleArchiveProduct = (id: string, archive: boolean, reason?: string) => {
     const target = products.find(p => p.id === id);
+    if (!target) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = products.map(p =>
+      p.id === id
+        ? archive
+          ? { ...p, isPublished: false, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...p, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : p
+    );
+    setProducts(updated);
+    appDataRef.current.products = updated;
+    updateStorage('bafa_products', updated);
+    logAction(
+      archive ? 'Archived Product' : 'Restored Product',
+      `${archive ? 'Archived' : 'Restored'} product "${target.name}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} product "${target.name}".`, 'info');
+      pushAllDataToCloud({ products: updated }, { silent: true, source: archive ? 'Product Archived' : 'Product Restored' });
+    } else {
+      addToSyncQueue('update', 'product', updated.find(p => p.id === id));
+    }
+  };
+
+  const handleDeleteProduct = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived products.', 'error');
+      return;
+    }
+    const target = products.find(p => p.id === id);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this product first before permanent deletion.', 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('product', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = products.filter(p => p.id !== id);
     const updatedInventory = inventory.map(item =>
       item.catalogProductId === id ? { ...item, catalogProductId: undefined } : item
     );
     setProducts(updated);
+    appDataRef.current.products = updated;
     updateStorage('bafa_products', updated);
     if (updatedInventory.some((item, index) => item.catalogProductId !== inventory[index]?.catalogProductId)) {
       setInventory(updatedInventory);
@@ -3553,20 +3996,17 @@ export default function App() {
     }
     storeDeletedId('products', id);
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('product', id);
-
+    logAction('Permanently Deleted Product', `Permanently deleted archived product "${target.name}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      logAction('Deleted Product', `Removed product: "${target?.name || id}"`);
-      showToastMessage('Product deleted!', 'info');
+      showToastMessage(`Permanently deleted product "${target.name}".`, 'warning');
       pushAllDataToCloud({
         products: updated,
         ...(updatedInventory.some((item, index) => item.catalogProductId !== inventory[index]?.catalogProductId)
           ? { inventory: updatedInventory }
           : {})
-      }, { silent: true, source: 'Product Deletion' });
+      }, { silent: true, source: 'Permanent Product Deletion' });
     } else {
-      addToSyncQueue('delete', 'product', { id });
+      addToSyncQueue('delete', 'product', { id, reason: cleanReason });
       updatedInventory.filter((item, index) => item.catalogProductId !== inventory[index]?.catalogProductId)
         .forEach(item => addToSyncQueue('update', 'inventory', item));
     }
@@ -3650,38 +4090,106 @@ export default function App() {
     }
   };
 
-  const handleDeleteActivity = (id: string) => {
+  const handleToggleArchiveActivity = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
+      showToastMessage('Only the PIO or President may archive or restore activities.', 'error');
+      return;
+    }
     const target = activities.find(a => a.id === id);
-    const updated = activities.filter(a => a.id !== id);
+    if (!target) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = activities.map(a =>
+      a.id === id
+        ? archive
+          ? { ...a, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...a, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : a
+    );
     setActivities(updated);
+    appDataRef.current.activities = updated;
     updateStorage('bafa_activities', updated);
-    storeDeletedId('activities', id);
 
     const linkedAnnId = `ann-act-${id}`;
     const hasLinkedAnn = announcements.some(a => a.id === linkedAnnId);
     const updatedAnnouncements = hasLinkedAnn
-      ? announcements.filter(a => a.id !== linkedAnnId)
+      ? announcements.map(a =>
+        a.id === linkedAnnId
+          ? archive
+            ? { ...a, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason || 'Linked activity archived' }
+            : { ...a, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+          : a
+      )
       : announcements;
     if (hasLinkedAnn) {
       setAnnouncements(updatedAnnouncements);
+      appDataRef.current.announcements = updatedAnnouncements;
       updateStorage('bafa_announcements', updatedAnnouncements);
-      storeDeletedId('announcements', linkedAnnId);
-      deleteFromDatabase('announcement', linkedAnnId);
     }
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('activity', id);
-
+    logAction(
+      archive ? 'Archived Activity' : 'Restored Activity',
+      `${archive ? 'Archived' : 'Restored'} activity "${target.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
     if (isOnline) {
-      logAction('Deleted Activity', `Removed activity: "${target?.title || id}"`);
-      showToastMessage('Activity deleted!', 'info');
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} activity "${target.title}".`, 'info');
       pushAllDataToCloud({
         activities: updated,
         ...(hasLinkedAnn ? { announcements: updatedAnnouncements } : {})
-      }, { silent: true, source: 'Activity Deletion' });
+      }, { silent: true, source: archive ? 'Activity Archived' : 'Activity Restored' });
     } else {
-      addToSyncQueue('delete', 'activity', { id });
-      if (hasLinkedAnn) addToSyncQueue('delete', 'announcement', { id: linkedAnnId });
+      addToSyncQueue('update', 'activity', updated.find(a => a.id === id));
+    }
+  };
+
+  const handleDeleteActivity = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived activities.', 'error');
+      return;
+    }
+    const target = activities.find(a => a.id === id);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this activity first before permanent deletion.', 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('activity', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
+    const updated = activities.filter(a => a.id !== id);
+    setActivities(updated);
+    appDataRef.current.activities = updated;
+    updateStorage('bafa_activities', updated);
+    storeDeletedId('activities', id);
+
+    const linkedAnnId = `ann-act-${id}`;
+    const linkedAnn = announcements.find(a => a.id === linkedAnnId);
+    const updatedAnnouncements = linkedAnn
+      ? announcements.filter(a => a.id !== linkedAnnId)
+      : announcements;
+    if (linkedAnn) {
+      setAnnouncements(updatedAnnouncements);
+      appDataRef.current.announcements = updatedAnnouncements;
+      updateStorage('bafa_announcements', updatedAnnouncements);
+      storeDeletedId('announcements', linkedAnnId);
+      if (linkedAnn.isArchived) {
+        await deleteFromDatabase('announcement', linkedAnnId, { confirmPermanent: true, reason: cleanReason });
+      }
+    }
+
+    logAction('Permanently Deleted Activity', `Permanently deleted archived activity "${target.title}" (Reason: ${cleanReason})`);
+    if (isOnline) {
+      showToastMessage(`Permanently deleted activity "${target.title}".`, 'warning');
+      pushAllDataToCloud({
+        activities: updated,
+        ...(linkedAnn ? { announcements: updatedAnnouncements } : {})
+      }, { silent: true, source: 'Permanent Activity Deletion' });
+    } else {
+      addToSyncQueue('delete', 'activity', { id, reason: cleanReason });
+      if (linkedAnn) addToSyncQueue('delete', 'announcement', { id: linkedAnnId, reason: cleanReason });
     }
   };
 
@@ -3708,29 +4216,69 @@ export default function App() {
     }
   };
 
-  const handleDeleteAchievement = async (id: string) => {
+  const handleToggleArchiveAchievement = (id: string, archive: boolean, reason?: string) => {
     if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
-      showToastMessage('Only the PIO or President may manage association achievements.', 'error');
+      showToastMessage('Only the PIO or President may archive or restore association achievements.', 'error');
       return;
     }
+    const target = achievements.find(a => a.id === id);
+    if (!target) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = achievements.map(a =>
+      a.id === id
+        ? archive
+          ? { ...a, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...a, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : a
+    );
+    setAchievements(updated);
+    appDataRef.current.achievements = updated;
+    updateStorage('bafa_achievements', updated);
+    logAction(
+      archive ? 'Archived Association Achievement' : 'Restored Association Achievement',
+      `${archive ? 'Archived' : 'Restored'} achievement "${target.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} achievement "${target.title}".`, 'info');
+      pushAllDataToCloud({ achievements: updated }, { silent: true, source: archive ? 'Achievement Archived' : 'Achievement Restored' });
+    } else {
+      addToSyncQueue('update', 'achievement', updated.find(a => a.id === id));
+    }
+  };
 
+  const handleDeleteAchievement = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived achievements.', 'error');
+      return;
+    }
     const target = achievements.find(achievement => achievement.id === id);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this achievement first before permanent deletion.', 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('achievement', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = achievements.filter(achievement => achievement.id !== id);
     setAchievements(updated);
     appDataRef.current.achievements = updated;
     updateStorage('bafa_achievements', updated);
     storeDeletedId('achievements', id);
 
-    await deleteFromDatabase('achievement', id);
-
+    logAction('Permanently Deleted Association Achievement', `Permanently deleted archived achievement "${target.title}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      logAction('Deleted Association Achievement', `Removed "${target?.title || id}"`);
+      showToastMessage(`Permanently deleted achievement "${target.title}".`, 'warning');
       pushAllDataToCloud(
         { achievements: updated, deletedIds: getStoredDeletedIds() },
-        { silent: true, source: 'Achievement Deleted' }
+        { silent: true, source: 'Permanent Achievement Deletion' }
       );
     } else {
-      addToSyncQueue('delete', 'achievement', { id });
+      addToSyncQueue('delete', 'achievement', { id, reason: cleanReason });
     }
   };
 
@@ -3802,10 +4350,56 @@ export default function App() {
     }
   };
 
-  const handleDeleteInventoryItem = (id: string) => {
+  const handleToggleArchiveInventoryItem = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || !['Auditor', 'President'].includes(currentUser.role)) {
+      showToastMessage('Only the Auditor or President may archive or restore inventory items.', 'error');
+      return;
+    }
     const target = inventory.find(i => i.id === id);
+    if (!target) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updated = inventory.map(i =>
+      i.id === id
+        ? archive
+          ? { ...i, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...i, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : i
+    );
+    setInventory(updated);
+    appDataRef.current.inventory = updated;
+    updateStorage('bafa_inventory', updated);
+    logAction(
+      archive ? 'Archived Inventory Item' : 'Restored Inventory Item',
+      `${archive ? 'Archived' : 'Restored'} inventory item "${target.name}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} inventory item "${target.name}".`, 'info');
+      pushAllDataToCloud({ inventory: updated }, { silent: true, source: archive ? 'Inventory Archived' : 'Inventory Restored' });
+    } else {
+      addToSyncQueue('update', 'inventory', updated.find(i => i.id === id));
+    }
+  };
+
+  const handleDeleteInventoryItem = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived inventory items.', 'error');
+      return;
+    }
+    const target = inventory.find(i => i.id === id);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this inventory item first before permanent deletion.', 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('inventory', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updated = inventory.filter(i => i.id !== id);
-    const linkedProduct = target?.catalogProductId
+    const linkedProduct = target.catalogProductId
       ? products.find(product => product.id === target.catalogProductId)
       : undefined;
     const updatedProducts = linkedProduct
@@ -3814,6 +4408,7 @@ export default function App() {
         : product)
       : products;
     setInventory(updated);
+    appDataRef.current.inventory = updated;
     updateStorage('bafa_inventory', updated);
     if (linkedProduct) {
       setProducts(updatedProducts);
@@ -3821,18 +4416,15 @@ export default function App() {
     }
     storeDeletedId('inventory', id);
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('inventory', id);
-
+    logAction('Permanently Deleted Inventory Item', `Permanently deleted archived inventory record "${target.name}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      logAction('Deleted Inventory Item', `Removed inventory record: "${target?.name || id}"`);
-      showToastMessage('Inventory item removed!', 'info');
+      showToastMessage(`Permanently deleted inventory item "${target.name}".`, 'warning');
       pushAllDataToCloud({
         inventory: updated,
         ...(linkedProduct ? { products: updatedProducts } : {})
-      }, { silent: true, source: 'Inventory Deletion' });
+      }, { silent: true, source: 'Permanent Inventory Deletion' });
     } else {
-      addToSyncQueue('delete', 'inventory', { id });
+      addToSyncQueue('delete', 'inventory', { id, reason: cleanReason });
       if (linkedProduct) {
         const updatedProduct = updatedProducts.find(product => product.id === linkedProduct.id);
         if (updatedProduct) addToSyncQueue('update', 'product', updatedProduct);
@@ -4110,13 +4702,57 @@ export default function App() {
     }
   };
 
-  const handleDeleteProjectHandler = (handlerId: string) => {
-    if (!isTreasurerAuthorized(currentUser?.role)) {
-      showToastMessage('Only the Treasurer or Assistant Treasurer may remove IGP project handlers.', 'error');
+  const handleToggleArchiveProjectHandler = (handlerId: string, archive: boolean, reason?: string) => {
+    if (!currentUser || (!isTreasurerAuthorized(currentUser.role) && currentUser.role !== 'President')) {
+      showToastMessage('Only the Treasurer or President may archive or restore IGP project handlers.', 'error');
       return;
     }
     const existing = livestockIgp.projectHandlers || [];
     const target = existing.find(h => h.id === handlerId);
+    if (!target) return;
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updatedHandlers = existing.map(h =>
+      h.id === handlerId
+        ? archive
+          ? { ...h, status: 'Inactive' as const, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...h, status: 'Active' as const, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : h
+    );
+    const updatedState: LivestockIgpState = { ...livestockIgp, projectHandlers: updatedHandlers };
+    setLivestockIgp(updatedState);
+    appDataRef.current.livestockIgp = updatedState;
+    updateStorage('bafa_afa_igp', updatedState);
+    logAction(
+      archive ? 'Archived IGP Handler' : 'Restored IGP Handler',
+      `${archive ? 'Archived' : 'Restored'} ${target.memberName} (${target.produce})${cleanReason ? ` — Reason: ${cleanReason}` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(`${archive ? 'Archived' : 'Restored'} ${target.memberName} (${target.produce}).`, 'info');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: archive ? 'Archived IGP Handler' : 'Restored IGP Handler' });
+    } else {
+      addToSyncQueue('update', 'igp_project_handler', updatedHandlers.find(h => h.id === handlerId));
+    }
+  };
+
+  const handleDeleteProjectHandler = async (handlerId: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived IGP project handlers.', 'error');
+      return;
+    }
+    const existing = livestockIgp.projectHandlers || [];
+    const target = existing.find(h => h.id === handlerId);
+    if (!target) return;
+    if (!target.isArchived) {
+      showToastMessage('Archive this IGP handler first before permanent deletion.', 'error');
+      return;
+    }
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('igp_project_handler', handlerId, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
     const updatedHandlers = existing.filter(h => h.id !== handlerId);
     const updatedState: LivestockIgpState = {
       ...livestockIgp,
@@ -4126,12 +4762,12 @@ export default function App() {
     appDataRef.current.livestockIgp = updatedState;
     updateStorage('bafa_afa_igp', updatedState);
 
+    logAction('Permanently Deleted IGP Handler', `Permanently deleted archived handler ${target.memberName} from "${target.produce}" (Reason: ${cleanReason}).`);
     if (isOnline) {
-      logAction('Removed IGP Handler', `Removed ${target?.memberName || 'handler'} from "${target?.produce || 'IGP'}".`);
-      showToastMessage(`Removed ${target?.memberName || 'handler'} from ${target?.produce || 'IGP'}.`, 'info');
-      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Removed IGP Handler' });
+      showToastMessage(`Permanently removed ${target.memberName} from ${target.produce}.`, 'warning');
+      pushAllDataToCloud({ livestockIgp: updatedState }, { silent: true, source: 'Permanent IGP Handler Deletion' });
     } else {
-      addToSyncQueue('delete', 'igp_project_handler', { id: handlerId });
+      addToSyncQueue('delete', 'igp_project_handler', { id: handlerId, reason: cleanReason });
     }
   };
 
@@ -4174,7 +4810,7 @@ export default function App() {
     }
   };
 
-  const handleToggleArchiveAnnouncement = (id: string, archive: boolean) => {
+  const handleToggleArchiveAnnouncement = (id: string, archive: boolean, reason?: string) => {
     if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
       showToastMessage('Only the PIO or President may archive or restore announcements.', 'error');
       return;
@@ -4184,9 +4820,10 @@ export default function App() {
 
     const today = new Date().toISOString().split('T')[0];
     const actorLabel = `${currentUser.role.replace('_', ' ')} (${currentUser.name})`;
+    const cleanReason = reason?.trim() || undefined;
     const updatedAnn: Announcement = archive
-      ? { ...targetAnn, isArchived: true, archivedDate: today, archivedBy: actorLabel }
-      : { ...targetAnn, isArchived: false, archivedDate: undefined, archivedBy: undefined };
+      ? { ...targetAnn, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+      : { ...targetAnn, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined };
 
     const updated = announcements.map(a => (a.id === id ? updatedAnn : a));
     setAnnouncements(updated);
@@ -4196,7 +4833,7 @@ export default function App() {
     if (isOnline) {
       logAction(
         archive ? 'Archived Announcement' : 'Restored Announcement',
-        `${archive ? 'Archived' : 'Restored to active board'}: "${targetAnn.title}"`
+        `${archive ? 'Archived' : 'Restored to active board'}: "${targetAnn.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
       );
       showToastMessage(
         archive
@@ -4216,24 +4853,36 @@ export default function App() {
     }
   };
 
-  const handleDeleteAnnouncement = (id: string) => {
+  const handleDeleteAnnouncement = async (id: string, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may permanently delete archived announcements.', 'error');
+      return;
+    }
     const targetAnn = announcements.find(a => a.id === id);
-    const titleStr = targetAnn ? targetAnn.title : 'Notice';
+    if (!targetAnn) return;
+    if (!targetAnn.isArchived) {
+      showToastMessage('Archive this announcement first before permanent deletion.', 'error');
+      return;
+    }
+    const titleStr = targetAnn.title;
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+    if (isOnline) {
+      const ok = await deleteFromDatabase('announcement', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
 
     const updated = announcements.filter(a => a.id !== id);
     setAnnouncements(updated);
+    appDataRef.current.announcements = updated;
     updateStorage('bafa_announcements', updated);
     storeDeletedId('announcements', id);
 
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('announcement', id);
-
+    logAction('Permanently Deleted Announcement', `Permanently deleted archived announcement "${titleStr}" (Reason: ${cleanReason})`);
     if (isOnline) {
-      logAction('Deleted Announcement', `Removed board publication: "${titleStr}"`);
-      showToastMessage(`Announcement removed from board.`, 'warning');
-      pushAllDataToCloud({ announcements: updated }, { silent: true, source: 'Announcement Deletion' });
+      showToastMessage(`Announcement "${titleStr}" permanently removed.`, 'warning');
+      pushAllDataToCloud({ announcements: updated }, { silent: true, source: 'Permanent Announcement Deletion' });
     } else {
-      addToSyncQueue('delete', 'announcement', { id, title: titleStr });
+      addToSyncQueue('delete', 'announcement', { id, title: titleStr, reason: cleanReason });
     }
   };
 
@@ -5154,59 +5803,114 @@ export default function App() {
     return { success: true };
   };
 
-  const handleDeleteUser = (id: string) => {
+  const handleToggleArchiveUser = (id: string, archive: boolean, reason?: string) => {
+    if (!currentUser || currentUser.role !== 'President') {
+      showToastMessage('Only the President may archive or restore user accounts.', 'error');
+      return;
+    }
+    const targetUser = users.find(u => u.id === id);
+    if (!targetUser) return;
+    if (targetUser.id === currentUser.id) {
+      showToastMessage('You cannot archive your own active account.', 'error');
+      return;
+    }
+    if (targetUser.role === 'President') {
+      showToastMessage('President accounts cannot be archived.', 'error');
+      return;
+    }
+    const today = new Date().toISOString().split('T')[0];
+    const actorLabel = getArchiveActorLabel();
+    const cleanReason = reason?.trim() || undefined;
+    const updatedUsers = users.map(u =>
+      u.id === id
+        ? archive
+          ? { ...u, isArchived: true, archivedDate: today, archivedBy: actorLabel, archiveReason: cleanReason }
+          : { ...u, isArchived: false, archivedDate: undefined, archivedBy: undefined, archiveReason: undefined }
+        : u
+    );
+    setUsers(updatedUsers);
+    appDataRef.current.users = updatedUsers;
+    updateStorage('bafa_users', updatedUsers);
+
+    const roleName = targetUser.role.replace(/_/g, ' ');
+    logAction(
+      archive ? 'Archived User Account' : 'Restored User Account',
+      `${archive ? 'Archived' : 'Restored'} ${roleName} account for ${targetUser.name}${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+    );
+    if (isOnline) {
+      showToastMessage(
+        archive
+          ? `Archived account for ${targetUser.name} (${roleName}). Sign-in is paused until restored.`
+          : `Restored account for ${targetUser.name} (${roleName}).`,
+        'info'
+      );
+      pushAllDataToCloud({ users: updatedUsers }, { silent: true, source: archive ? 'User Archived' : 'User Restored' });
+    } else {
+      addToSyncQueue('update', 'user', updatedUsers.find(u => u.id === id));
+    }
+  };
+
+  const handleDeleteUser = async (id: string, reason?: string) => {
     const targetUser = users.find(u => u.id === id);
     if (!targetUser) return;
 
-    // Authority guard: only the President (system admin) may delete users/officers.
+    // Authority guard: only the President (system admin) may permanently delete archived accounts.
     if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Only the President may delete accounts.', 'error');
+      showToastMessage('Only the President may permanently delete accounts.', 'error');
+      return;
+    }
+    if (targetUser.id === currentUser.id || targetUser.role === 'President') {
+      showToastMessage('The active President account cannot be deleted.', 'error');
+      return;
+    }
+    if (!targetUser.isArchived) {
+      showToastMessage('Archive this account first before permanent deletion.', 'error');
       return;
     }
 
     const roleName = targetUser.role.replace('_', ' ');
     const isOfficer = ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(targetUser.role);
+    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
+
+    if (isOnline) {
+      const ok = await deleteFromDatabase('user', id, { confirmPermanent: true, reason: cleanReason });
+      if (!ok) return;
+    }
 
     const updatedUsers = users.filter(u => u.id !== id);
     setUsers(updatedUsers);
+    appDataRef.current.users = updatedUsers;
     updateStorage('bafa_users', updatedUsers);
     storeDeletedId('users', id);
 
-    // Also remove from members roster if linked
-    const updatedMembers = members.filter(m => m.id !== id && m.memberIdNumber !== targetUser.memberIdNumber);
-    const memberRemoved = updatedMembers.length !== members.length;
-    if (memberRemoved) {
+    // Only also remove linked member row if that member row is already archived
+    const linkedArchivedMember = members.find(
+      m => m.isArchived && (m.id === id || (targetUser.memberId && m.id === targetUser.memberId))
+    );
+    const updatedMembers = linkedArchivedMember
+      ? members.filter(m => m.id !== linkedArchivedMember.id)
+      : members;
+    if (linkedArchivedMember) {
       setMembers(updatedMembers);
+      appDataRef.current.members = updatedMembers;
       updateStorage('bafa_members', updatedMembers);
-      storeDeletedId('members', id);
-    }
-
-    // Direct and permanent removal from PostgreSQL Cloud Database
-    deleteFromDatabase('user', id);
-    if (memberRemoved) {
-      deleteFromDatabase('member', id);
+      storeDeletedId('members', linkedArchivedMember.id);
+      if (isOnline) {
+        await deleteFromDatabase('member', linkedArchivedMember.id, { confirmPermanent: true, reason: cleanReason });
+      }
     }
 
     logAction(
-      isOfficer ? 'Deleted Officer & Revoked Role' : 'Revoked User Access',
-      `Permanently deleted ${isOfficer ? 'officer' : 'user'} account for ${targetUser.name} and revoked role ${roleName}.`
+      isOfficer ? 'Permanently Deleted Officer Account' : 'Permanently Deleted User Account',
+      `Permanently deleted archived ${isOfficer ? 'officer' : 'user'} account for ${targetUser.name} (${roleName}) — Reason: ${cleanReason}`
     );
 
-    // If currently logged-in user is the one being deleted
-    if (currentUser && currentUser.id === id) {
-      showToastMessage(`Your officer account (${roleName}) was deleted. Logging out...`, 'warning');
-      setTimeout(() => {
-        handleLogout();
-      }, 1200);
-      return;
-    }
-
     if (isOnline) {
-      showToastMessage(`Officer ${targetUser.name} (${roleName}) deleted. Auto-syncing to database...`, 'warning');
-      pushAllDataToCloud({ users: updatedUsers, members: updatedMembers }, { silent: true, source: 'Officer Deletion' });
+      showToastMessage(`Account for ${targetUser.name} (${roleName}) permanently deleted.`, 'warning');
+      pushAllDataToCloud({ users: updatedUsers, members: updatedMembers }, { silent: true, source: 'Permanent User Deletion' });
     } else {
-      addToSyncQueue('delete', isOfficer ? 'officer' : 'user', { id, name: targetUser.name, role: targetUser.role });
-      showToastMessage(`Officer ${targetUser.name} deleted offline. Will automatically sync to database on connection.`, 'warning');
+      addToSyncQueue('delete', isOfficer ? 'officer' : 'user', { id, name: targetUser.name, role: targetUser.role, reason: cleanReason });
+      showToastMessage(`Queued permanent deletion for ${targetUser.name} offline.`, 'warning');
     }
   };
 
@@ -5773,6 +6477,23 @@ export default function App() {
     return <DashboardSkeleton variant={guestMode ? 'guest' : 'officer'} />;
   }
 
+  const activeMembers = members.filter(m => !m.isArchived);
+  const activeUsers = users.filter(u => !u.isArchived);
+  const activeMeetings = meetings.filter(m => !m.isArchived);
+  const activeResolutions = resolutions.filter(r => !r.isArchived);
+  const activeTransactions = transactions.filter(t => !t.isArchived);
+  const activeAnnouncements = announcements.filter(a => !a.isArchived);
+  const activeActivities = activities.filter(a => !a.isArchived);
+  const activeAchievements = achievements.filter(a => !a.isArchived);
+  const activeProducts = products.filter(p => !p.isArchived);
+  const activeInventory = inventory.filter(i => !i.isArchived);
+  const activeLivestockIgp: LivestockIgpState = {
+    ...livestockIgp,
+    expenses: (livestockIgp.expenses || []).filter(e => !e.isArchived),
+    sales: (livestockIgp.sales || []).filter(s => !s.isArchived),
+    projectHandlers: (livestockIgp.projectHandlers || []).filter(h => !h.isArchived),
+  };
+
   if (!currentUser) {
     const publicPresidentName = cachedPublicSummary?.officers?.find(
       o => o.role.trim().toLowerCase() === 'president'
@@ -5785,13 +6506,13 @@ export default function App() {
             onEnterLogin={() => setGuestMode(false)}
             onOpenAbout={() => openStaticPage('about')}
             onOpenPrivacy={() => openStaticPage('privacy')}
-            members={members}
-            livestockIgp={livestockIgp}
-            products={products}
-            announcements={announcements}
-            activities={activities}
-            achievements={achievements}
-            users={users}
+            members={activeMembers}
+            livestockIgp={activeLivestockIgp}
+            products={activeProducts}
+            announcements={activeAnnouncements}
+            activities={activeActivities}
+            achievements={activeAchievements}
+            users={activeUsers}
             cachedSummary={cachedPublicSummary}
             cachedAchievements={cachedPublicAchievements}
             cachedProducts={cachedPublicProducts}
@@ -5864,18 +6585,18 @@ export default function App() {
 
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               <button
-              id="header-member-approved-ledger-btn"
-              type="button"
-              onClick={() => setShowApprovedLedgerModal(true)}
-              className="bg-[#1E4D38] hover:bg-[#2D6A4F] text-white border border-[#95D5B2]/50 px-2.5 sm:px-3 py-2 rounded-xl font-bold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm transition-colors"
-              title="View Auditor-Verified & President-Approved Financial Transactions"
-            >
-              <Coins className="w-4 h-4 shrink-0 text-[#FFD166]" aria-hidden="true" />
-              <span className="hidden md:inline tracking-wide">Approved Ledger</span>
-              <span className="text-[11px] font-semibold font-mono bg-[#0B2219] text-[#E9F5EE] border border-[#95D5B2]/30 px-1.5 py-0.5 rounded-full">
-                {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
-              </span>
-            </button>
+                id="header-member-approved-ledger-btn"
+                type="button"
+                onClick={() => setShowApprovedLedgerModal(true)}
+                className="bg-[#1E4D38] hover:bg-[#2D6A4F] text-white border border-[#95D5B2]/50 px-2.5 sm:px-3 py-2 rounded-xl font-bold text-xs cursor-pointer flex items-center gap-1.5 shrink-0 shadow-sm transition-colors"
+                title="View Auditor-Verified & President-Approved Financial Transactions"
+              >
+                <Coins className="w-4 h-4 shrink-0 text-[#FFD166]" aria-hidden="true" />
+                <span className="hidden md:inline tracking-wide">Approved Ledger</span>
+                <span className="text-[11px] font-semibold font-mono bg-[#0B2219] text-[#E9F5EE] border border-[#95D5B2]/30 px-1.5 py-0.5 rounded-full">
+                  {transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length}
+                </span>
+              </button>
               <div className="hidden md:block">
                 <OfflineIndicator dbStatus={dbStatus} />
               </div>
@@ -5930,20 +6651,20 @@ export default function App() {
               onUpdateProfile={handleUpdateProfile}
               onLogout={handleLogout}
               toast={showToastMessage}
-              announcements={announcements}
-              livestockIgpState={livestockIgp}
-              members={members}
+              announcements={activeAnnouncements}
+              livestockIgpState={activeLivestockIgp}
+              members={activeMembers}
               onSubmitEggHarvest={handleSubmitEggHarvest}
               onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
               onAddMortality={handleAddLivestockMortality}
-              products={products}
-              activities={activities}
-              users={users}
+              products={activeProducts}
+              activities={activeActivities}
+              users={activeUsers}
               membershipPayments={membershipPayments}
               duesAmount={duesAmount}
               onOpenApprovedLedger={() => setShowApprovedLedgerModal(true)}
               approvedTransactionsCount={
-                transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length
+                activeTransactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length
               }
             />
           </Suspense>
@@ -5954,9 +6675,9 @@ export default function App() {
             <ApprovedTransactionsModal
               isOpen={showApprovedLedgerModal}
               onClose={() => setShowApprovedLedgerModal(false)}
-              transactions={transactions}
-              activities={activities}
-              meetings={meetings}
+              transactions={activeTransactions}
+              activities={activeActivities}
+              meetings={activeMeetings}
             />
           </Suspense>
         )}
@@ -6138,7 +6859,7 @@ export default function App() {
             })}
 
             <p className="px-3 pt-4 pb-1 text-[11px] font-extrabold uppercase tracking-wider text-[#95D5B2]">System</p>
-            
+
 
             <button
               id="sidebar-nav-logout"
@@ -6225,8 +6946,39 @@ export default function App() {
                     }}
                     users={users}
                     onAddOfficer={handleAddOfficer}
-                    onDeleteUser={handleDeleteUser}
+                    onToggleArchiveUser={currentRole === 'President' ? handleToggleArchiveUser : undefined}
+                    onDeleteUser={currentRole === 'President' ? handleDeleteUser : undefined}
                     onUpdateUserRole={handleUpdateUserRole}
+                    announcements={announcements}
+                    products={products}
+                    achievements={achievements}
+                    inventory={inventory}
+                    onToggleArchiveMember={currentRole === 'President' ? handleToggleArchiveMember : undefined}
+                    onDeleteMember={currentRole === 'President' ? handleDeleteMember : undefined}
+                    onToggleArchiveMeeting={currentRole === 'President' ? handleToggleArchiveMeeting : undefined}
+                    onDeleteMeeting={currentRole === 'President' ? handleDeleteMeeting : undefined}
+                    onToggleArchiveResolution={currentRole === 'President' ? handleToggleArchiveResolution : undefined}
+                    onDeleteResolution={currentRole === 'President' ? handleDeleteResolution : undefined}
+                    onToggleArchiveTransaction={currentRole === 'President' ? handleToggleArchiveTransaction : undefined}
+                    onDeleteTransaction={currentRole === 'President' ? handleDeleteTransaction : undefined}
+                    onToggleArchiveFund={currentRole === 'President' ? handleToggleArchiveFund : undefined}
+                    onDeleteFund={currentRole === 'President' ? handleDeleteFund : undefined}
+                    onToggleArchiveAnnouncement={currentRole === 'President' ? handleToggleArchiveAnnouncement : undefined}
+                    onDeleteAnnouncement={currentRole === 'President' ? handleDeleteAnnouncement : undefined}
+                    onToggleArchiveActivity={currentRole === 'President' ? handleToggleArchiveActivity : undefined}
+                    onDeleteActivity={currentRole === 'President' ? handleDeleteActivity : undefined}
+                    onToggleArchiveAchievement={currentRole === 'President' ? handleToggleArchiveAchievement : undefined}
+                    onDeleteAchievement={currentRole === 'President' ? handleDeleteAchievement : undefined}
+                    onToggleArchiveProduct={currentRole === 'President' ? handleToggleArchiveProduct : undefined}
+                    onDeleteProduct={currentRole === 'President' ? handleDeleteProduct : undefined}
+                    onToggleArchiveInventory={currentRole === 'President' ? handleToggleArchiveInventoryItem : undefined}
+                    onDeleteInventory={currentRole === 'President' ? handleDeleteInventoryItem : undefined}
+                    onToggleArchiveIgpExpense={currentRole === 'President' ? handleToggleArchivePigExpense : undefined}
+                    onDeleteIgpExpense={currentRole === 'President' ? handleDeletePigExpense : undefined}
+                    onToggleArchiveIgpSale={currentRole === 'President' ? handleToggleArchiveHogSale : undefined}
+                    onDeleteIgpSale={currentRole === 'President' ? handleDeleteHogSale : undefined}
+                    onToggleArchiveIgpHandler={currentRole === 'President' ? handleToggleArchiveProjectHandler : undefined}
+                    onDeleteIgpHandler={currentRole === 'President' ? handleDeleteProjectHandler : undefined}
                     onResetPassword={currentRole === 'President' || hasDelegatedPasswordChange ? handleResetPassword : undefined}
                     onResetMfa={handleResetMfa}
                     onPresidentTurnover={handlePresidentTurnover}
@@ -6280,7 +7032,7 @@ export default function App() {
 
                 {currentRole === 'Board_Member' && (
                   <BoardMemberView
-                    resolutions={resolutions}
+                    resolutions={activeResolutions}
                     currentUser={currentUser!}
                     onAddResolution={handleAddResolution}
                   />
@@ -6305,7 +7057,7 @@ export default function App() {
                     }}
                     onUpdateMember={handleUpdateMember}
                     onUpdateMemberStatus={handleUpdateMemberStatus}
-                    onDeleteMember={handleDeleteMember}
+                    onToggleArchiveMember={handleToggleArchiveMember}
                     onDeletePendingMember={handleDeletePendingMember}
                     onApproveMemberRegistration={handleApproveMemberRegistration}
                     onManageMemberLogin={handleManageMemberLogin}
@@ -6313,10 +7065,10 @@ export default function App() {
                     meetings={meetings}
                     onAddMeeting={handleAddMeeting}
                     onUpdateMeeting={handleUpdateMeeting}
-                    onDeleteMeeting={handleDeleteMeeting}
+                    onToggleArchiveMeeting={handleToggleArchiveMeeting}
                     resolutions={resolutions}
                     onAddResolution={handleAddResolution}
-                    onDeleteResolution={handleDeleteResolution}
+                    onToggleArchiveResolution={handleToggleArchiveResolution}
                     isOnline={isOnline}
                     onOpenReportModal={() => setShowReportModal(true)}
                   />
@@ -6325,22 +7077,22 @@ export default function App() {
                 {(currentRole === 'Treasurer' || currentRole === 'Assistant_Treasurer') && (
                   <TreasurerView
                     transactions={transactions}
-                    activities={activities}
-                    meetings={meetings}
+                    activities={activeActivities}
+                    meetings={activeMeetings}
                     funds={funds}
-                    livestockIgp={livestockIgp}
-                    inventory={inventory}
+                    livestockIgp={activeLivestockIgp}
+                    inventory={activeInventory}
                     onAddTransaction={handleAddTransaction}
                     onSubmitReceipt={handleSubmitTransactionReceipt}
-                    onDeleteTransaction={handleDeleteTransaction}
+                    onToggleArchiveTransaction={handleToggleArchiveTransaction}
                     onAddFund={handleAddFund}
                     onUpdateFund={handleUpdateFund}
-                    onDeleteFund={handleDeleteFund}
+                    onToggleArchiveFund={handleToggleArchiveFund}
                     onOpenReportModal={() => setShowReportModal(true)}
-                    users={users}
+                    users={activeUsers}
                     currentUser={currentUser!}
                     currentRole={currentRole}
-                    members={members}
+                    members={activeMembers}
                     pendingMembers={pendingMembers}
                     membershipPayments={membershipPayments}
                     membershipYearSnapshots={membershipYearSnapshots}
@@ -6354,37 +7106,37 @@ export default function App() {
 
                 {currentRole === 'Auditor' && (
                   <AuditorView
-                    transactions={transactions}
-                    activities={activities}
-                    meetings={meetings}
-                    livestockIgp={livestockIgp}
+                    transactions={activeTransactions}
+                    activities={activeActivities}
+                    meetings={activeMeetings}
+                    livestockIgp={activeLivestockIgp}
                     onAuditTransaction={handleAuditTransaction}
                     onAuditTransactionsBatch={handleAuditTransactionsBatch}
                     onSubmitReceipt={handleSubmitTransactionReceipt}
                     onOpenReportModal={() => setShowReportModal(true)}
-                    inventory={inventory}
-                    products={products}
+                    inventory={activeInventory}
+                    products={activeProducts}
                     onUpdateInventory={handleUpdateInventoryItem}
                     onPublishRentalProduct={handlePublishRentalProduct}
                     auditorName={`Auditor (${getOfficerName('Auditor')})`}
-                    users={users}
+                    users={activeUsers}
                   />
                 )}
 
                 {/* PIO View */}
                 {currentRole === 'PIO' && (
                   <PioView
+                    currentRole={currentRole}
                     announcements={announcements}
                     activities={activities}
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
                     onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
-                    onDeleteAnnouncement={handleDeleteAnnouncement}
                     onAddAchievement={handleAddAchievement}
-                    onDeleteAchievement={handleDeleteAchievement}
+                    onToggleArchiveAchievement={handleToggleArchiveAchievement}
                     onAddActivity={handleAddActivity}
                     onUpdateActivity={handleUpdateActivity}
-                    onDeleteActivity={handleDeleteActivity}
+                    onToggleArchiveActivity={handleToggleArchiveActivity}
                     onOpenReportModal={() => setShowReportModal(true)}
                   />
                 )}
@@ -6396,23 +7148,26 @@ export default function App() {
               <div id="officer-livestock-window" className="dim-card p-3.5 sm:p-5 lg:p-6 rounded-3xl text-[#163327] text-left">
                 <LivestockMonitor
                   state={livestockIgp}
-                  funds={funds}
-                  members={members}
-                  meetings={meetings}
+                  funds={funds.filter(f => !f.isArchived)}
+                  members={activeMembers}
+                  meetings={activeMeetings}
                   membershipPayments={membershipPayments}
                   membershipYear={currentMembershipYear}
                   onAddExpense={handleAddPigExpense}
                   onUpdateExpense={handleUpdatePigExpense}
-                  onDeleteExpense={handleDeletePigExpense}
+                  onToggleArchiveExpense={handleToggleArchivePigExpense}
+                  onDeleteExpense={currentRole === 'President' ? handleDeletePigExpense : undefined}
                   onAddSale={handleAddHogSale}
                   onUpdateSale={handleUpdateHogSale}
-                  onDeleteSale={handleDeleteHogSale}
+                  onToggleArchiveSale={handleToggleArchiveHogSale}
+                  onDeleteSale={currentRole === 'President' ? handleDeleteHogSale : undefined}
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
                   onAddMortality={handleAddLivestockMortality}
                   onAddHandler={handleAddProjectHandler}
                   onToggleHandlerStatus={handleToggleProjectHandlerStatus}
-                  onDeleteHandler={handleDeleteProjectHandler}
+                  onToggleArchiveHandler={handleToggleArchiveProjectHandler}
+                  onDeleteHandler={currentRole === 'President' ? handleDeleteProjectHandler : undefined}
                   isAuditor={currentRole === 'Auditor'}
                   isPresident={currentRole === 'President'}
                   onAddProduce={handleAddProduce}
@@ -6422,7 +7177,7 @@ export default function App() {
                   canManageProjects={canManageIgpProjects}
                   currentUser={currentUser!}
                   isOfficerMode={true}
-                  users={users}
+                  users={activeUsers}
                   closedYears={livestockIgp.closedYears || [2025]}
                   onCloseDecemberBook={handleCloseDecemberBook}
                 />
@@ -6436,10 +7191,11 @@ export default function App() {
                   currentRole={currentRole}
                   onAddProduct={handleAddProduct}
                   onUpdateProduct={handleUpdateProduct}
-                  onDeleteProduct={handleDeleteProduct}
+                  onToggleArchiveProduct={handleToggleArchiveProduct}
+                  onDeleteProduct={currentRole === 'President' ? handleDeleteProduct : undefined}
                   onClose={() => setOfficerTab('tasks')}
-                  users={users}
-                  members={members}
+                  users={activeUsers}
+                  members={activeMembers}
                   membershipPayments={membershipPayments}
                   membershipYear={currentMembershipYear}
                 />
@@ -6451,17 +7207,20 @@ export default function App() {
                 {/* President, PIO, or a Vice President with active content delegation can publish announcements & activities. */}
                 {currentRole === 'President' || currentRole === 'PIO' || hasDelegatedContentPosting ? (
                   <PioView
+                    currentRole={currentRole}
                     announcements={announcements}
                     activities={activities}
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
                     onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
-                    onDeleteAnnouncement={handleDeleteAnnouncement}
+                    onDeleteAnnouncement={currentRole === 'President' ? handleDeleteAnnouncement : undefined}
                     onAddAchievement={handleAddAchievement}
-                    onDeleteAchievement={handleDeleteAchievement}
+                    onToggleArchiveAchievement={handleToggleArchiveAchievement}
+                    onDeleteAchievement={currentRole === 'President' ? handleDeleteAchievement : undefined}
                     onAddActivity={handleAddActivity}
                     onUpdateActivity={handleUpdateActivity}
-                    onDeleteActivity={handleDeleteActivity}
+                    onToggleArchiveActivity={handleToggleArchiveActivity}
+                    onDeleteActivity={currentRole === 'President' ? handleDeleteActivity : undefined}
                     postedByName={
                       currentRole === 'President'
                         ? `President (${currentUser?.name || 'AFA President'})`
@@ -6480,7 +7239,7 @@ export default function App() {
                   />
                 ) : (
                   <AnnouncementDashboard
-                    announcements={announcements}
+                    announcements={activeAnnouncements}
                     isOfficerMode={false}
                   />
                 )}
@@ -6516,20 +7275,20 @@ export default function App() {
                   onUpdateProfile={handleUpdateProfile}
                   onLogout={handleLogout}
                   toast={showToastMessage}
-                  announcements={announcements}
-                  livestockIgpState={livestockIgp}
-                  members={members}
+                  announcements={activeAnnouncements}
+                  livestockIgpState={activeLivestockIgp}
+                  members={activeMembers}
                   onSubmitEggHarvest={handleSubmitEggHarvest}
                   onUpdateEggHarvestStatus={handleUpdateEggHarvestStatus}
                   onAddMortality={handleAddLivestockMortality}
-                  products={products}
-                  activities={activities}
-                  users={users}
+                  products={activeProducts}
+                  activities={activeActivities}
+                  users={activeUsers}
                   membershipPayments={membershipPayments}
                   duesAmount={duesAmount}
                   onOpenApprovedLedger={() => setShowApprovedLedgerModal(true)}
                   approvedTransactionsCount={
-                    transactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length
+                    activeTransactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length
                   }
                 />
               </div>
@@ -6594,17 +7353,17 @@ export default function App() {
               <PresidentReport
                 data={buildReportData({
                   year: new Date().getFullYear(),
-                  users,
-                  members,
-                  meetings,
-                  resolutions,
-                  transactions,
-                  announcements,
-                  activities,
-                  achievements,
-                  inventory,
-                  products,
-                  livestockIgp,
+                  users: activeUsers,
+                  members: activeMembers,
+                  meetings: activeMeetings,
+                  resolutions: activeResolutions,
+                  transactions: activeTransactions,
+                  announcements: activeAnnouncements,
+                  activities: activeActivities,
+                  achievements: activeAchievements,
+                  inventory: activeInventory,
+                  products: activeProducts,
+                  livestockIgp: activeLivestockIgp,
                   delegationRequests,
                   membershipPayments,
                 })}
@@ -6622,10 +7381,11 @@ export default function App() {
             currentRole={currentRole}
             onAddProduct={handleAddProduct}
             onUpdateProduct={handleUpdateProduct}
-            onDeleteProduct={handleDeleteProduct}
+            onToggleArchiveProduct={handleToggleArchiveProduct}
+            onDeleteProduct={currentRole === 'President' ? handleDeleteProduct : undefined}
             onClose={() => setShowProductModal(false)}
-            users={users}
-            members={members}
+            users={activeUsers}
+            members={activeMembers}
             membershipPayments={membershipPayments}
             membershipYear={currentMembershipYear}
           />
@@ -6638,9 +7398,9 @@ export default function App() {
           <ApprovedTransactionsModal
             isOpen={showApprovedLedgerModal}
             onClose={() => setShowApprovedLedgerModal(false)}
-            transactions={transactions}
-            activities={activities}
-            meetings={meetings}
+            transactions={activeTransactions}
+            activities={activeActivities}
+            meetings={activeMeetings}
           />
         </Suspense>
       )}

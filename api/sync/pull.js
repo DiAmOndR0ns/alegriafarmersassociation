@@ -1935,7 +1935,8 @@ async function runSchemaMigrations(client, options = {}) {
   ];
   const batches = [
     { label: "legacy migrations", list: legacyStatements },
-    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS }
+    { label: "3NF normalized schema migrations", list: NORMALIZED_SCHEMA_STATEMENTS },
+    { label: "archive metadata migrations", list: ARCHIVE_COLUMN_MIGRATIONS }
   ];
   const failures = [];
   for (const batch of batches) {
@@ -2414,6 +2415,38 @@ async function initDatabaseSchemaOnClient(realClient, options = { includeNormali
 }
 var schemaInitialized = false;
 var schemaInitInFlight = null;
+var ARCHIVABLE_TABLES = [
+  "users",
+  "members",
+  "meetings",
+  "resolutions",
+  "financial_transactions",
+  "announcements",
+  "products",
+  "inventory",
+  "activities",
+  "achievements",
+  "organization_funds",
+  "afa_igp_expenses",
+  "afa_igp_sales",
+  "igp_project_handlers"
+];
+var ARCHIVABLE_TABLE_SET = new Set(ARCHIVABLE_TABLES);
+var ARCHIVE_COLUMN_MIGRATIONS = ARCHIVABLE_TABLES.map(
+  (table) => `ALTER TABLE ${table}
+       ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+       ADD COLUMN IF NOT EXISTS archived_date VARCHAR(50),
+       ADD COLUMN IF NOT EXISTS archived_by TEXT,
+       ADD COLUMN IF NOT EXISTS archive_reason TEXT;`
+);
+function mapArchiveFields(r) {
+  return {
+    ...r?.is_archived ? { isArchived: true } : {},
+    ...r?.archived_date ? { archivedDate: r.archived_date } : {},
+    ...r?.archived_by ? { archivedBy: r.archived_by } : {},
+    ...r?.archive_reason ? { archiveReason: r.archive_reason } : {}
+  };
+}
 async function ensureDatabaseSchema(pool) {
   if (schemaInitialized) return;
   if (schemaInitInFlight) return schemaInitInFlight;
@@ -2494,7 +2527,11 @@ function mergeIgpExpenses(segmentedRows) {
       ...row.recorded_by || legacyString("recordedBy") ? { recordedBy: row.recorded_by || legacyString("recordedBy") } : {},
       ...row.fund_source || legacyString("fundSource") ? { fundSource: row.fund_source || legacyString("fundSource") } : {},
       ...resolvedChannel ? { fundChannel: normalizeFundChannel(resolvedChannel) } : {},
-      ...row.stage || legacyString("stage") || legacyString("hogStage") ? { stage: row.stage || legacyString("stage") || legacyString("hogStage") } : {}
+      ...row.stage || legacyString("stage") || legacyString("hogStage") ? { stage: row.stage || legacyString("stage") || legacyString("hogStage") } : {},
+      ...row.is_archived || legacy.isArchived === true ? { isArchived: true } : {},
+      ...row.archived_date || legacyString("archivedDate") ? { archivedDate: row.archived_date || legacyString("archivedDate") } : {},
+      ...row.archived_by || legacyString("archivedBy") ? { archivedBy: row.archived_by || legacyString("archivedBy") } : {},
+      ...row.archive_reason || legacyString("archiveReason") ? { archiveReason: row.archive_reason || legacyString("archiveReason") } : {}
     };
   });
 }
@@ -2582,7 +2619,7 @@ async function fetchAllDataFromPostgres(pool) {
       { sql: "SELECT id, audit_id, receipt_number, image_url, receipt_hash, is_primary, submitted_by, submitted_date FROM financial_audit_receipts ORDER BY is_primary DESC, id ASC", safe: true },
       { sql: "SELECT audit_id, item_key, is_checked FROM financial_audit_checklist_items", safe: true },
       { sql: "SELECT year, member_id, member_name_snapshot, member_id_number_snapshot, farm_location_snapshot, amount_paid, date_paid, is_paid FROM membership_year_roster ORDER BY year DESC, member_name_snapshot ASC", safe: true },
-      { sql: "SELECT id, project_id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes FROM igp_project_handlers ORDER BY produce ASC, assigned_date ASC, id ASC", safe: true }
+      { sql: "SELECT id, project_id, produce, member_id, member_name, role_label, assigned_date, status, assigned_by, notes, is_archived, archived_date, archived_by, archive_reason FROM igp_project_handlers ORDER BY produce ASC, assigned_date ASC, id ASC", safe: true }
     ];
     let queryResults;
     if (usePoolQuery) {
@@ -2835,7 +2872,8 @@ async function fetchAllDataFromPostgres(pool) {
       assignedDate: r.assigned_date || "",
       status: r.status === "Inactive" ? "Inactive" : "Active",
       ...r.assigned_by ? { assignedBy: r.assigned_by } : {},
-      ...r.notes ? { notes: r.notes } : {}
+      ...r.notes ? { notes: r.notes } : {},
+      ...mapArchiveFields(r)
     }));
     const normalizedMortalities = (igpMortalityRows?.rows || []).map((r) => ({
       id: r.id,
@@ -2860,7 +2898,8 @@ async function fetchAllDataFromPostgres(pool) {
         ...parsedEggSize ? { eggSize: parsedEggSize } : {},
         ...r.notes ? { notes: r.notes } : {},
         ...r.fund_source ? { fundSource: r.fund_source } : {},
-        ...r.fund_channel ? { fundChannel: normalizeFundChannel(r.fund_channel) } : {}
+        ...r.fund_channel ? { fundChannel: normalizeFundChannel(r.fund_channel) } : {},
+        ...mapArchiveFields(r)
       };
     });
     const normalizedHarvests = igpHarvestRows.rows.map((r) => {
@@ -2945,7 +2984,8 @@ async function fetchAllDataFromPostgres(pool) {
         birthDate: r.birth_date || void 0,
         ...normalizedAffiliations && normalizedAffiliations.length > 0 ? { affiliations: normalizedAffiliations } : {},
         membershipPaidThrough: r.membership_paid_through == null ? void 0 : Number(r.membership_paid_through),
-        inactiveReason: r.inactive_reason || void 0
+        inactiveReason: r.inactive_reason || void 0,
+        ...mapArchiveFields(r)
       };
     });
     const users = usersRes.rows.map((r) => {
@@ -2970,7 +3010,8 @@ async function fetchAllDataFromPostgres(pool) {
         membershipPaidThrough: r.membership_paid_through == null ? void 0 : Number(r.membership_paid_through),
         inactiveReason: r.inactive_reason || void 0,
         resetRequested: Boolean(r.reset_requested),
-        mfaEnabled: Boolean(r.mfa_enabled)
+        mfaEnabled: Boolean(r.mfa_enabled),
+        ...mapArchiveFields(r)
       };
     });
     const meetings = meetingsRes.rows.map((r) => {
@@ -2989,7 +3030,8 @@ async function fetchAllDataFromPostgres(pool) {
         minutesApprovalStatus: r.minutes_approval_status || void 0,
         approvedBy: r.approved_by || void 0,
         approvedDate: r.approved_date || void 0,
-        approvalRemarks: r.approval_remarks || void 0
+        approvalRemarks: r.approval_remarks || void 0,
+        ...mapArchiveFields(r)
       };
     });
     const resolutions = resolutionsRes.rows.map((r) => ({
@@ -3003,7 +3045,8 @@ async function fetchAllDataFromPostgres(pool) {
       voteInFavor: Number(r.vote_in_favor || 0),
       voteAgainst: Number(r.vote_against || 0),
       voteAbstain: Number(r.vote_abstain || 0),
-      status: r.status
+      status: r.status,
+      ...mapArchiveFields(r)
     }));
     const financialAudits = auditsRes.rows.map((r) => {
       const normReceipts = receiptsByAuditId.get(r.id);
@@ -3074,7 +3117,8 @@ async function fetchAllDataFromPostgres(pool) {
         presidentApprovalStatus: r.president_approval_status || void 0,
         presidentApprovedBy: r.president_approved_by || void 0,
         presidentApprovedDate: r.president_approved_date || void 0,
-        presidentApprovalRemarks: r.president_approval_remarks || void 0
+        presidentApprovalRemarks: r.president_approval_remarks || void 0,
+        ...mapArchiveFields(r)
       };
     });
     const announcements = announcementsRes.rows.map((r) => ({
@@ -3085,9 +3129,7 @@ async function fetchAllDataFromPostgres(pool) {
       datePosted: r.date_posted,
       priority: r.priority,
       postedBy: r.posted_by,
-      ...r.is_archived ? { isArchived: true } : {},
-      ...r.archived_date ? { archivedDate: r.archived_date } : {},
-      ...r.archived_by ? { archivedBy: r.archived_by } : {}
+      ...mapArchiveFields(r)
     }));
     const logs = logsRes.rows.map((r) => ({
       id: r.id,
@@ -3122,7 +3164,8 @@ async function fetchAllDataFromPostgres(pool) {
         isPublished: r.is_published,
         updatedBy: r.updated_by,
         managedBy: r.managed_by,
-        dateUpdated: r.date_updated
+        dateUpdated: r.date_updated,
+        ...mapArchiveFields(r)
       };
     });
     const inventory = inventoryRes.rows.map((r) => ({
@@ -3144,7 +3187,8 @@ async function fetchAllDataFromPostgres(pool) {
       meetingId: r.meeting_id || void 0,
       recordedBy: r.recorded_by || "",
       dateRecorded: r.date_recorded || "",
-      lastUpdated: r.last_updated || ""
+      lastUpdated: r.last_updated || "",
+      ...mapArchiveFields(r)
     }));
     const activities = activitiesRes.rows.map((r) => ({
       id: r.id,
@@ -3163,7 +3207,8 @@ async function fetchAllDataFromPostgres(pool) {
       documentedNotes: r.documented_notes,
       attendeesCount: Number(r.attendees_count || 0),
       targetAudience: r.target_audience,
-      imageUrl: r.image_url
+      imageUrl: r.image_url,
+      ...mapArchiveFields(r)
     }));
     const achievements = achievementsRes.rows.map((r) => ({
       id: r.id,
@@ -3171,7 +3216,8 @@ async function fetchAllDataFromPostgres(pool) {
       title: r.title,
       cebTitle: r.ceb_title,
       description: r.description,
-      icon: r.icon
+      icon: r.icon,
+      ...mapArchiveFields(r)
     }));
     const funds = fundsRes.rows.map((r) => {
       const openings = fundOpeningsById.get(r.id);
@@ -3195,7 +3241,8 @@ async function fetchAllDataFromPostgres(pool) {
         source: r.source_origin || "",
         description: r.description,
         custodian: r.custodian,
-        lastUpdated: r.last_updated
+        lastUpdated: r.last_updated,
+        ...mapArchiveFields(r)
       };
     });
     return {
@@ -3309,7 +3356,7 @@ function getCookie(req, name) {
 }
 async function getAuthenticatedUser(req) {
   const user = await readAuthenticatedUser(req);
-  return user && user.isApproved ? user : null;
+  return user && user.isApproved && !user.isArchived ? user : null;
 }
 var USER_PROFILE_SELECT = `SELECT u.*,
   COALESCE(m.name, u.username) AS name,
@@ -3355,7 +3402,8 @@ function safeUser(row) {
     rsbsaNumber: row.rsbsa_number || void 0,
     isRsbsaRegistered: Boolean(row.is_rsbsa_registered),
     mustChangePassword: Boolean(row.must_change_password),
-    mfaEnabled: Boolean(row.mfa_enabled)
+    mfaEnabled: Boolean(row.mfa_enabled),
+    isArchived: Boolean(row.is_archived)
   };
 }
 function isMemberRole(role) {

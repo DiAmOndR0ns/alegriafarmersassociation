@@ -59,6 +59,7 @@ export default async function handler(req: any, res: any) {
           count(*) FILTER (WHERE lower(coalesce(status, 'active')) = 'active')::int AS active_members
         FROM members
         WHERE coalesce(registration_status, 'Confirmed') = 'Confirmed'
+          AND is_archived IS NOT TRUE
       `),
       // One row per officer seat. Board members are listed separately because
       // the seat is multi-occupancy. Never select login handles (`username`).
@@ -67,6 +68,8 @@ export default async function handler(req: any, res: any) {
         FROM users u
         INNER JOIN members m ON m.id = u.member_id
         WHERE u.is_approved IS NOT FALSE
+          AND u.is_archived IS NOT TRUE
+          AND m.is_archived IS NOT TRUE
           AND m.name IS NOT NULL
           AND trim(m.name) <> ''
           AND ${normalizeRole} IN (${PUBLIC_OFFICER_ROLES.map((_, index) => `$${index + 1}`).join(', ')}, 'board_member')
@@ -87,6 +90,7 @@ export default async function handler(req: any, res: any) {
                status, status_reason, documented_notes, target_audience, attendees_count, image_url
         FROM activities
         WHERE lower(coalesce(status, '')) NOT IN ('cancelled', 'canceled', 'postponed')
+          AND is_archived IS NOT TRUE
         ORDER BY coalesce(nullif(scheduled_date, ''), nullif(date_scheduled, '')) DESC NULLS LAST, id DESC
       `)
     ]);

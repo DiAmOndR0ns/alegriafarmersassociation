@@ -27,7 +27,14 @@ export interface PasswordResetResult {
   message?: string;
 }
 
-export interface User {
+export interface ArchivableFields {
+  isArchived?: boolean;
+  archivedDate?: string;
+  archivedBy?: string;
+  archiveReason?: string;
+}
+
+export interface User extends ArchivableFields {
   /** Id of the linked member profile; allows a President sync to carry role changes. */
   memberId?: string;
   id: string;
@@ -60,7 +67,7 @@ export interface User {
   adminPasscode?: string; // Administrative security gate passcode for executive actions
 }
 
-export interface Member {
+export interface Member extends ArchivableFields {
   id: string;
   name: string;
   memberIdNumber?: string; // e.g. AFA-2026-001
@@ -156,7 +163,7 @@ export interface MembershipYearSnapshot {
   remarks?: string;
 }
 
-export interface Meeting {
+export interface Meeting extends ArchivableFields {
   id: string;
   title: string;
   date: string;
@@ -173,7 +180,7 @@ export interface Meeting {
   approvalRemarks?: string;
 }
 
-export interface Resolution {
+export interface Resolution extends ArchivableFields {
   id: string;
   resolutionNumber: string; // e.g. Res. No. 2026-01
   title: string;
@@ -233,7 +240,7 @@ export interface FinancialAuditRecord {
 
 export type FundChannel = 'fcct' | 'cash' | 'collectibles';
 
-export interface FinancialTransaction {
+export interface FinancialTransaction extends ArchivableFields {
   id: string;
   type: 'income' | 'expense';
   category: string; // e.g. Membership Dues, Donation, Livelihood Capital, Fertilizer, Seeds, Snacks, Equipment
@@ -274,7 +281,7 @@ export interface FinancialTransaction {
   presidentApprovalRemarks?: string;
 }
 
-export interface AssociationActivity {
+export interface AssociationActivity extends ArchivableFields {
   id: string;
   title: string;
   cebTitle?: string;
@@ -294,7 +301,7 @@ export interface AssociationActivity {
   imageUrl?: string;
 }
 
-export interface AssociationAchievement {
+export interface AssociationAchievement extends ArchivableFields {
   id: string;
   year: string;
   title: string;
@@ -303,7 +310,7 @@ export interface AssociationAchievement {
   icon: 'Trophy' | 'Award' | 'ShieldCheck' | 'BookOpen' | 'Milestone';
 }
 
-export interface Product {
+export interface Product extends ArchivableFields {
   id: string;
   name: string;
   cebName?: string;
@@ -336,7 +343,7 @@ export type PublicProduct = Pick<Product,
   'imageUrl' | 'isPublished'
 >;
 
-export interface Announcement {
+export interface Announcement extends ArchivableFields {
   id: string;
   title: string;
   category: 'General' | 'Meeting' | 'Assistance' | 'Weather' | 'Price Advisory';
@@ -344,9 +351,6 @@ export interface Announcement {
   datePosted: string;
   priority: 'Low' | 'Medium' | 'High';
   postedBy: string; // PIO
-  isArchived?: boolean;
-  archivedDate?: string;
-  archivedBy?: string;
 }
 
 export interface SyncQueueItem {
@@ -395,7 +399,7 @@ export interface IgpLivestockInventory {
   stageBreakdown: Record<string, number>;
 }
 
-export interface IgpExpense {
+export interface IgpExpense extends ArchivableFields {
   id: string;
   produce?: string; // e.g., "Livestock", "Poultry Raising"
   stage?: IgpStage;
@@ -409,7 +413,7 @@ export interface IgpExpense {
   fundChannel?: FundChannel; // Savings Deposit (FCCT), Cash on Hand, or Collectibles
 }
 
-export interface IgpSale {
+export interface IgpSale extends ArchivableFields {
   id: string;
   produce?: string; // e.g., "Livestock", "Poultry Raising"
   stage?: IgpStage;
@@ -450,7 +454,7 @@ export interface EggHarvestLog {
 
 
 
-export interface OrganizationFund {
+export interface OrganizationFund extends ArchivableFields {
   id: string;
   name: string;
   code: string;
@@ -484,7 +488,7 @@ export interface LivestockMortalityLog {
   recordedBy: string;
 }
 
-export interface IgpProjectHandler {
+export interface IgpProjectHandler extends ArchivableFields {
   id: string;
   produce: string; // IGP project name, e.g. "Poultry Raising (RTL)"
   memberId: string; // FK -> members(id)
@@ -544,7 +548,7 @@ export interface DelegationRequest {
 
 // ASSOCIATION INVENTORY REGISTRY (custodial duty assigned to the Auditor,
 // since the association has no separate Property Custodian officer)
-export interface InventoryItem {
+export interface InventoryItem extends ArchivableFields {
   id: string;
   name: string; // e.g. "IGP Plastic Chairs", "Harvest Sacks", "Laptop", "Bond Paper"
   assetType?: InventoryAssetType; // 'rental' (chairs, tables, sacks) vs 'usable' (laptops, bondpaper, tools)
