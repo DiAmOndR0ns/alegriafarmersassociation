@@ -12,7 +12,7 @@ import {
 import { getTotpUri, verifyTotpCode } from '../utils/totp';
 import {
   Lock, ArrowRight, MapPin, User as UserIcon, HelpCircle,
-  KeyRound, Eye, EyeOff, ShieldCheck, UserPlus, X, Sprout
+  KeyRound, Eye, EyeOff, ShieldCheck, UserPlus, X, Sprout, Loader2
 } from 'lucide-react';
 
 interface AuthScreenProps {
@@ -43,6 +43,9 @@ export default function AuthScreen({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
+  const [isSubmittingMfa, setIsSubmittingMfa] = useState(false);
+  const [isSubmittingAdmin, setIsSubmittingAdmin] = useState(false);
   const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [mfaCode, setMfaCode] = useState('');
   const [authChallenge, setAuthChallenge] = useState<{
@@ -174,6 +177,7 @@ export default function AuthScreen({
 
   const handleAdminSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingAdmin) return;
     if (!serverAuthRequired && !onRegister) return;
     if (!adminName.trim() || !adminUsername.trim() || !adminPassword.trim()) {
       toast('Please complete Admin Name, Username, and Password.', 'error');
@@ -185,6 +189,7 @@ export default function AuthScreen({
       return;
     }
     if (serverAuthRequired) {
+      setIsSubmittingAdmin(true);
       try {
         const response = await fetch('/api/auth/bootstrap', {
           method: 'POST',
@@ -211,6 +216,8 @@ export default function AuthScreen({
         toast('Scan the authenticator setup details, then enter its current code to finish setup.', 'info');
       } catch {
         toast('Administrator setup could not reach the server.', 'error');
+      } finally {
+        setIsSubmittingAdmin(false);
       }
       return;
     }
@@ -224,192 +231,205 @@ export default function AuthScreen({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingLogin) return;
     if (!username.trim() || !password.trim()) {
       toast('Please enter your username and password.', 'error');
       return;
     }
 
-    if (serverAuthRequired) {
-      try {
-        const response = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: username.trim(), password })
-        });
-        const result = await response.json();
-        if (!response.ok || !result?.success) {
-          toast(result?.message || 'Invalid credentials.', 'error');
-          return;
-        }
-        if (result.challengeToken) {
-          const setup = Boolean(result.mfaSetupRequired);
-          let enrollment: { secret?: string; otpauthUrl?: string } = {
-            secret: result.secret,
-            otpauthUrl: result.otpauthUrl
-          };
-          if (setup) {
-            try {
-              const enrollResponse = await fetch('/api/auth/mfa/enroll', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ challengeToken: result.challengeToken })
-              });
-              const enrollResult = await enrollResponse.json();
-              if (!enrollResponse.ok || !enrollResult?.secret) {
-                toast(enrollResult?.message || 'Authenticator setup could not be started. Contact the President or Secretary.', 'error');
+    setIsSubmittingLogin(true);
+    try {
+      if (serverAuthRequired) {
+        try {
+          const response = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: username.trim(), password })
+          });
+          const result = await response.json();
+          if (!response.ok || !result?.success) {
+            toast(result?.message || 'Invalid credentials.', 'error');
+            return;
+          }
+          if (result.challengeToken) {
+            const setup = Boolean(result.mfaSetupRequired);
+            let enrollment: { secret?: string; otpauthUrl?: string } = {
+              secret: result.secret,
+              otpauthUrl: result.otpauthUrl
+            };
+            if (setup) {
+              try {
+                const enrollResponse = await fetch('/api/auth/mfa/enroll', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ challengeToken: result.challengeToken })
+                });
+                const enrollResult = await enrollResponse.json();
+                if (!enrollResponse.ok || !enrollResult?.secret) {
+                  toast(enrollResult?.message || 'Authenticator setup could not be started. Contact the President or Secretary.', 'error');
+                  return;
+                }
+                enrollment = { secret: enrollResult.secret, otpauthUrl: enrollResult.otpauthUrl };
+              } catch {
+                toast('Authenticator setup could not reach the server. Try again when the connection is restored.', 'error');
                 return;
               }
-              enrollment = { secret: enrollResult.secret, otpauthUrl: enrollResult.otpauthUrl };
-            } catch {
-              toast('Authenticator setup could not reach the server. Try again when the connection is restored.', 'error');
-              return;
             }
+            setAuthChallenge({
+              token: result.challengeToken,
+              setup,
+              secret: enrollment.secret,
+              otpauthUrl: enrollment.otpauthUrl
+            });
+            setMfaCode('');
+            return;
           }
-          setAuthChallenge({
-            token: result.challengeToken,
-            setup,
-            secret: enrollment.secret,
-            otpauthUrl: enrollment.otpauthUrl
-          });
-          setMfaCode('');
-          return;
+          if (result.user) {
+            onLogin(result.user as User, '', true);
+            setPassword('');
+            return;
+          }
+          toast('The server returned an incomplete sign-in response.', 'error');
+        } catch {
+          toast('Sign-in could not reach the server. Try again when the connection is restored.', 'error');
         }
-        if (result.user) {
-          onLogin(result.user as User, '', true);
-          setPassword('');
-          return;
-        }
-        toast('The server returned an incomplete sign-in response.', 'error');
-      } catch {
-        toast('Sign-in could not reach the server. Try again when the connection is restored.', 'error');
-      }
-      return;
-    }
-
-    const matchedUser = users.find(
-      u => u.username.toLowerCase() === username.trim().toLowerCase()
-    );
-
-    if (matchedUser) {
-      const lockout = getLockoutStatus(matchedUser);
-      if (lockout.locked) {
-        const minutes = Math.ceil(lockout.remainingMs / 60000);
-        toast(`Account temporarily locked. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, 'error');
         return;
       }
-    }
 
-    const passwordIsValid = matchedUser
-      ? await verifyPassword(password, matchedUser.passwordHash, matchedUser.password)
-      : false;
-    if (!matchedUser || !passwordIsValid) {
-      if (matchedUser && onLoginFailed) {
-        const nextState = registerFailedLogin(matchedUser);
-        onLoginFailed(matchedUser.id, nextState);
-        if (nextState.lockedUntil) {
+      const matchedUser = users.find(
+        u => u.username.toLowerCase() === username.trim().toLowerCase()
+      );
+
+      if (matchedUser) {
+        const lockout = getLockoutStatus(matchedUser);
+        if (lockout.locked) {
+          const minutes = Math.ceil(lockout.remainingMs / 60000);
+          toast(`Account temporarily locked. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, 'error');
+          return;
+        }
+      }
+
+      const passwordIsValid = matchedUser
+        ? await verifyPassword(password, matchedUser.passwordHash, matchedUser.password)
+        : false;
+      if (!matchedUser || !passwordIsValid) {
+        if (matchedUser && onLoginFailed) {
+          const nextState = registerFailedLogin(matchedUser);
+          onLoginFailed(matchedUser.id, nextState);
+          if (nextState.lockedUntil) {
+            toast(
+              `Too many failed attempts. Account locked for ${Math.ceil(LOCKOUT_DURATION_MS / 60000)} minutes.`,
+              'error'
+            );
+            return;
+          }
+          const remaining = MAX_LOGIN_ATTEMPTS - nextState.failedLoginAttempts;
           toast(
-            `Too many failed attempts. Account locked for ${Math.ceil(LOCKOUT_DURATION_MS / 60000)} minutes.`,
+            `Invalid credentials. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining before lockout.`,
             'error'
           );
           return;
         }
-        const remaining = MAX_LOGIN_ATTEMPTS - nextState.failedLoginAttempts;
+        toast('Invalid credentials.', 'error');
+        return;
+      }
+
+      if (!matchedUser.isApproved) {
         toast(
-          `Invalid credentials. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining before lockout.`,
-          'error'
+          `Your account is awaiting approval from ${resolvedPresidentName}.`,
+          'warning'
         );
         return;
       }
-      toast('Invalid credentials.', 'error');
-      return;
-    }
 
-    if (!matchedUser.isApproved) {
-      toast(
-        `Your account is awaiting approval from ${resolvedPresidentName}.`,
-        'warning'
-      );
-      return;
-    }
+      if (onLoginFailed && (matchedUser.failedLoginAttempts || matchedUser.lockedUntil)) {
+        onLoginFailed(matchedUser.id, { failedLoginAttempts: 0 });
+      }
 
-    if (onLoginFailed && (matchedUser.failedLoginAttempts || matchedUser.lockedUntil)) {
-      onLoginFailed(matchedUser.id, { failedLoginAttempts: 0 });
-    }
-
-    const isMfaEnforced = matchedUser.role?.toLowerCase() === 'president' || Boolean(matchedUser.mfaEnabled);
-    if (isMfaEnforced) {
-      const activeSecret = matchedUser.totpSecret;
-      if (!activeSecret) {
-        toast('Two-factor authentication is enforced for this account, but no authenticator has been enrolled yet. Connect to the internet once to complete 2FA setup.', 'error');
+      const isMfaEnforced = matchedUser.role?.toLowerCase() === 'president' || Boolean(matchedUser.mfaEnabled);
+      if (isMfaEnforced) {
+        const activeSecret = matchedUser.totpSecret;
+        if (!activeSecret) {
+          toast('Two-factor authentication is enforced for this account, but no authenticator has been enrolled yet. Connect to the internet once to complete 2FA setup.', 'error');
+          return;
+        }
+        setAuthChallenge({
+          token: `offline-${matchedUser.id}`,
+          setup: false,
+          secret: activeSecret,
+          otpauthUrl: getTotpUri(activeSecret, matchedUser.username, 'FAMS')
+        });
+        setPendingOfflineUser({ ...matchedUser, totpSecret: activeSecret, mfaEnabled: true });
+        setPendingOfflinePassword(password);
+        setMfaCode('');
         return;
       }
-      setAuthChallenge({
-        token: `offline-${matchedUser.id}`,
-        setup: false,
-        secret: activeSecret,
-        otpauthUrl: getTotpUri(activeSecret, matchedUser.username, 'FAMS')
-      });
-      setPendingOfflineUser({ ...matchedUser, totpSecret: activeSecret, mfaEnabled: true });
-      setPendingOfflinePassword(password);
-      setMfaCode('');
-      return;
-    }
 
-    onLogin(matchedUser, password);
-    toast(`Welcome back, ${matchedUser.name}!`, 'success');
+      onLogin(matchedUser, password);
+      toast(`Welcome back, ${matchedUser.name}!`, 'success');
+    } finally {
+      setIsSubmittingLogin(false);
+    }
   };
 
   const handleMfaSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (isSubmittingMfa) return;
     if (!authChallenge || !/^\d{6}$/.test(mfaCode)) {
       toast('Enter the current 6-digit authenticator code.', 'error');
       return;
     }
-    if (authChallenge.token.startsWith('offline-') && pendingOfflineUser) {
-      const secret = authChallenge.secret || pendingOfflineUser.totpSecret;
-      const isValid = await verifyTotpCode(secret, mfaCode);
-      if (!isValid) {
-        toast('Invalid 6-digit authenticator code. Check your authenticator app and try again.', 'error');
-        return;
-      }
-      const updatedUser: User = {
-        ...pendingOfflineUser,
-        totpSecret: secret,
-        mfaEnabled: true
-      };
-      onLogin(updatedUser, pendingOfflinePassword);
-      setAuthChallenge(null);
-      setPendingOfflineUser(null);
-      setPendingOfflinePassword('');
-      setMfaCode('');
-      setPassword('');
-      toast(`Welcome back, ${updatedUser.name}! Two-factor authentication verified.`, 'success');
-      return;
-    }
 
+    setIsSubmittingMfa(true);
     try {
-      const response = await fetch('/api/auth/mfa/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ challengeToken: authChallenge.token, totpCode: mfaCode })
-      });
-      const result = await response.json();
-      if (!response.ok || !result?.success || !result?.user) {
-        if (response.status === 401 && (result?.message?.toLowerCase().includes('expired') || result?.message?.toLowerCase().includes('challenge'))) {
-          setAuthChallenge(null);
-          setMfaCode('');
-          toast('Verification window expired or invalid. Please sign in again to receive a fresh verification challenge.', 'error');
+      if (authChallenge.token.startsWith('offline-') && pendingOfflineUser) {
+        const secret = authChallenge.secret || pendingOfflineUser.totpSecret;
+        const isValid = await verifyTotpCode(secret, mfaCode);
+        if (!isValid) {
+          toast('Invalid 6-digit authenticator code. Check your authenticator app and try again.', 'error');
           return;
         }
-        toast(result?.message || 'Authenticator code was rejected.', 'error');
+        const updatedUser: User = {
+          ...pendingOfflineUser,
+          totpSecret: secret,
+          mfaEnabled: true
+        };
+        onLogin(updatedUser, pendingOfflinePassword);
+        setAuthChallenge(null);
+        setPendingOfflineUser(null);
+        setPendingOfflinePassword('');
+        setMfaCode('');
+        setPassword('');
+        toast(`Welcome back, ${updatedUser.name}! Two-factor authentication verified.`, 'success');
         return;
       }
-      onLogin(result.user as User, '', true);
-      setAuthChallenge(null);
-      setMfaCode('');
-      setPassword('');
-    } catch {
-      toast('MFA verification could not reach the server.', 'error');
+
+      try {
+        const response = await fetch('/api/auth/mfa/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ challengeToken: authChallenge.token, totpCode: mfaCode })
+        });
+        const result = await response.json();
+        if (!response.ok || !result?.success || !result?.user) {
+          if (response.status === 401 && (result?.message?.toLowerCase().includes('expired') || result?.message?.toLowerCase().includes('challenge'))) {
+            setAuthChallenge(null);
+            setMfaCode('');
+            toast('Verification window expired or invalid. Please sign in again to receive a fresh verification challenge.', 'error');
+            return;
+          }
+          toast(result?.message || 'Authenticator code was rejected.', 'error');
+          return;
+        }
+        onLogin(result.user as User, '', true);
+        setAuthChallenge(null);
+        setMfaCode('');
+        setPassword('');
+      } catch {
+        toast('MFA verification could not reach the server.', 'error');
+      }
+    } finally {
+      setIsSubmittingMfa(false);
     }
   };
 
@@ -529,6 +549,27 @@ export default function AuthScreen({
                 </h2>
               </div>
             </div>
+
+            {(isSubmittingLogin || isSubmittingMfa || isSubmittingAdmin || isSubmittingRegister || isSubmittingReset) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-[#EAF4EC] px-3.5 py-2.5 text-xs font-bold text-[#1B4332] animate-fade-in"
+              >
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#1B4332]" aria-hidden="true" />
+                <span>
+                  {isSubmittingLogin
+                    ? 'Signing in and verifying your credentials…'
+                    : isSubmittingMfa
+                      ? (authChallenge?.setup ? 'Completing two-factor setup…' : 'Verifying authenticator code…')
+                      : isSubmittingAdmin
+                        ? 'Creating administrator account…'
+                        : isSubmittingRegister
+                          ? 'Submitting your farmer registration…'
+                          : 'Sending password reset request…'}
+                </span>
+              </div>
+            )}
 
             {showSelfRegister ? (
               <form onSubmit={handleSelfRegisterSubmit} autoComplete="off" className="space-y-3.5 animate-fade-in text-left max-h-[70vh] overflow-y-auto pr-1">
@@ -723,10 +764,14 @@ export default function AuthScreen({
                   <button
                     type="submit"
                     disabled={isSubmittingRegister}
-                    className="btn-bevel-forest py-2.5 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="btn-bevel-forest py-2.5 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                   >
-                    <UserPlus className="w-4 h-4 shrink-0" />
-                    <span>{isSubmittingRegister ? 'Submitting...' : 'Submit Registration'}</span>
+                    {isSubmittingRegister ? (
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <UserPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{isSubmittingRegister ? 'Submitting…' : 'Submit Registration'}</span>
                   </button>
                 </div>
               </form>
@@ -807,10 +852,14 @@ export default function AuthScreen({
                     <button
                       type="submit"
                       disabled={isSubmittingReset}
-                      className="btn-bevel-terracotta py-3 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      className="btn-bevel-terracotta py-3 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                     >
-                      <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>{isSubmittingReset ? 'Sending...' : 'Send Request'}</span>
+                      {isSubmittingReset ? (
+                        <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{isSubmittingReset ? 'Sending…' : 'Send Request'}</span>
                     </button>
                   </div>
                 </form>
@@ -858,22 +907,33 @@ export default function AuthScreen({
                     pattern="[0-9]{6}"
                     maxLength={6}
                     required
+                    disabled={isSubmittingMfa}
                     value={mfaCode}
                     onChange={event => setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className="form-input px-4 py-3 font-mono text-lg tracking-[0.3em]"
+                    className="form-input px-4 py-3 font-mono text-lg tracking-[0.3em] disabled:opacity-60"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
+                    disabled={isSubmittingMfa}
                     onClick={() => { setAuthChallenge(null); setMfaCode(''); }}
-                    className="btn-bevel-secondary py-3 px-4 rounded-xl text-sm font-extrabold cursor-pointer"
+                    className="btn-bevel-secondary py-3 px-4 rounded-xl text-sm font-extrabold cursor-pointer disabled:opacity-60"
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn-bevel-forest py-3 px-4 rounded-xl text-sm font-extrabold cursor-pointer">
-                    {authChallenge.setup ? 'Enable & Continue' : 'Verify & Sign In'}
+                  <button
+                    type="submit"
+                    disabled={isSubmittingMfa}
+                    className="btn-bevel-forest py-3 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    {isSubmittingMfa && <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />}
+                    <span>
+                      {isSubmittingMfa
+                        ? (authChallenge.setup ? 'Enabling…' : 'Verifying…')
+                        : (authChallenge.setup ? 'Enable & Continue' : 'Verify & Sign In')}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -895,9 +955,10 @@ export default function AuthScreen({
                         type="text"
                         autoComplete="username"
                         required
+                        disabled={isSubmittingLogin}
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
-                        className="form-input pl-10 pr-4 py-3 text-base font-semibold"
+                        className="form-input pl-10 pr-4 py-3 text-base font-semibold disabled:opacity-60"
                       />
                     </div>
                   </div>
@@ -927,14 +988,16 @@ export default function AuthScreen({
                         autoComplete="current-password"
                         required
                         value={password}
+                        disabled={isSubmittingLogin}
                         onChange={(e) => setPassword(e.target.value)}
-                        className="form-input pl-10 pr-12 py-3 text-base font-semibold"
+                        className="form-input pl-10 pr-12 py-3 text-base font-semibold disabled:opacity-60"
                       />
                       <button
                         type="button"
+                        disabled={isSubmittingLogin}
                         onClick={() => setShowPassword(prev => !prev)}
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-10 min-h-10 flex items-center justify-center rounded-lg text-[#455C50] hover:text-[#1B4332] cursor-pointer"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-10 min-h-10 flex items-center justify-center rounded-lg text-[#455C50] hover:text-[#1B4332] cursor-pointer disabled:opacity-60"
                       >
                         {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                       </button>
@@ -943,10 +1006,21 @@ export default function AuthScreen({
 
                   <button
                     type="submit"
-                    className="btn-bevel-forest w-full py-3.5 rounded-xl font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer mt-2"
+                    disabled={isSubmittingLogin}
+                    aria-busy={isSubmittingLogin}
+                    className="btn-bevel-forest w-full py-3.5 rounded-xl font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-70 disabled:cursor-wait"
                   >
-                    <span>Log In</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    {isSubmittingLogin ? (
+                      <>
+                        <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                        <span>Signing in…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Log In</span>
+                        <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      </>
+                    )}
                   </button>
 
                   {!hasPresidentAccount && (
@@ -1082,16 +1156,19 @@ export default function AuthScreen({
                     <div className="flex justify-end gap-2 pt-1">
                       <button
                         type="button"
+                        disabled={isSubmittingAdmin}
                         onClick={() => setShowAdminSetup(false)}
-                        className="btn-bevel-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                        className="btn-bevel-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-60"
                       >
                         Cancel
                       </button>
                       <button
                         type="submit"
-                        className="btn-bevel-forest px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer"
+                        disabled={isSubmittingAdmin}
+                        className="btn-bevel-forest px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                       >
-                        Create Admin & Sign In
+                        {isSubmittingAdmin && <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden="true" />}
+                        <span>{isSubmittingAdmin ? 'Creating Admin…' : 'Create Admin & Sign In'}</span>
                       </button>
                     </div>
                   </form>

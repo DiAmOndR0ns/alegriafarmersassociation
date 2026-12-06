@@ -75,7 +75,7 @@ import {
 import {
   Building, ShieldCheck, Megaphone, Users, Coins,
   Layers, CheckCircle, AlertTriangle, HelpCircle, ArrowRight, LogOut, Briefcase, FileText, ShoppingBag,
-  ChevronLeft, ChevronRight, Database
+  ChevronLeft, ChevronRight, Database, Loader2
 } from 'lucide-react';
 
 export function mergeSyncRecordsById<T extends { id: string }>(
@@ -398,6 +398,7 @@ export default function App() {
     currentRole === 'Treasurer' ||
     currentRole === 'Assistant_Treasurer';
   const [isHydrating, setIsHydrating] = useState(true);
+  const [isLoadingPostLogin, setIsLoadingPostLogin] = useState(false);
   const [hasPendingCloudSync, setHasPendingCloudSync] = useState(false);
 
   // Ref to prevent overlapping push requests and track synchronization status
@@ -5228,6 +5229,7 @@ export default function App() {
   // USER AUTHENTICATION & MANAGEMENT ACTIONS
   const refreshCloudDataAfterLogin = async () => {
     const loginPullEpoch = localMutationEpochRef.current;
+    setIsLoadingPostLogin(true);
     try {
       const response = await fetch('/api/sync/pull', { credentials: 'same-origin' });
       const text = await response.text();
@@ -5371,6 +5373,8 @@ export default function App() {
     } catch (error) {
       console.warn('[Cloud DB Pull After Login]:', error);
       showToastMessage('Could not refresh database records after login. Showing locally saved data.', 'warning');
+    } finally {
+      setIsLoadingPostLogin(false);
     }
   };
 
@@ -6659,7 +6663,17 @@ export default function App() {
           })()}
         </Suspense>
         <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6">
-          <Suspense fallback={<DashboardSkeleton variant="member" />}>
+          {isLoadingPostLogin && activeMembers.length === 0 && activeTransactions.length === 0 ? (
+            <DashboardSkeleton variant="member" />
+          ) : (
+            <>
+              {isLoadingPostLogin && (
+                <div role="status" aria-live="polite" className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-[#EAF4EC] px-3.5 py-2 text-xs font-bold text-[#1B4332]">
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                  <span>Loading latest association records from database…</span>
+                </div>
+              )}
+              <Suspense fallback={<DashboardSkeleton variant="member" />}>
             <MemberDashboard
               currentUser={currentUser}
               onUpdateProfile={handleUpdateProfile}
@@ -6681,7 +6695,9 @@ export default function App() {
                 activeTransactions.filter(tx => tx.auditedStatus === 'Audited' && tx.presidentApprovalStatus === 'Approved').length
               }
             />
-          </Suspense>
+              </Suspense>
+            </>
+          )}
         </main>
 
         {showApprovedLedgerModal && (
@@ -6939,7 +6955,17 @@ export default function App() {
             </div>
           </nav>
 
-          <Suspense fallback={<DashboardSkeleton variant="officer" />}>
+          {isLoadingPostLogin && activeMembers.length === 0 && activeTransactions.length === 0 ? (
+            <DashboardSkeleton variant="officer" />
+          ) : (
+            <>
+              {isLoadingPostLogin && (
+                <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-[#EAF4EC] px-3.5 py-2 text-xs font-bold text-[#1B4332]">
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                  <span>Loading latest association records from database…</span>
+                </div>
+              )}
+              <Suspense fallback={<DashboardSkeleton variant="officer" />}>
             {officerTab === 'tasks' && (
               /* ACTIVE VIEW WRAPPER */
               <div id="officer-dashboard-window" className="dim-card p-3.5 sm:p-5 lg:p-6 rounded-3xl text-[#163327]">
@@ -7321,6 +7347,8 @@ export default function App() {
               />
             </div>
           </Suspense>
+            </>
+          )}
 
         </div>
       </main>
