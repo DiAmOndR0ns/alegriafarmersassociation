@@ -2098,6 +2098,8 @@ export default function SecretaryView({
         onClose={() => setSelectedMemberForBadge(null)}
         member={selectedMemberForBadge}
         allMembers={members}
+        users={users}
+        membershipYear={membershipYear}
       />
 
       {/* CREDENTIAL HANDOUT SLIP MODAL (Issued after member enrollment) */}

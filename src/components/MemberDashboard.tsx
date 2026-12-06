@@ -20,6 +20,12 @@ import {
 import AnnouncementDashboard from './AnnouncementDashboard';
 import LivestockMonitor from './LivestockMonitor';
 import AffiliationManager from './AffiliationManager';
+import {
+  buildMemberIdPrintHtml,
+  OfficialIdMemberData,
+  OfficialMemberIdCardPair
+} from './OfficialMemberIdCard';
+import { openPrintDocument } from '../utils/htmlEscape';
 import { getPublishedProducts } from './GuestPortal';
 import {
   EGG_SIZES,
@@ -172,6 +178,43 @@ export default function MemberDashboard({
   const assignedId = myRosterRecord?.memberIdNumber || currentUser.memberIdNumber || myPayment?.memberIdNumber;
   const hasOfficialMemberId = duesSettled && hasAssignedMemberId(assignedId);
   const memberCode = hasOfficialMemberId ? assignedId! : PENDING_MEMBER_ID_LABEL;
+
+  const officialIdMember: OfficialIdMemberData = {
+    id: myRosterRecord?.id || currentUser.id,
+    name: currentUser.name,
+    memberIdNumber: hasOfficialMemberId ? assignedId : undefined,
+    roleLabel:
+      currentUser.role === 'Member'
+        ? 'REGULAR MEMBER'
+        : `MEMBER / ${currentUser.role.replace(/_/g, ' ').toUpperCase()}`,
+    farmLocation: currentUser.farmLocation || myRosterRecord?.farmLocation,
+    contactNumber: currentUser.contactNumber || myRosterRecord?.contactNumber,
+    primaryCrops:
+      Array.isArray(currentUser.primaryCrops) && currentUser.primaryCrops.length > 0
+        ? currentUser.primaryCrops
+        : myRosterRecord?.primaryCrops,
+    isRsbsaRegistered: Boolean(currentUser.isRsbsaRegistered ?? myRosterRecord?.isRsbsaRegistered),
+    rsbsaNumber: currentUser.rsbsaNumber || myRosterRecord?.rsbsaNumber,
+    affiliations:
+      Array.isArray(currentUser.affiliations) && currentUser.affiliations.length > 0
+        ? currentUser.affiliations
+        : myRosterRecord?.affiliations,
+    avatarUrl: currentUser.avatarUrl || myRosterRecord?.avatarUrl,
+    joinedDate: currentUser.joinedDate || myRosterRecord?.joinedDate,
+    status: currentUser.status || myRosterRecord?.status || 'Active',
+  };
+
+  const handlePrintIdOnly = () => {
+    openPrintDocument(
+      buildMemberIdPrintHtml({
+        members: [officialIdMember],
+        users,
+        membershipYear: currentMembershipYear,
+        duesAmount,
+      }),
+      { waitForImages: true }
+    );
+  };
 
   // Form submit handler
   const handleSaveProfile = (e: React.FormEvent) => {
@@ -736,101 +779,39 @@ export default function MemberDashboard({
                   </h3>
                 </div>
 
-                <button
-                  onClick={handlePrintCredentials}
-                  className="flex items-center gap-1.5 px-4.5 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl shadow-md transition-all cursor-pointer shrink-0"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print Documents</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handlePrintIdOnly}
+                    className="flex items-center gap-1.5 px-3.5 py-2.5 bg-[#FAF8F5] hover:bg-[#EAF4EC] text-[#1B4332] border border-[#1B4332]/30 text-xs font-extrabold rounded-xl transition-all cursor-pointer"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Print ID Badge</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrintCredentials}
+                    className="flex items-center gap-1.5 px-4.5 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl shadow-md transition-all cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Documents</span>
+                  </button>
+                </div>
               </div>
 
               {/* PREVIEW CONTAINER WINDOW (Tailored to warm earth tones) */}
               <div className="bg-[#FAF8F5] border border-[#E9E4D9] p-4 rounded-2xl grid grid-cols-1 xl:grid-cols-12 gap-4 select-none">
 
                 <div className="xl:col-span-7 space-y-2 text-left">
-                  <span className="text-[9px] font-black text-[#85947E] uppercase tracking-wider block">ID Card Preview:</span>
+                  <span className="text-[9px] font-black text-[#85947E] uppercase tracking-wider block">ID Card Preview (Front &amp; Back):</span>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-
-                    {/* FRONT OF THE ID CARD */}
-                    <div className="bg-gradient-to-br from-[#1B4332] via-[#24543F] to-[#143326] border-2 border-[#D8F3DC]/30 rounded-2xl p-4 relative overflow-hidden h-[54mm] flex flex-col justify-between shadow-md text-white">
-                      {/* Background seal */}
-                      <div className="absolute -right-6 -bottom-6 text-white/5 rotate-12">
-                        <Sprout className="w-24 h-24" />
-                      </div>
-
-                      <div className="flex items-start justify-between border-b border-white/10 pb-1.5 relative z-10">
-                        <div className="flex items-center gap-1">
-                          <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-4.5 h-4.5 object-cover rounded-sm shrink-0" />
-                          <div>
-                            <span className="text-[7px] font-black uppercase text-white block tracking-wider leading-none">Alegria Farmers</span>
-                            <span className="text-[6px] text-[#B7E4C7] font-bold uppercase block leading-none">Association (AFA)</span>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <span className="text-[5px] text-white/60 uppercase font-bold block leading-none">Tuburan, Cebu</span>
-                          <span className="text-[5.5px] text-[#D8F3DC] font-black uppercase block leading-none">
-                            {currentUser.role === 'Member' ? 'REGULAR MEMBER' : `MEMBER / ${currentUser.role.replace('_', ' ').toUpperCase()}`}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex gap-3 my-2 items-center relative z-10">
-                        <div className="w-12 h-12 rounded-lg bg-black/25 border border-white/20 overflow-hidden flex items-center justify-center shrink-0">
-                          {currentUser.avatarUrl ? (
-                            <img src={currentUser.avatarUrl} alt="avatar" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                          ) : (
-                            <UserIcon className="w-5 h-5 text-white/40" />
-                          )}
-                        </div>
-                        <div className="text-left space-y-0.5 truncate">
-                          <div className="text-[10px] font-black uppercase text-white tracking-wide truncate">{currentUser.name}</div>
-                          <div className="text-[7px] font-bold text-[#B7E4C7] font-sans flex items-center gap-0.5">
-                            <MapPin className="w-2 h-2" />
-                            <span>{currentUser.farmLocation}</span>
-                          </div>
-                          <div className="text-[6px] text-white/70">
-                            Primary Crop: <strong className="text-white font-black">{currentUser.primaryCrops && currentUser.primaryCrops[0] || 'Vegetables'}</strong>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex justify-between items-center border-t border-white/10 pt-1.5 text-[6px] relative z-10">
-                        <div>
-                          <span className="text-white/40 block">MEMBER ID:</span>
-                          <span className="font-mono font-bold text-[#D8F3DC] text-[7px]">{memberCode}</span>
-                        </div>
-                        <div className="bg-[#E65100] text-white font-black px-1.5 py-0.5 rounded text-[5.5px] uppercase tracking-wider">
-                          DOLE ROSTER: {currentMembershipYear} (JAN 31 CUTOFF)
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* BACK OF THE ID CARD */}
-                    <div className="bg-white border border-[#E9E4D9] rounded-2xl p-4 flex flex-col justify-between h-[54mm] text-[6px] leading-relaxed text-[#5D6B54] shadow-md text-left">
-                      <div className="space-y-1">
-                        <p className="font-black text-[#1B4332] border-b border-[#F0EBE1] pb-1 text-[7px] uppercase tracking-wider">Terms &amp; Guidelines</p>
-                        <p>1. This ID certifies that the holder is a registered farmer member of Brgy. Alegria, Tuburan, Cebu.</p>
-                        <p>2. Annual dues of PHP {duesAmount.toLocaleString()} (PHP {ANNUAL_MEMBERSHIP_FEE} membership + PHP {ANNUAL_SINKING_FUND} sinking fund) must be paid before January 31 to be included in the Official Roster submitted to DOLE.</p>
-                        <p>3. This ID is non-transferable and may not be lent to others or misused.</p>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-4 text-center mt-2 pt-1.5 border-t border-[#F0EBE1] text-[5.5px]">
-                        <div className="space-y-0.5">
-                          <div className="border-b border-[#D5CFC1] mx-auto w-3/4" />
-                          <span className="text-[#2D3A22] font-extrabold block">{resolveOfficerName(users, 'President')}</span>
-                          <span className="text-[#1B4332] uppercase font-black block">President</span>
-                        </div>
-                        <div className="space-y-0.5">
-                          <div className="border-b border-[#D5CFC1] mx-auto w-3/4" />
-                          <span className="text-[#2D3A22] font-extrabold block">{resolveOfficerName(users, 'Treasurer')}</span>
-                          <span className="text-[#1B4332] uppercase font-black block">Treasurer</span>
-                        </div>
-                      </div>
-                    </div>
-
-                  </div>
+                  <OfficialMemberIdCardPair
+                    member={officialIdMember}
+                    users={users}
+                    membershipYear={currentMembershipYear}
+                    duesAmount={duesAmount}
+                    variant="preview"
+                  />
                 </div>
 
                 {/* CERTIFICATE PREVIEW STATEMENT */}
@@ -841,7 +822,7 @@ export default function MemberDashboard({
                         <Landmark className="w-5 h-5 text-[#1B4332] mx-auto stroke-[1.5]" />
                         <div>
                           <h4 className="text-[11px] font-black tracking-wide uppercase text-[#1B4332] font-sans leading-none">Alegria Farmers Association</h4>
-                          <p className="text-[5px] tracking-wider uppercase font-sans text-slate-500 mt-0.5">Tuburan, Cebu • Giumo 2024</p>
+                          <p className="text-[5px] tracking-wider uppercase font-sans text-slate-500 mt-0.5">Tuburan, Cebu • Est. 2024</p>
                         </div>
 
                         <h5 className="text-[9px] uppercase font-bold text-[#E65100] underline font-sans leading-none pt-1">Certificate of Good Standing</h5>
@@ -1228,88 +1209,13 @@ export default function MemberDashboard({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-[10mm] max-w-[176mm] mx-auto">
-
-          {/* FRONT */}
-          <div
-            className="border-2 border-emerald-800 bg-white p-4 h-[56mm] flex flex-col justify-between font-sans relative overflow-hidden text-slate-900 rounded-lg shadow-sm"
-            style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
-          >
-            <div className="flex items-start justify-between border-b border-emerald-800 pb-1.5">
-              <div className="flex items-center gap-1">
-                <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-5 h-5 object-cover rounded-sm border border-emerald-800/20 shrink-0" />
-                <div>
-                  <h4 className="text-[8px] font-black uppercase text-emerald-800 leading-none">Alegria Farmers</h4>
-                  <span className="text-[6.5px] text-slate-600 block leading-none">Association (AFA)</span>
-                </div>
-              </div>
-              <div className="text-right text-[5px] text-slate-500 leading-tight">
-                <p className="uppercase font-bold">Province of Cebu</p>
-                <p className="text-emerald-800 font-extrabold uppercase">Tuburan</p>
-              </div>
-            </div>
-
-            <div className="flex gap-3 my-2 items-center">
-              <div className="w-16 h-16 rounded bg-slate-100 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0">
-                {currentUser.avatarUrl ? (
-                  <img src={currentUser.avatarUrl} alt="avatar" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                ) : (
-                  <span className="text-[8px] text-slate-400 font-bold uppercase">Farmer</span>
-                )}
-              </div>
-              <div className="text-left space-y-0.5">
-                <h5 className="text-[11px] font-black uppercase text-black leading-none">{currentUser.name}</h5>
-                <p className="text-[8px] text-slate-600 flex items-center gap-0.5">
-                  <MapPin className="w-2 h-2 text-emerald-700" />
-                  {currentUser.farmLocation?.trim() || 'Barangay Alegria'}
-                </p>
-                <p className="text-[7px] text-slate-500">
-                  Crops: {currentUser.primaryCrops?.join(', ') || 'Vegetables'}
-                </p>
-                <p className="text-[7px] text-slate-500">
-                  Status: {currentUser.status || 'Active Member'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex justify-between items-end border-t border-slate-300 pt-1.5 text-[7px] text-slate-600">
-              <div>
-                <span className="text-slate-400 block text-[6px]">MEMBER ID CODE:</span>
-                <strong className="font-mono text-black">{memberCode}</strong>
-              </div>
-              <div className="bg-emerald-800 text-white font-bold px-1 py-0.5 text-[6.5px] rounded">
-                DOLE ROSTER: {currentMembershipYear}
-              </div>
-            </div>
-          </div>
-
-          {/* BACK */}
-          <div
-            className="border-2 border-slate-400 bg-white p-4 h-[56mm] flex flex-col justify-between font-sans text-slate-700 text-[7px] leading-relaxed rounded-lg shadow-sm"
-            style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
-          >
-            <div className="space-y-1">
-              <h5 className="font-bold text-black border-b border-slate-300 pb-1 text-[8px]">TERMS OF MEMBERSHIP</h5>
-              <p>1. Certified active registered farmer in Barangay Alegria, Tuburan, Cebu.</p>
-              <p>2. Annual dues of PHP {duesAmount.toLocaleString()}.00 (PHP {ANNUAL_MEMBERSHIP_FEE} membership + PHP {ANNUAL_SINKING_FUND} sinking fund) must be paid before January 31 to be included in the Official Roster of Members submitted to DOLE.</p>
-              <p>3. This card guarantees registered status for claim of local subsidies.</p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-center mt-3 pt-2 border-t border-slate-200 text-[6px]">
-              <div className="space-y-0.5">
-                <div className="border-b border-slate-300 mx-auto w-16" />
-                <span className="text-slate-900 block font-bold">{resolveOfficerName(users, 'President')}</span>
-                <span className="text-emerald-800 uppercase block font-semibold">President</span>
-              </div>
-              <div className="space-y-0.5">
-                <div className="border-b border-slate-300 mx-auto w-16" />
-                <span className="text-slate-900 block font-bold">{resolveOfficerName(users, 'Treasurer')}</span>
-                <span className="text-emerald-800 uppercase block font-semibold">Treasurer</span>
-              </div>
-            </div>
-          </div>
-
-          </div>
+          <OfficialMemberIdCardPair
+            member={officialIdMember}
+            users={users}
+            membershipYear={currentMembershipYear}
+            duesAmount={duesAmount}
+            variant="print"
+          />
         </div>
 
       </div>
