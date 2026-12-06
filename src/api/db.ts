@@ -1125,7 +1125,7 @@ const NORMALIZED_SCHEMA_STATEMENTS: readonly string[] = [
    END $$;`
 ];
 
-export const CURRENT_SCHEMA_VERSION = '2026-12-04-security-hardening-v8';
+export const CURRENT_SCHEMA_VERSION = '2026-12-06-archive-columns-v9';
 const SCHEMA_INIT_LOCK_KEY = 'afa_fams_schema_init_v1';
 
 function joinSqlBatch(statements: readonly string[]): string {
@@ -2528,6 +2528,9 @@ async function initDatabaseSchemaOnClient(
   // 16. 3NF Normalized Lookup Tables, Child Tables, Foreign Keys, Backfills & Derived Views
   if (options.includeNormalized !== false) {
     for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
+      await client.query(stmt);
+    }
+    for (const stmt of ARCHIVE_COLUMN_MIGRATIONS) {
       await client.query(stmt);
     }
   }
