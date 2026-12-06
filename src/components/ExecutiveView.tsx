@@ -1438,13 +1438,6 @@ export default function ExecutiveView({
                                   </span>
                                 </div>
                                 {activeSecret ? (
-                                  <div className="p-3 bg-white border border-[#D5CFC1] rounded-xl text-[11px] space-y-1.5">
-                                    <span className="text-[10px] font-bold uppercase text-[#4A5F57] block">Authenticator Secret Key (TOTP):</span>
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono font-black text-[#1B4332] text-xs sm:text-sm select-all break-all bg-[#FAF8F5] px-2 py-1 rounded border border-[#D8E7D9]">
-                                        {activeSecret}
-                                      </span>
-                                    </div>
                                     <p className="text-[10px] text-slate-500">
                                       Scan or enter this key into your Google Authenticator, Microsoft Authenticator, or 2FA app to generate the 6-digit login codes.
                                     </p>
