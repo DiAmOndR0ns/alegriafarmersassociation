@@ -77,7 +77,7 @@ export function OfficialMemberIdCardPair({
       className={
         isPrint
           ? 'grid grid-cols-2 gap-[8mm] max-w-[184mm] mx-auto'
-          : 'grid grid-cols-1 md:grid-cols-2 gap-4'
+          : 'grid grid-cols-[repeat(auto-fit,minmax(270px,1fr))] gap-4'
       }
       style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
     >
@@ -135,9 +135,9 @@ export function OfficialMemberIdCardPair({
               {member.name}
             </div>
 
-            <div className="text-[8.5px] leading-tight">
-              <span className="text-[7px] font-bold uppercase text-[#5A6B62] mr-1">Member ID:</span>
-              <span className="font-mono font-black text-[#1B4332]">{memberCode}</span>
+            <div className="text-[8.5px] leading-tight flex flex-wrap items-baseline gap-x-1">
+              <span className="text-[7px] font-bold uppercase text-[#5A6B62] whitespace-nowrap">Member ID:</span>
+              <span className="font-mono font-black text-[#1B4332] whitespace-nowrap">{memberCode}</span>
             </div>
 
             <div className="text-[8.5px] leading-tight flex items-center gap-1 text-[#222]">
@@ -195,11 +195,11 @@ export function OfficialMemberIdCardPair({
         style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}
       >
         {/* Top Bar */}
-        <div className="bg-[#1B4332] text-white px-3 py-1.5 border-b-2 border-[#D8F3DC] flex items-center justify-between">
-          <span className="text-[8.5px] font-black uppercase tracking-wider text-white">
+        <div className="bg-[#1B4332] text-white px-3 py-1.5 border-b-2 border-[#D8F3DC] flex items-center justify-between gap-2">
+          <span className="text-[8.5px] font-black uppercase tracking-wider text-white truncate">
             Terms of Membership
           </span>
-          <span className="text-[7px] font-bold text-[#D8F3DC] uppercase">
+          <span className="text-[7px] font-bold text-[#D8F3DC] uppercase shrink-0">
             AFA Official Credential
           </span>
         </div>

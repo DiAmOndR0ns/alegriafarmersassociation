@@ -81,8 +81,7 @@ const CROPS_AND_LIVESTOCK = [
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80', // Female Farmer
   'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80', // Male Farmer
-  'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?auto=format&fit=crop&w=150&q=80', // Elder Farmer
-  'https://images.unsplash.com/photo-1628157582853-a796fa650a6a?auto=format&fit=crop&w=150&q=80'  // Young Farmer
+  'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?auto=format&fit=crop&w=150&q=80'  // Elder Farmer
 ];
 
 export default function MemberDashboard({
@@ -523,7 +522,16 @@ export default function MemberDashboard({
                           className={`w-8 h-8 rounded-lg overflow-hidden border transition-all cursor-pointer ${currentUser.avatarUrl === url ? 'border-[#1B4332] scale-105 shadow-sm' : 'border-[#D5CFC1] hover:border-[#85947E]'
                             }`}
                         >
-                          <img src={url} alt="preset" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                          <img
+                            src={url}
+                            alt={`Preset avatar ${i + 1}`}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              const btn = e.currentTarget.parentElement;
+                              if (btn) btn.style.display = 'none';
+                            }}
+                          />
                         </button>
                       ))}
                     </div>
@@ -800,9 +808,9 @@ export default function MemberDashboard({
               </div>
 
               {/* PREVIEW CONTAINER WINDOW (Tailored to warm earth tones) */}
-              <div className="bg-[#FAF8F5] border border-[#E9E4D9] p-4 rounded-2xl grid grid-cols-1 xl:grid-cols-12 gap-4 select-none">
+              <div className="bg-[#FAF8F5] border border-[#E9E4D9] p-4 rounded-2xl space-y-5 select-none">
 
-                <div className="xl:col-span-7 space-y-2 text-left">
+                <div className="space-y-2 text-left">
                   <span className="text-[9px] font-black text-[#85947E] uppercase tracking-wider block">ID Card Preview (Front &amp; Back):</span>
 
                   <OfficialMemberIdCardPair
@@ -815,9 +823,10 @@ export default function MemberDashboard({
                 </div>
 
                 {/* CERTIFICATE PREVIEW STATEMENT */}
-                <div className="xl:col-span-5 text-left border-t xl:border-t-0 xl:border-l border-[#E9E4D9] pt-4 xl:pt-0 xl:pl-4">
-                  <div className="mb-2"><span className="text-[9px] font-black text-[#4A5F57] uppercase tracking-wider">Certificate Preview</span></div><div className="overflow-auto max-h-[50vh]">
-                    <div className="bg-white text-slate-900 p-4 rounded-2xl border border-[#D5CFC1] text-center font-serif text-[10px] leading-relaxed relative shadow-sm">
+                <div className="text-left border-t border-[#E9E4D9] pt-4">
+                  <div className="mb-2"><span className="text-[9px] font-black text-[#4A5F57] uppercase tracking-wider">Certificate Preview</span></div>
+                  <div className="overflow-auto max-h-[50vh]">
+                    <div className="bg-white text-slate-900 p-4 sm:p-5 rounded-2xl border border-[#D5CFC1] text-center font-serif text-[10px] leading-relaxed relative shadow-sm max-w-xl mx-auto">
                       <div className="border-2 border-double border-[#1B4332] p-3 space-y-2">
                         <Landmark className="w-5 h-5 text-[#1B4332] mx-auto stroke-[1.5]" />
                         <div>
