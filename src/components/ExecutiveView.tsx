@@ -196,7 +196,11 @@ export default function ExecutiveView({
   const [requiresAdminTotp, setRequiresAdminTotp] = useState(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminTotpCode, setAdminTotpCode] = useState('');
+  const ADMIN_DESK_IDLE_LOCK_MS = 15 * 60 * 1000;
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [adminUnlockExpiresAt, setAdminUnlockExpiresAt] = useState<number | null>(null);
+  const [adminLockRemainingMin, setAdminLockRemainingMin] = useState<number>(15);
+  const lastAdminActivityTouchRef = React.useRef<number>(0);
   const adminTasksTriggerRef = React.useRef<HTMLButtonElement>(null);
   const adminTasksCloseRef = React.useRef<HTMLButtonElement>(null);
   const adminPasswordInputRef = React.useRef<HTMLInputElement>(null);
@@ -254,9 +258,64 @@ export default function ExecutiveView({
     }
   };
 
+  const lockAdminDesk = () => {
+    setIsAdminUnlocked(false);
+    setAdminUnlockExpiresAt(null);
+    setRequiresAdminTotp(false);
+    setAdminPasswordInput('');
+    setAdminTotpCode('');
+    setAdminGateError('');
+    setShowAddOfficerForm(false);
+  };
+
+  const touchAdminUnlock = () => {
+    if (!isAdminUnlocked) return;
+    const now = Date.now();
+    if (adminUnlockExpiresAt && now >= adminUnlockExpiresAt) {
+      lockAdminDesk();
+      return;
+    }
+    // Throttle state updates to at most once every 15 seconds while sliding the 15-minute window
+    if (now - lastAdminActivityTouchRef.current >= 15000) {
+      lastAdminActivityTouchRef.current = now;
+      setAdminUnlockExpiresAt(now + ADMIN_DESK_IDLE_LOCK_MS);
+      setAdminLockRemainingMin(15);
+    }
+  };
+
+  // Automatically re-lock when the signed-in user or role changes (e.g. logout/switch).
+  useEffect(() => {
+    lockAdminDesk();
+  }, [currentUserId, currentRole]);
+
+  // Enforce the 15-minute inactivity auto-lock and keep the countdown label updated.
+  useEffect(() => {
+    if (!isAdminUnlocked || !adminUnlockExpiresAt) return;
+    const remainingMs = adminUnlockExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      lockAdminDesk();
+      return;
+    }
+    setAdminLockRemainingMin(Math.max(1, Math.ceil(remainingMs / 60000)));
+    const lockTimer = window.setTimeout(() => {
+      lockAdminDesk();
+    }, remainingMs);
+    const tickInterval = window.setInterval(() => {
+      const left = adminUnlockExpiresAt - Date.now();
+      if (left <= 0) {
+        lockAdminDesk();
+      } else {
+        setAdminLockRemainingMin(Math.max(1, Math.ceil(left / 60000)));
+      }
+    }, 30000);
+    return () => {
+      window.clearTimeout(lockTimer);
+      window.clearInterval(tickInterval);
+    };
+  }, [isAdminUnlocked, adminUnlockExpiresAt]);
+
   const closeAdminTasks = () => {
     setShowAdminTasksModal(false);
-    setIsAdminUnlocked(false);
     setRequiresAdminTotp(false);
     setAdminPasswordInput('');
     setAdminTotpCode('');
@@ -278,7 +337,11 @@ export default function ExecutiveView({
         setRequiresAdminTotp(true);
         setAdminGateError('Enter the current code from your authenticator app.');
       } else if (result === 'verified') {
+        const now = Date.now();
+        lastAdminActivityTouchRef.current = now;
         setIsAdminUnlocked(true);
+        setAdminUnlockExpiresAt(now + ADMIN_DESK_IDLE_LOCK_MS);
+        setAdminLockRemainingMin(15);
         setAdminPasswordInput('');
         setAdminTotpCode('');
         setRequiresAdminTotp(false);
@@ -852,17 +915,36 @@ export default function ExecutiveView({
             id="executive-admin-tasks-btn"
             type="button"
             onClick={() => {
-              setIsAdminUnlocked(false);
+              const now = Date.now();
+              if (isAdminUnlocked && adminUnlockExpiresAt && now < adminUnlockExpiresAt) {
+                lastAdminActivityTouchRef.current = now;
+                setAdminUnlockExpiresAt(now + ADMIN_DESK_IDLE_LOCK_MS);
+                setAdminLockRemainingMin(15);
+              } else if (isAdminUnlocked) {
+                lockAdminDesk();
+              }
               setRequiresAdminTotp(false);
               setAdminPasswordInput('');
               setAdminTotpCode('');
               setAdminGateError('');
               setShowAdminTasksModal(true);
             }}
+            title={
+              isAdminUnlocked
+                ? `Admin Desk unlocked (auto-locks in ${adminLockRemainingMin}m of inactivity)`
+                : 'Open Admin Tasks'
+            }
             className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-black bg-[#1B4332] hover:bg-[#2D6A4F] text-white border border-[#52B788] rounded-2xl shadow-sm transition-all cursor-pointer uppercase tracking-wider min-w-0"
           >
             <ShieldAlert className="w-4 h-4 text-[#D8F3DC] shrink-0" />
             <span className="truncate">Admin Tasks</span>
+            {isAdminUnlocked && (
+              <span
+                className="w-2 h-2 rounded-full bg-emerald-400 shrink-0"
+                title={`Unlocked • Auto-locks in ${adminLockRemainingMin}m`}
+                aria-label="Admin Desk unlocked"
+              />
+            )}
             {currentRole === 'President' && delegationRequests.some(r => r.status === 'Pending') && (
               <span className="ml-0.5 inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-amber-400 text-[#1B4332] text-[10px] font-black leading-none shrink-0">
                 {delegationRequests.filter(r => r.status === 'Pending').length}
@@ -1315,7 +1397,11 @@ export default function ExecutiveView({
             aria-modal="true"
             aria-labelledby="admin-tasks-modal-title"
             className="w-full max-w-6xl max-h-[94vh] bg-[#F7F4EF] rounded-3xl shadow-2xl overflow-hidden flex flex-col"
-            onClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              touchAdminUnlock();
+            }}
+            onKeyDown={() => touchAdminUnlock()}
           >
             <div className="shrink-0 bg-[#1B4332] text-white p-4 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -1384,14 +1470,22 @@ export default function ExecutiveView({
                     </div>
                     <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
                       {isAdminUnlocked ? (
-                        <button
-                          type="button"
-                          onClick={() => setIsAdminUnlocked(false)}
-                          className="px-3 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
-                        >
-                          <Lock className="w-3.5 h-3.5 text-amber-700" />
-                          <span>Lock Admin Desk</span>
-                        </button>
+                        <>
+                          <span
+                            className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full text-[11px] font-bold"
+                            title="Closing this dialog keeps the Admin Desk unlocked until you lock it or 15 minutes of inactivity pass"
+                          >
+                            Auto-locks in {adminLockRemainingMin}m
+                          </span>
+                          <button
+                            type="button"
+                            onClick={lockAdminDesk}
+                            className="px-3 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-amber-700" />
+                            <span>Lock Admin Desk</span>
+                          </button>
+                        </>
                       ) : null}
 
                       {isAdminUnlocked && canAppointOfficers && onAddOfficer && (
