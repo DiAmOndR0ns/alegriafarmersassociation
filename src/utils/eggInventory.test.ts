@@ -281,16 +281,25 @@ describe('computeEggCollectionAnalytics', () => {
     expect(dec6Verified?.pendingCount).toBe(0);
   });
 
-  it('filters daily harvest history by rangeDays relative to latest harvest date', () => {
+  it('filters daily harvest history by rangeDays relative to latest harvest date and builds continuous dailySeries', () => {
     const harvests: EggHarvestLog[] = [
       { ...harvest('h-old', 80, 'Audited'), date: '2026-11-01', sizeBreakdown: { Large: 80 } },
-      { ...harvest('h-new', 90, 'Audited'), date: '2026-12-06', sizeBreakdown: { Large: 90 } }
+      { ...harvest('h-new', 90, 'Audited'), date: '2026-12-06', sizeBreakdown: { Large: 90 } },
+      { ...harvest('h-pend', 30, 'Pending Audit'), date: '2026-12-06', sizeBreakdown: { Medium: 30 } }
     ];
 
-    const last7 = computeEggCollectionAnalytics(harvests, [], { rangeDays: 7 });
+    const last7 = computeEggCollectionAnalytics(harvests, [], { rangeDays: 7, statusFilter: 'verified' });
     expect(last7.dailyHarvests.map((d) => d.date)).toEqual(['2026-12-06']);
+    expect(last7.dailySeries).toHaveLength(7);
+    expect(last7.periodHarvestedTotal).toBe(90);
 
-    const all = computeEggCollectionAnalytics(harvests, [], { rangeDays: 'all' });
+    const pendingOnly = computeEggCollectionAnalytics(harvests, [], { rangeDays: 14, statusFilter: 'pending' });
+    expect(pendingOnly.dailySeries).toHaveLength(14);
+    expect(pendingOnly.periodHarvestedTotal).toBe(30);
+    expect(pendingOnly.sizeRows.find((r) => r.size === 'Medium')?.periodHarvested).toBe(30);
+
+    const all = computeEggCollectionAnalytics(harvests, [], { rangeDays: 'all', statusFilter: 'all' });
     expect(all.dailyHarvests.map((d) => d.date)).toEqual(['2026-11-01', '2026-12-06']);
+    expect(all.periodHarvestedTotal).toBe(200);
   });
 });

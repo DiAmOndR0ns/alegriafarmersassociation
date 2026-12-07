@@ -21,6 +21,7 @@ import {
 import { EGG_SIZES, EggHarvestLog, EggSize, IgpSale } from '../types';
 import {
   EGG_SIZE_SHORT_LABELS,
+  EggHarvestStatusFilter,
   computeEggCollectionAnalytics,
 } from '../utils/eggInventory';
 
@@ -58,33 +59,49 @@ function formatTrays(eggs: number): string {
 
 export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnalyticsProps) {
   const [rangeDays, setRangeDays] = useState<7 | 14 | 30 | 'all'>(14);
-  const [includePendingInDaily, setIncludePendingInDaily] = useState<boolean>(true);
+  const [statusFilter, setStatusFilter] = useState<EggHarvestStatusFilter>('all');
 
   const analytics = useMemo(
-    () => computeEggCollectionAnalytics(harvests, sales, { rangeDays, includePendingInDaily }),
-    [harvests, sales, rangeDays, includePendingInDaily]
+    () => computeEggCollectionAnalytics(harvests, sales, { rangeDays, statusFilter }),
+    [harvests, sales, rangeDays, statusFilter]
   );
+
+  const rangeLabel = rangeDays === 'all' ? 'All Time' : `${rangeDays}D`;
+  const statusLabel =
+    statusFilter === 'verified'
+      ? 'Verified Only'
+      : statusFilter === 'pending'
+        ? 'Pending Only'
+        : 'All Batches';
+
+  const dateWindowLabel = useMemo(() => {
+    if (!analytics.rangeStartDate || !analytics.rangeEndDate) return 'No harvest dates recorded';
+    if (rangeDays === 'all') {
+      return `${analytics.rangeStartDate} to ${analytics.rangeEndDate} (All recorded dates)`;
+    }
+    return `${analytics.rangeStartDate} to ${analytics.rangeEndDate} (${rangeDays}-day window)`;
+  }, [analytics.rangeStartDate, analytics.rangeEndDate, rangeDays]);
 
   const sizeChartData = useMemo(
     () =>
       analytics.sizeRows.map((row) => ({
         name: row.shortLabel,
         fullLabel: row.size,
-        Harvested: row.harvested,
+        Collected: row.periodHarvested,
         Available: row.available,
-        Sold: row.sold,
+        Sold: row.periodSold,
       })),
     [analytics.sizeRows]
   );
 
   const hasUnsegregatedDaily = useMemo(
-    () => analytics.dailyHarvests.some((d) => d.unsegregated > 0),
-    [analytics.dailyHarvests]
+    () => analytics.dailySeries.some((d) => d.unsegregated > 0),
+    [analytics.dailySeries]
   );
 
   const dailyChartData = useMemo(
     () =>
-      analytics.dailyHarvests.map((row) => ({
+      analytics.dailySeries.map((row) => ({
         date: row.date,
         label: row.label,
         Small: row.bySize['Small'],
@@ -96,7 +113,7 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
         Unsegregated: row.unsegregated,
         Total: row.totalEggs,
       })),
-    [analytics.dailyHarvests]
+    [analytics.dailySeries]
   );
 
   const dailyTableRows = useMemo(
@@ -104,11 +121,13 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
     [analytics.dailyHarvests]
   );
 
+  const totalNonReturnedBatches = analytics.verifiedBatchCount + analytics.pendingBatchCount;
+
   return (
     <section className="space-y-5" aria-label="Live egg inventory and collection analytics">
       {/* HEADER + CONTROLS */}
       <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="rounded-xl border border-amber-200 bg-white p-2.5 shrink-0">
               <Package className="h-5 w-5 text-amber-700" aria-hidden="true" />
@@ -124,7 +143,12 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl border border-amber-200 bg-white p-1" role="group" aria-label="Daily harvest date range">
+            {/* Date Window Selector */}
+            <div
+              className="inline-flex rounded-xl border border-amber-200 bg-white p-1"
+              role="group"
+              aria-label="Analytics date window"
+            >
               {([
                 { value: 7 as const, label: '7D' },
                 { value: 14 as const, label: '14D' },
@@ -134,10 +158,11 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                 <button
                   key={String(opt.value)}
                   type="button"
+                  aria-pressed={rangeDays === opt.value}
                   onClick={() => setRangeDays(opt.value)}
                   className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
                     rangeDays === opt.value
-                      ? 'bg-[#1B4332] text-white'
+                      ? 'bg-[#1B4332] text-white shadow-xs'
                       : 'text-[#4A5F57] hover:bg-[#EAF4EC]'
                   }`}
                 >
@@ -146,19 +171,44 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIncludePendingInDaily((prev) => !prev)}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                includePendingInDaily
-                  ? 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100/60'
-                  : 'bg-[#1B4332] border-[#1B4332] text-white'
-              }`}
-              title="Toggle whether pending unverified batches appear in the daily harvest chart and table"
+            {/* Verification Status Filter */}
+            <div
+              className="inline-flex rounded-xl border border-amber-200 bg-white p-1"
+              role="group"
+              aria-label="Harvest verification filter"
             >
-              {includePendingInDaily ? 'Daily: Verified + Pending' : 'Daily: Verified Only'}
-            </button>
+              {([
+                { value: 'all' as const, label: `All (${totalNonReturnedBatches})` },
+                { value: 'verified' as const, label: `Verified (${analytics.verifiedBatchCount})` },
+                { value: 'pending' as const, label: `Pending (${analytics.pendingBatchCount})` },
+              ]).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={statusFilter === opt.value}
+                  onClick={() => setStatusFilter(opt.value)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                    statusFilter === opt.value
+                      ? 'bg-[#1B4332] text-white shadow-xs'
+                      : 'text-[#4A5F57] hover:bg-[#EAF4EC]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
+        </div>
+
+        {/* ACTIVE FILTER SUMMARY STRIP */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-white/80 px-3 py-1.5 text-[11px] font-semibold text-[#354B40]">
+          <span>
+            Active Scope: <strong className="text-[#1B4332]">{dateWindowLabel}</strong> •{' '}
+            <strong className="text-[#1B4332]">{statusLabel}</strong>
+          </span>
+          <span className="font-mono text-[#1B4332] font-bold">
+            {analytics.periodHarvestedTotal.toLocaleString()} eggs across {analytics.dailyHarvests.length} harvest day{analytics.dailyHarvests.length === 1 ? '' : 's'}
+          </span>
         </div>
 
         {/* 4 KPI CARDS */}
@@ -179,17 +229,17 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
 
           <div className="rounded-xl border border-[#D5CFC1] bg-white p-3.5 shadow-2xs">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-[#4A5F57]">
-              <span>Latest Daily Harvest</span>
+              <span>Collected ({rangeLabel})</span>
               <CalendarDays className="w-4 h-4 text-[#2D6A4F]" aria-hidden="true" />
             </div>
             <p className="mt-1.5 text-2xl sm:text-3xl font-black text-[#1B4332] font-mono">
-              {analytics.latestHarvestEggs.toLocaleString()}
+              {analytics.periodHarvestedTotal.toLocaleString()}
               <span className="ml-1.5 text-xs font-bold text-[#4A5F57] font-sans">eggs</span>
             </p>
             <p className="mt-1 text-[11px] font-semibold text-[#4A5F57]">
-              {analytics.latestHarvestDate
-                ? `${analytics.latestHarvestDate} (${analytics.latestHarvestBatches} batch${analytics.latestHarvestBatches === 1 ? '' : 'es'}) • Avg ${analytics.avgDailyHarvest.toLocaleString()}/day`
-                : 'No harvests logged yet'}
+              {analytics.dailyHarvests.length > 0
+                ? `Avg ${analytics.avgDailyHarvest.toLocaleString()}/harvest day • Latest: ${analytics.latestHarvestEggs.toLocaleString()} (${analytics.latestHarvestDate})`
+                : `No ${statusFilter === 'pending' ? 'pending' : statusFilter === 'verified' ? 'verified' : ''} harvests in this window`}
             </p>
           </div>
 
@@ -211,16 +261,16 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
             </p>
           </div>
 
-          <div className={`rounded-xl border p-3.5 shadow-2xs ${analytics.crackedRatePct >= 8 ? 'border-rose-300 bg-rose-50/60' : 'border-[#D5CFC1] bg-white'}`}>
+          <div className={`rounded-xl border p-3.5 shadow-2xs ${analytics.periodCrackedRatePct >= 8 ? 'border-rose-300 bg-rose-50/60' : 'border-[#D5CFC1] bg-white'}`}>
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-[#4A5F57]">
-              <span>Cracked / Breakage Rate</span>
-              <AlertTriangle className={`w-4 h-4 ${analytics.crackedRatePct >= 8 ? 'text-rose-600' : 'text-amber-600'}`} aria-hidden="true" />
+              <span>Cracked Rate ({rangeLabel})</span>
+              <AlertTriangle className={`w-4 h-4 ${analytics.periodCrackedRatePct >= 8 ? 'text-rose-600' : 'text-amber-600'}`} aria-hidden="true" />
             </div>
-            <p className={`mt-1.5 text-2xl sm:text-3xl font-black font-mono ${analytics.crackedRatePct >= 8 ? 'text-rose-700' : 'text-[#1B4332]'}`}>
-              {analytics.crackedRatePct.toFixed(1)}%
+            <p className={`mt-1.5 text-2xl sm:text-3xl font-black font-mono ${analytics.periodCrackedRatePct >= 8 ? 'text-rose-700' : 'text-[#1B4332]'}`}>
+              {analytics.periodCrackedRatePct.toFixed(1)}%
             </p>
             <p className="mt-1 text-[11px] font-semibold text-[#4A5F57]">
-              {analytics.crackedCount.toLocaleString()} cracked of {analytics.totalVerifiedHarvested.toLocaleString()} verified
+              {analytics.periodCrackedCount.toLocaleString()} cracked of {analytics.periodHarvestedTotal.toLocaleString()} ({statusLabel.toLowerCase()})
             </p>
           </div>
         </div>
@@ -241,7 +291,7 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                 <span>Segregated Egg Stock &amp; Collection by Size</span>
               </h3>
               <p className="text-xs text-[#4A5F57]">
-                Use trays &amp; loose counts for physical storage-room spot checks (1 tray = 30 eggs).
+                Collected &amp; sold reflect <strong>{rangeLabel} • {statusLabel}</strong>; Live Stock shows total remaining inventory (1 tray = 30 eggs).
               </p>
             </div>
           </div>
@@ -251,9 +301,9 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
               <thead>
                 <tr className="border-b border-[#D5CFC1] text-[10px] font-extrabold uppercase tracking-wider text-[#4A5F57] bg-[#FAF8F5]">
                   <th className="py-2 px-2.5">Egg Size</th>
-                  <th className="py-2 px-2 text-right">Verified Collected</th>
-                  <th className="py-2 px-2 text-right">Sold</th>
-                  <th className="py-2 px-2 text-right">Available Stock</th>
+                  <th className="py-2 px-2 text-right">Collected ({rangeLabel})</th>
+                  <th className="py-2 px-2 text-right">Sold ({rangeLabel})</th>
+                  <th className="py-2 px-2 text-right">Live Stock</th>
                   <th className="py-2 px-2.5 text-right">Tray Equiv.</th>
                   <th className="py-2 px-2 text-right">Share</th>
                 </tr>
@@ -275,10 +325,10 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                       </span>
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono font-bold text-[#1B4332]">
-                      {row.harvested.toLocaleString()}
+                      {row.periodHarvested.toLocaleString()}
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono text-[#5D6B54]">
-                      {row.sold.toLocaleString()}
+                      {row.periodSold.toLocaleString()}
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono font-black text-amber-900">
                       {row.available.toLocaleString()}
@@ -287,11 +337,11 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                       {formatTrays(row.available)}
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono text-[11px] text-[#4A5F57]">
-                      {row.sharePct.toFixed(1)}%
+                      {row.periodSharePct.toFixed(1)}%
                     </td>
                   </tr>
                 ))}
-                {(analytics.unsegregatedHarvested > 0 || analytics.unsegregatedAvailable > 0) && (
+                {(analytics.periodUnsegregatedHarvested > 0 || analytics.unsegregatedAvailable > 0) && (
                   <tr className="bg-slate-50/70">
                     <td className="py-2.5 px-2.5 font-bold text-slate-700">
                       <span className="inline-flex items-center gap-2">
@@ -300,7 +350,7 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                       </span>
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-700">
-                      {analytics.unsegregatedHarvested.toLocaleString()}
+                      {analytics.periodUnsegregatedHarvested.toLocaleString()}
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono text-slate-500">—</td>
                     <td className="py-2.5 px-2 text-right font-mono font-black text-slate-800">
@@ -310,8 +360,8 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                       {formatTrays(analytics.unsegregatedAvailable)}
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono text-[11px] text-slate-600">
-                      {analytics.totalVerifiedHarvested > 0
-                        ? `${((analytics.unsegregatedHarvested / analytics.totalVerifiedHarvested) * 100).toFixed(1)}%`
+                      {analytics.periodHarvestedTotal > 0
+                        ? `${((analytics.periodUnsegregatedHarvested / analytics.periodHarvestedTotal) * 100).toFixed(1)}%`
                         : '0.0%'}
                     </td>
                   </tr>
@@ -320,11 +370,13 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
               <tfoot>
                 <tr className="border-t-2 border-[#D5CFC1] bg-[#FAF8F5] font-black text-[#1B4332]">
                   <td className="py-2.5 px-2.5">Total</td>
-                  <td className="py-2.5 px-2 text-right font-mono">{analytics.totalVerifiedHarvested.toLocaleString()}</td>
-                  <td className="py-2.5 px-2 text-right font-mono">{analytics.totalSold.toLocaleString()}</td>
+                  <td className="py-2.5 px-2 text-right font-mono">{analytics.periodHarvestedTotal.toLocaleString()}</td>
+                  <td className="py-2.5 px-2 text-right font-mono">{analytics.periodSoldTotal.toLocaleString()}</td>
                   <td className="py-2.5 px-2 text-right font-mono text-amber-900">{analytics.availableTotal.toLocaleString()}</td>
                   <td className="py-2.5 px-2.5 text-right font-mono text-[11px]">{formatTrays(analytics.availableTotal)}</td>
-                  <td className="py-2.5 px-2 text-right font-mono text-[11px]">100%</td>
+                  <td className="py-2.5 px-2 text-right font-mono text-[11px]">
+                    {analytics.periodHarvestedTotal > 0 ? '100%' : '0%'}
+                  </td>
                 </tr>
               </tfoot>
             </table>
@@ -336,16 +388,16 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
           <div>
             <h3 className="text-sm font-black text-[#1B4332] flex items-center gap-1.5">
               <BarChart3 className="w-4 h-4 text-[#2D6A4F]" aria-hidden="true" />
-              <span>Collected vs. Available by Size</span>
+              <span>Collected ({rangeLabel}) vs. Live Stock</span>
             </h3>
             <p className="text-xs text-[#4A5F57]">
-              Compares cumulative verified collection against remaining stock per egg grade.
+              Compares eggs collected in the selected filter against current remaining stock per grade.
             </p>
           </div>
 
-          {analytics.totalVerifiedHarvested === 0 && analytics.availableTotal === 0 ? (
+          {analytics.periodHarvestedTotal === 0 && analytics.availableTotal === 0 ? (
             <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-[#D5CFC1] bg-[#FAF8F5] text-xs font-semibold text-[#5D6B54] p-6 text-center">
-              No verified egg harvest data recorded yet.
+              No egg harvest data recorded for this filter.
             </div>
           ) : (
             <div className="w-full h-[250px]">
@@ -370,8 +422,8 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
-                  <Bar dataKey="Harvested" name="Verified Collected" fill="#1B4332" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Available" name="Available Stock" fill="#D97706" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Collected" name={`Collected (${rangeLabel})`} fill="#1B4332" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Available" name="Live Stock" fill="#D97706" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -388,25 +440,30 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
               <span>Daily Egg Harvest Trend (Segregated by Size)</span>
             </h3>
             <p className="text-xs text-[#4A5F57]">
-              Daily collection volume stacked across Small, Medium, Large, XL, Jumbo, and Cracked grades
-              {rangeDays === 'all' ? ' (all recorded dates).' : ` (last ${rangeDays} days from latest harvest).`}
+              {dateWindowLabel} • {statusLabel}
             </p>
           </div>
           <span className="text-xs font-bold text-[#1B4332] bg-[#EAF4EC] border border-[#B7D9BF] px-2.5 py-1 rounded-lg self-start sm:self-auto">
-            {dailyChartData.length} harvest day{dailyChartData.length === 1 ? '' : 's'} shown
+            {dailyChartData.length} day{dailyChartData.length === 1 ? '' : 's'} on chart • {analytics.dailyHarvests.length} with harvests
           </span>
         </div>
 
-        {dailyChartData.length === 0 ? (
+        {dailyChartData.length === 0 || analytics.dailyHarvests.length === 0 ? (
           <div className="min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-[#D5CFC1] bg-[#FAF8F5] text-xs font-semibold text-[#5D6B54] p-6 text-center">
-            No daily harvest records match the selected filter.
+            {statusFilter === 'pending'
+              ? 'No pending harvest batches in this date window — all logged harvests are verified.'
+              : 'No daily harvest records match the selected filter.'}
           </div>
         ) : (
           <div className="w-full h-[280px]">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={dailyChartData} margin={{ top: 10, right: 12, left: -10, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#354B40', fontWeight: 600 }} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 10, fill: '#354B40', fontWeight: 600 }}
+                  interval={rangeDays === 30 ? 2 : rangeDays === 14 ? 1 : 0}
+                />
                 <YAxis tick={{ fontSize: 11, fill: '#4A5F57' }} allowDecimals={false} />
                 <Tooltip
                   formatter={(value: unknown, name: unknown) => [
@@ -446,14 +503,16 @@ export default function AuditorEggAnalytics({ harvests, sales }: AuditorEggAnaly
           <div>
             <h3 className="text-sm font-black text-[#1B4332]">Daily Harvest Breakdown Log</h3>
             <p className="text-xs text-[#4A5F57]">
-              Grouped per harvest date showing exact grade counts and Auditor verification status.
+              Showing <strong>{statusLabel}</strong> within <strong>{rangeLabel}</strong> grouped per harvest date.
             </p>
           </div>
         </div>
 
         {dailyTableRows.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#D5CFC1] bg-[#FAF8F5] p-5 text-center text-xs font-semibold text-[#5D6B54]">
-            No daily harvest entries found for this filter.
+            {statusFilter === 'pending'
+              ? 'No pending harvest batches in this period — all logged harvests are verified.'
+              : 'No daily harvest entries found for this filter.'}
           </div>
         ) : (
           <div className="overflow-x-auto">

@@ -348,11 +348,14 @@ export interface EggSizeAnalyticsRow {
   size: EggSize;
   shortLabel: string;
   harvested: number;
+  periodHarvested: number;
   sold: number;
+  periodSold: number;
   available: number;
   trays: number;
   looseEggs: number;
   sharePct: number;
+  periodSharePct: number;
 }
 
 export interface DailyEggHarvestRow {
@@ -370,25 +373,37 @@ export interface DailyEggHarvestRow {
   collectors: string[];
 }
 
+export type EggHarvestStatusFilter = 'all' | 'verified' | 'pending';
+
 export interface EggCollectionAnalytics {
   availableTotal: number;
   availableTrays: number;
   availableLoose: number;
   totalVerifiedHarvested: number;
   totalSold: number;
+  periodHarvestedTotal: number;
+  periodSoldTotal: number;
+  periodBatchCount: number;
+  verifiedBatchCount: number;
   pendingBatchCount: number;
   pendingEggsTotal: number;
   returnedBatchCount: number;
   latestHarvestDate: string | null;
   latestHarvestEggs: number;
   latestHarvestBatches: number;
+  rangeStartDate: string | null;
+  rangeEndDate: string | null;
   avgDailyHarvest: number;
   crackedCount: number;
   crackedRatePct: number;
+  periodCrackedCount: number;
+  periodCrackedRatePct: number;
   unsegregatedHarvested: number;
+  periodUnsegregatedHarvested: number;
   unsegregatedAvailable: number;
   sizeRows: EggSizeAnalyticsRow[];
   dailyHarvests: DailyEggHarvestRow[];
+  dailySeries: DailyEggHarvestRow[];
 }
 
 function normalizeEggDateKey(dateStr?: string): string {
@@ -404,14 +419,42 @@ function formatShortHarvestDate(dateKey: string): string {
   return dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
 }
 
-function subtractCalendarDays(dateKey: string, days: number): string {
+function addCalendarDays(dateKey: string, days: number): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, d || 1);
-  dt.setDate(dt.getDate() - Math.max(0, days));
+  dt.setDate(dt.getDate() + days);
   const yy = dt.getFullYear();
   const mm = String(dt.getMonth() + 1).padStart(2, '0');
   const dd = String(dt.getDate()).padStart(2, '0');
   return `${yy}-${mm}-${dd}`;
+}
+
+function subtractCalendarDays(dateKey: string, days: number): string {
+  return addCalendarDays(dateKey, -Math.max(0, days));
+}
+
+function createEmptyDailyRow(dateKey: string): DailyEggHarvestRow {
+  return {
+    date: dateKey,
+    label: formatShortHarvestDate(dateKey),
+    batchCount: 0,
+    verifiedCount: 0,
+    pendingCount: 0,
+    returnedCount: 0,
+    totalEggs: 0,
+    verifiedEggs: 0,
+    pendingEggs: 0,
+    bySize: {
+      'Small': 0,
+      'Medium': 0,
+      'Large': 0,
+      'Extra Large (XL)': 0,
+      'Jumbo': 0,
+      'Cracked / Slightly Broken': 0,
+    },
+    unsegregated: 0,
+    collectors: [],
+  };
 }
 
 export function computeEggCollectionAnalytics(
@@ -420,10 +463,12 @@ export function computeEggCollectionAnalytics(
   options: {
     rangeDays?: 7 | 14 | 30 | 'all';
     includePendingInDaily?: boolean;
+    statusFilter?: EggHarvestStatusFilter;
   } = {}
 ): EggCollectionAnalytics {
   const rangeDays = options.rangeDays ?? 14;
-  const includePendingInDaily = options.includePendingInDaily ?? true;
+  const statusFilter: EggHarvestStatusFilter =
+    options.statusFilter ?? (options.includePendingInDaily === false ? 'verified' : 'all');
 
   const activeSales = (sales || []).filter(
     (sale) =>
@@ -442,7 +487,23 @@ export function computeEggCollectionAnalytics(
     'Jumbo': 0,
     'Cracked / Slightly Broken': 0,
   };
+  const periodHarvestedBySize: Record<EggSize, number> = {
+    'Small': 0,
+    'Medium': 0,
+    'Large': 0,
+    'Extra Large (XL)': 0,
+    'Jumbo': 0,
+    'Cracked / Slightly Broken': 0,
+  };
   const soldBySize: Record<EggSize, number> = {
+    'Small': 0,
+    'Medium': 0,
+    'Large': 0,
+    'Extra Large (XL)': 0,
+    'Jumbo': 0,
+    'Cracked / Slightly Broken': 0,
+  };
+  const periodSoldBySize: Record<EggSize, number> = {
     'Small': 0,
     'Medium': 0,
     'Large': 0,
@@ -453,12 +514,19 @@ export function computeEggCollectionAnalytics(
 
   let totalVerifiedHarvested = 0;
   let unsegregatedHarvested = 0;
+  let verifiedBatchCount = 0;
   let pendingBatchCount = 0;
   let pendingEggsTotal = 0;
   let returnedBatchCount = 0;
 
+  const allValidHarvestDates: string[] = [];
+
   for (const h of harvests || []) {
     const qty = Math.max(0, Math.floor(Number(h.eggCount) || 0));
+    const dk = normalizeEggDateKey(h.date);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dk)) {
+      allValidHarvestDates.push(dk);
+    }
     if (h.status === 'Pending Audit') {
       pendingBatchCount += 1;
       pendingEggsTotal += qty;
@@ -470,6 +538,7 @@ export function computeEggCollectionAnalytics(
     }
     if (!isVerifiedHarvest(h)) continue;
 
+    verifiedBatchCount += 1;
     totalVerifiedHarvested += qty;
     const breakdown = sanitizeEggSizeBreakdown(h.sizeBreakdown);
     if (breakdown) {
@@ -487,7 +556,23 @@ export function computeEggCollectionAnalytics(
     }
   }
 
+  allValidHarvestDates.sort((a, b) => a.localeCompare(b));
+  const earliestValidDate = allValidHarvestDates.length > 0 ? allValidHarvestDates[0] : null;
+  const latestValidDate = allValidHarvestDates.length > 0 ? allValidHarvestDates[allValidHarvestDates.length - 1] : null;
+  const rangeEndDate = latestValidDate;
+  const rangeStartDate =
+    rangeEndDate && rangeDays !== 'all'
+      ? subtractCalendarDays(rangeEndDate, rangeDays - 1)
+      : earliestValidDate;
+
+  const isDateInSelectedRange = (dateKey: string): boolean => {
+    if (rangeDays === 'all' || !rangeStartDate) return true;
+    if (dateKey === 'Unknown') return true;
+    return dateKey >= rangeStartDate && (!rangeEndDate || dateKey <= rangeEndDate);
+  };
+
   let totalSold = 0;
+  let periodSoldTotal = 0;
   for (const s of activeSales) {
     const qty = Math.max(0, Math.floor(Number(s.quantity) || 0));
     if (qty <= 0) continue;
@@ -496,59 +581,38 @@ export function computeEggCollectionAnalytics(
     if (size) {
       soldBySize[size] += qty;
     }
+    const saleDateKey = normalizeEggDateKey(s.date);
+    if (isDateInSelectedRange(saleDateKey)) {
+      periodSoldTotal += qty;
+      if (size) {
+        periodSoldBySize[size] += qty;
+      }
+    }
   }
 
-  const sizeRows: EggSizeAnalyticsRow[] = EGG_SIZES.map((size) => {
-    const harvested = harvestedBySize[size];
-    const sold = soldBySize[size];
-    const available = stock.bySize[size] || 0;
-    const trays = Math.floor(available / 30);
-    const looseEggs = available % 30;
-    const sharePct = totalVerifiedHarvested > 0 ? (harvested / totalVerifiedHarvested) * 100 : 0;
-    return {
-      size,
-      shortLabel: EGG_SIZE_SHORT_LABELS[size],
-      harvested,
-      sold,
-      available,
-      trays,
-      looseEggs,
-      sharePct,
-    };
-  });
+  const matchesStatusFilter = (h: EggHarvestLog): boolean => {
+    if (statusFilter === 'verified') return isVerifiedHarvest(h);
+    if (statusFilter === 'pending') return h.status === 'Pending Audit';
+    // 'all': include verified, pending, and returned (returned excluded from egg totals)
+    return true;
+  };
 
-  // Group daily harvests chronologically by date
+  // Group daily harvests chronologically by date under the active status filter
   const dailyMap = new Map<string, DailyEggHarvestRow>();
+  let periodHarvestedTotal = 0;
+  let periodUnsegregatedHarvested = 0;
+  let periodBatchCount = 0;
+
   for (const h of harvests || []) {
+    if (!matchesStatusFilter(h)) continue;
     const isVerified = isVerifiedHarvest(h);
     const isPending = h.status === 'Pending Audit';
     const isReturned = h.status === 'Returned';
-    if (!includePendingInDaily && !isVerified) continue;
 
     const dateKey = normalizeEggDateKey(h.date);
     let row = dailyMap.get(dateKey);
     if (!row) {
-      row = {
-        date: dateKey,
-        label: formatShortHarvestDate(dateKey),
-        batchCount: 0,
-        verifiedCount: 0,
-        pendingCount: 0,
-        returnedCount: 0,
-        totalEggs: 0,
-        verifiedEggs: 0,
-        pendingEggs: 0,
-        bySize: {
-          'Small': 0,
-          'Medium': 0,
-          'Large': 0,
-          'Extra Large (XL)': 0,
-          'Jumbo': 0,
-          'Cracked / Slightly Broken': 0,
-        },
-        unsegregated: 0,
-        collectors: [],
-      };
+      row = createEmptyDailyRow(dateKey);
       dailyMap.set(dateKey, row);
     }
 
@@ -564,22 +628,39 @@ export function computeEggCollectionAnalytics(
       row.returnedCount += 1;
     }
 
+    const inRange = isDateInSelectedRange(dateKey);
+    if (inRange) {
+      periodBatchCount += 1;
+    }
+
     // Returned batches are tracked in counts/badges but excluded from harvest totals
     if (!isReturned) {
       row.totalEggs += qty;
+      if (inRange) {
+        periodHarvestedTotal += qty;
+      }
       const breakdown = sanitizeEggSizeBreakdown(h.sizeBreakdown);
       if (breakdown) {
         let categorized = 0;
         for (const size of EGG_SIZES) {
           const c = Math.max(0, Math.floor(Number(breakdown[size]) || 0));
           row.bySize[size] += c;
+          if (inRange) {
+            periodHarvestedBySize[size] += c;
+          }
           categorized += c;
         }
         if (qty > categorized) {
           row.unsegregated += qty - categorized;
+          if (inRange) {
+            periodUnsegregatedHarvested += qty - categorized;
+          }
         }
       } else {
         row.unsegregated += qty;
+        if (inRange) {
+          periodUnsegregatedHarvested += qty;
+        }
       }
     }
 
@@ -589,14 +670,46 @@ export function computeEggCollectionAnalytics(
     }
   }
 
-  const allDailySorted = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
-  const validDates = allDailySorted.map((d) => d.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
-  const latestValidDate = validDates.length > 0 ? validDates[validDates.length - 1] : null;
+  const sizeRows: EggSizeAnalyticsRow[] = EGG_SIZES.map((size) => {
+    const harvested = harvestedBySize[size];
+    const periodHarvested = periodHarvestedBySize[size];
+    const sold = soldBySize[size];
+    const periodSold = periodSoldBySize[size];
+    const available = stock.bySize[size] || 0;
+    const trays = Math.floor(available / 30);
+    const looseEggs = available % 30;
+    const sharePct = totalVerifiedHarvested > 0 ? (harvested / totalVerifiedHarvested) * 100 : 0;
+    const periodSharePct = periodHarvestedTotal > 0 ? (periodHarvested / periodHarvestedTotal) * 100 : 0;
+    return {
+      size,
+      shortLabel: EGG_SIZE_SHORT_LABELS[size],
+      harvested,
+      periodHarvested,
+      sold,
+      periodSold,
+      available,
+      trays,
+      looseEggs,
+      sharePct,
+      periodSharePct,
+    };
+  });
 
-  let dailyHarvests = allDailySorted;
-  if (rangeDays !== 'all' && latestValidDate) {
-    const cutoff = subtractCalendarDays(latestValidDate, rangeDays - 1);
-    dailyHarvests = allDailySorted.filter((d) => d.date === 'Unknown' || d.date >= cutoff);
+  const allDailySorted = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  const dailyHarvests = allDailySorted.filter((d) => isDateInSelectedRange(d.date));
+
+  // Build continuous calendar-day series for 7D / 14D / 30D so switching windows always
+  // visibly rescales the timeline (even when harvests occurred only on a few recent days).
+  let dailySeries: DailyEggHarvestRow[] = dailyHarvests;
+  if (rangeDays !== 'all' && rangeStartDate && rangeEndDate) {
+    const filled: DailyEggHarvestRow[] = [];
+    for (let offset = 0; offset < rangeDays; offset++) {
+      const dateKey = addCalendarDays(rangeStartDate, offset);
+      filled.push(dailyMap.get(dateKey) || createEmptyDailyRow(dateKey));
+    }
+    const unknownRow = dailyMap.get('Unknown');
+    if (unknownRow) filled.push(unknownRow);
+    dailySeries = filled;
   }
 
   const latestRow = allDailySorted.length > 0 ? allDailySorted[allDailySorted.length - 1] : null;
@@ -607,6 +720,8 @@ export function computeEggCollectionAnalytics(
 
   const crackedCount = harvestedBySize['Cracked / Slightly Broken'] || 0;
   const crackedRatePct = totalVerifiedHarvested > 0 ? (crackedCount / totalVerifiedHarvested) * 100 : 0;
+  const periodCrackedCount = periodHarvestedBySize['Cracked / Slightly Broken'] || 0;
+  const periodCrackedRatePct = periodHarvestedTotal > 0 ? (periodCrackedCount / periodHarvestedTotal) * 100 : 0;
 
   return {
     availableTotal: stock.total,
@@ -614,18 +729,28 @@ export function computeEggCollectionAnalytics(
     availableLoose: stock.total % 30,
     totalVerifiedHarvested,
     totalSold,
+    periodHarvestedTotal,
+    periodSoldTotal,
+    periodBatchCount,
+    verifiedBatchCount,
     pendingBatchCount,
     pendingEggsTotal,
     returnedBatchCount,
     latestHarvestDate: latestRow ? latestRow.date : null,
     latestHarvestEggs: latestRow ? latestRow.totalEggs : 0,
     latestHarvestBatches: latestRow ? latestRow.batchCount : 0,
+    rangeStartDate,
+    rangeEndDate,
     avgDailyHarvest,
     crackedCount,
     crackedRatePct,
+    periodCrackedCount,
+    periodCrackedRatePct,
     unsegregatedHarvested,
+    periodUnsegregatedHarvested,
     unsegregatedAvailable: stock.unsegregated,
     sizeRows,
     dailyHarvests,
+    dailySeries,
   };
 }
