@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, AlertTriangle, Check, CheckCircle, ChevronDown, FileText, Filter, ShieldCheck, Wallet, Package, Pencil, Boxes, Search, Wrench, ShoppingBag, PackageMinus, XCircle, Camera, Clock, Printer, Receipt, Upload, X } from 'lucide-react';
 import { FinancialTransaction, FinancialAuditChecklist, LivestockIgpState, InventoryItem, InventoryAssetType, Product, AssociationActivity, Meeting, User } from '../types';
 import { getTotalAvailableEggCount } from '../utils/eggInventory';
+import AuditorEggAnalytics from './AuditorEggAnalytics';
 import {
   FinancialApprovalGroup,
   LIQUIDATION_WINDOW_DAYS,
@@ -524,10 +525,9 @@ export default function AuditorView({
     });
     setRentalListingItem(null);
   };
-  const availableEggCount = getTotalAvailableEggCount(
-    livestockIgp.eggHarvests || [],
-    livestockIgp.sales || []
-  );
+  const eggHarvests = livestockIgp.eggHarvests || livestockIgp.choreLogs || [];
+  const eggSales = livestockIgp.sales || [];
+  const availableEggCount = getTotalAvailableEggCount(eggHarvests, eggSales);
 
   const submitAudit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -611,25 +611,7 @@ export default function AuditorView({
       </div>
 
       {inventoryTab === 'eggs' ? (
-        <section className="space-y-4" aria-label="Live egg inventory">
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
-            <div className="flex items-center gap-3">
-              <div className="rounded-xl border border-amber-200 bg-white p-2.5">
-                <Package className="h-5 w-5 text-amber-700" />
-              </div>
-              <div>
-                <h2 className="text-lg font-black text-[#1B4332]">Live Egg Inventory</h2>
-                <p className="text-sm text-[#4A5F57]">Verified harvests less eggs sold</p>
-              </div>
-            </div>
-            <p className="mt-5 text-4xl font-black text-amber-900" aria-live="polite">
-              {availableEggCount} <span className="text-base font-bold">eggs available</span>
-            </p>
-            <p className="mt-2 text-xs text-[#4A5F57]">
-              Only audited or President-signed harvests count toward available stock. Egg sales are deducted automatically.
-            </p>
-          </div>
-        </section>
+        <AuditorEggAnalytics harvests={eggHarvests} sales={eggSales} />
       ) : inventoryTab === 'inventory' ? (
         <section className="space-y-4" aria-label="Association inventory registry">
           <div className="rounded-2xl border border-[#B7D9BF] bg-[#EAF4EC] p-4">

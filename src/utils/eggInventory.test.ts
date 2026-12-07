@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EggHarvestLog, IgpSale } from '../types';
 import {
+  computeEggCollectionAnalytics,
   extractEggSizeBreakdownFromRow,
   extractEggSizePricesFromRow,
   formatEggPriceDisplay,
@@ -211,5 +212,85 @@ describe('getAvailableEggCount', () => {
       Medium: 50,
       'Cracked / Slightly Broken': 6
     });
+  });
+});
+
+describe('computeEggCollectionAnalytics', () => {
+  it('computes per-size stock, cracked rate, pending batch totals, and daily harvests', () => {
+    const harvests: EggHarvestLog[] = [
+      {
+        ...harvest('h1', 100, 'Audited'),
+        date: '2026-12-01',
+        sizeBreakdown: { Small: 10, Medium: 40, Large: 30, 'Extra Large (XL)': 10, Jumbo: 5, 'Cracked / Slightly Broken': 5 }
+      },
+      {
+        ...harvest('h2', 60, 'Audited'),
+        date: '2026-12-06',
+        sizeBreakdown: { Medium: 30, Large: 25, 'Cracked / Slightly Broken': 5 }
+      },
+      {
+        ...harvest('h3', 45, 'Pending Audit'),
+        date: '2026-12-06',
+        sizeBreakdown: { Medium: 20, Large: 25 }
+      },
+      {
+        ...harvest('h4', 30, 'Returned'),
+        date: '2026-12-06',
+        sizeBreakdown: { Small: 30 }
+      }
+    ];
+
+    const sales: IgpSale[] = [
+      { ...sale('s1', 20, 'Eggs'), date: '2026-12-02', eggSize: 'Medium' },
+      { ...sale('s2', 5, 'Eggs'), date: '2026-12-06', eggSize: 'Cracked / Slightly Broken' },
+      { ...sale('s3', 10, 'Eggs'), date: '2026-12-06', eggSize: 'Large', isArchived: true }
+    ];
+
+    const analytics = computeEggCollectionAnalytics(harvests, sales, { rangeDays: 14, includePendingInDaily: true });
+
+    expect(analytics.totalVerifiedHarvested).toBe(160);
+    expect(analytics.totalSold).toBe(25);
+    expect(analytics.availableTotal).toBe(135);
+    expect(analytics.availableTrays).toBe(4);
+    expect(analytics.availableLoose).toBe(15);
+    expect(analytics.pendingBatchCount).toBe(1);
+    expect(analytics.pendingEggsTotal).toBe(45);
+    expect(analytics.returnedBatchCount).toBe(1);
+    expect(analytics.crackedCount).toBe(10);
+    expect(analytics.crackedRatePct).toBeCloseTo(6.25, 2);
+
+    const mediumRow = analytics.sizeRows.find((r) => r.size === 'Medium');
+    expect(mediumRow).toMatchObject({ harvested: 70, sold: 20, available: 50, trays: 1, looseEggs: 20 });
+
+    const crackedRow = analytics.sizeRows.find((r) => r.size === 'Cracked / Slightly Broken');
+    expect(crackedRow).toMatchObject({ harvested: 10, sold: 5, available: 5 });
+
+    // Daily breakdown excludes Returned eggs from daily totals, includes Pending when enabled
+    expect(analytics.dailyHarvests).toHaveLength(2);
+    const dec6 = analytics.dailyHarvests.find((d) => d.date === '2026-12-06');
+    expect(dec6?.totalEggs).toBe(105);
+    expect(dec6?.verifiedCount).toBe(1);
+    expect(dec6?.pendingCount).toBe(1);
+    expect(dec6?.returnedCount).toBe(1);
+    expect(dec6?.bySize['Medium']).toBe(50);
+
+    // Verified-only daily toggle excludes Pending Audit batches
+    const verifiedOnly = computeEggCollectionAnalytics(harvests, sales, { rangeDays: 14, includePendingInDaily: false });
+    const dec6Verified = verifiedOnly.dailyHarvests.find((d) => d.date === '2026-12-06');
+    expect(dec6Verified?.totalEggs).toBe(60);
+    expect(dec6Verified?.pendingCount).toBe(0);
+  });
+
+  it('filters daily harvest history by rangeDays relative to latest harvest date', () => {
+    const harvests: EggHarvestLog[] = [
+      { ...harvest('h-old', 80, 'Audited'), date: '2026-11-01', sizeBreakdown: { Large: 80 } },
+      { ...harvest('h-new', 90, 'Audited'), date: '2026-12-06', sizeBreakdown: { Large: 90 } }
+    ];
+
+    const last7 = computeEggCollectionAnalytics(harvests, [], { rangeDays: 7 });
+    expect(last7.dailyHarvests.map((d) => d.date)).toEqual(['2026-12-06']);
+
+    const all = computeEggCollectionAnalytics(harvests, [], { rangeDays: 'all' });
+    expect(all.dailyHarvests.map((d) => d.date)).toEqual(['2026-11-01', '2026-12-06']);
   });
 });
