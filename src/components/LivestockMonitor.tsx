@@ -1941,13 +1941,12 @@ export default function LivestockMonitor({
               </label>
               <select
                 id="livestock-expense-channel"
-                value={expFundChannel}
+                value={expFundChannel === 'fcct' ? 'fcct' : 'cash'}
                 onChange={(e) => setExpFundChannel(e.target.value as FundChannel)}
                 className={inputCls}
               >
                 <option value="cash">Cash on Hand</option>
                 <option value="fcct">Savings Deposit (FCCT)</option>
-                <option value="collectibles">Collectibles</option>
               </select>
             </div>
 
@@ -2176,13 +2175,12 @@ export default function LivestockMonitor({
               </label>
               <select
                 id="livestock-sale-channel"
-                value={saleFundChannel}
+                value={saleFundChannel === 'fcct' ? 'fcct' : 'cash'}
                 onChange={(e) => setSaleFundChannel(e.target.value as FundChannel)}
                 className={inputCls}
               >
                 <option value="cash">Cash on Hand</option>
                 <option value="fcct">Savings Deposit (FCCT)</option>
-                <option value="collectibles">Collectibles (Unpaid / Receivable)</option>
               </select>
             </div>
 

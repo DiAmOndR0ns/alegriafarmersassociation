@@ -233,7 +233,6 @@ export default function TreasurerView({
   const [fundFormInitialFund, setFundFormInitialFund] = useState('');
   const [fundFormInitialFcct, setFundFormInitialFcct] = useState('');
   const [fundFormInitialCash, setFundFormInitialCash] = useState('');
-  const [fundFormInitialCollectibles, setFundFormInitialCollectibles] = useState('');
   // Fund Breakdown & Channel Transfer Modal
   const [editingFundBreakdown, setEditingFundBreakdown] = useState<OrganizationFund | null>(null);
   const [breakdownModalTab, setBreakdownModalTab] = useState<'transfer' | 'reconcile'>('transfer');
@@ -244,7 +243,6 @@ export default function TreasurerView({
   const [transferError, setTransferError] = useState('');
   const [reconcileFcct, setReconcileFcct] = useState('');
   const [reconcileCash, setReconcileCash] = useState('');
-  const [reconcileCollectibles, setReconcileCollectibles] = useState('');
   const [reconcileError, setReconcileError] = useState('');
   const defaultCustodian = useMemo(() => {
     if (currentRole === 'Assistant_Treasurer') {
@@ -426,7 +424,6 @@ export default function TreasurerView({
     setTransferError('');
     setReconcileFcct(String(Number(live.fcct.toFixed(2))));
     setReconcileCash(String(Number(live.cash.toFixed(2))));
-    setReconcileCollectibles(String(Number(live.collectibles.toFixed(2))));
     setReconcileError('');
   };
 
@@ -461,8 +458,7 @@ export default function TreasurerView({
     if (!editingFundBreakdown || !onUpdateFund) return;
     const targetFcct = parseFloat(reconcileFcct) || 0;
     const targetCash = parseFloat(reconcileCash) || 0;
-    const targetCollectibles = parseFloat(reconcileCollectibles) || 0;
-    const targetTotal = Math.round((targetFcct + targetCash + targetCollectibles) * 100) / 100;
+    const targetTotal = Math.round((targetFcct + targetCash) * 100) / 100;
     const expectedTotal = Math.round((Number(editingFundBreakdown.currentBalance) || 0) * 100) / 100;
     if (Math.abs(targetTotal - expectedTotal) > 0.01) {
       setReconcileError(
@@ -473,11 +469,11 @@ export default function TreasurerView({
     const nextFund = reconcileFundBreakdown(editingFundBreakdown, transactions, {
       fcct: targetFcct,
       cash: targetCash,
-      collectibles: targetCollectibles
+      collectibles: 0
     });
     onUpdateFund(
       nextFund,
-      `Reconciled "${editingFundBreakdown.name}" (${editingFundBreakdown.code}) breakdown: FCCT Savings PHP ${targetFcct.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, Cash on Hand PHP ${targetCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, Collectibles PHP ${targetCollectibles.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+      `Reconciled "${editingFundBreakdown.name}" (${editingFundBreakdown.code}) breakdown: FCCT Savings PHP ${targetFcct.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, Cash on Hand PHP ${targetCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
     );
     setEditingFundBreakdown(null);
   };
@@ -504,13 +500,11 @@ export default function TreasurerView({
 
     const hasChannelInputs =
       fundFormInitialFcct.trim() !== '' ||
-      fundFormInitialCash.trim() !== '' ||
-      fundFormInitialCollectibles.trim() !== '';
+      fundFormInitialCash.trim() !== '';
     const parsedFcct = parseFloat(fundFormInitialFcct) || 0;
     const parsedCash = parseFloat(fundFormInitialCash) || 0;
-    const parsedCollectibles = parseFloat(fundFormInitialCollectibles) || 0;
     const initialFund = hasChannelInputs
-      ? Math.round((parsedFcct + parsedCash + parsedCollectibles) * 100) / 100
+      ? Math.round((parsedFcct + parsedCash) * 100) / 100
       : (parseFloat(fundFormInitialFund) || 0);
     const code = fundFormCode.trim().toUpperCase() ||
       fundFormName.trim().split(/\s+/).map(w => w[0]).join('').toUpperCase().slice(0, 8);
@@ -525,10 +519,10 @@ export default function TreasurerView({
       currentBalance: initialFund,
       initialFcct: hasChannelInputs ? parsedFcct : 0,
       initialCash: hasChannelInputs ? parsedCash : initialFund,
-      initialCollectibles: hasChannelInputs ? parsedCollectibles : 0,
+      initialCollectibles: 0,
       savingsDepositFcct: hasChannelInputs ? parsedFcct : 0,
       cashOnHand: hasChannelInputs ? parsedCash : initialFund,
-      collectibles: hasChannelInputs ? parsedCollectibles : 0,
+      collectibles: 0,
       custodian: fundFormCustodian.trim() || resolveOfficerPrefixed(users, 'Treasurer' as OfficerRole),
       description: fundFormDescription.trim() || 'Official association fund'
     });
@@ -546,7 +540,6 @@ export default function TreasurerView({
     setFundFormInitialFund('');
     setFundFormInitialFcct('');
     setFundFormInitialCash('');
-    setFundFormInitialCollectibles('');
     setFundFormCustodian(defaultCustodian);
     setFundFormDescription('');
     setShowAddFundModal(false);
@@ -821,7 +814,7 @@ export default function TreasurerView({
         ) : (
           <div className="space-y-3">
             {/* Consolidated Custody Breakdown across all registered funds */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="bg-sky-50/90 border border-sky-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800 flex items-center gap-1">
@@ -841,17 +834,6 @@ export default function TreasurerView({
                   </span>
                   <p className="text-sm sm:text-base font-mono font-black text-emerald-950 tabular-nums mt-0.5">
                     PHP {totalChannelBreakdown.cash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </p>
-                </div>
-              </div>
-              <div className="bg-amber-50/90 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 flex items-center gap-1">
-                    <Receipt className="w-3 h-3 shrink-0" />
-                    <span>Collectibles</span>
-                  </span>
-                  <p className="text-sm sm:text-base font-mono font-black text-amber-950 tabular-nums mt-0.5">
-                    PHP {totalChannelBreakdown.collectibles.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </p>
                 </div>
               </div>
@@ -911,7 +893,7 @@ export default function TreasurerView({
                               <button
                                 type="button"
                                 onClick={() => openFundBreakdownModal(fund, 'transfer')}
-                                title="Transfer between FCCT Savings, Cash on Hand, and Collectibles or reconcile breakdown"
+                                title="Transfer between FCCT Savings and Cash on Hand or reconcile breakdown"
                                 className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-[#1B4332] bg-[#EAF4EC] hover:bg-emerald-200/80 border border-[#B8CDBE] rounded-lg transition-colors cursor-pointer"
                               >
                                 <ArrowLeftRight className="w-3 h-3" />
@@ -969,8 +951,8 @@ export default function TreasurerView({
                       </div>
                     </div>
 
-                    {/* Per-Fund Breakdown: Savings Deposit (FCCT), Cash on Hand, Collectibles */}
-                    <div className="bg-[#F7F4EF] border border-[#E5E0D5] rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                    {/* Per-Fund Breakdown: Savings Deposit (FCCT) & Cash on Hand */}
+                    <div className="bg-[#F7F4EF] border border-[#E5E0D5] rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                       <div className="min-w-0">
                         <span className="text-[10px] font-bold text-sky-800 block truncate">Savings (FCCT)</span>
                         <span className="font-mono font-bold text-sky-950 tabular-nums whitespace-nowrap">
@@ -981,12 +963,6 @@ export default function TreasurerView({
                         <span className="text-[10px] font-bold text-emerald-800 block truncate">Cash on Hand</span>
                         <span className="font-mono font-bold text-emerald-950 tabular-nums whitespace-nowrap">
                           PHP {breakdown.cash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] font-bold text-amber-800 block truncate">Collectibles</span>
-                        <span className="font-mono font-bold text-amber-950 tabular-nums whitespace-nowrap">
-                          PHP {breakdown.collectibles.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                       </div>
                     </div>
@@ -1346,7 +1322,7 @@ export default function TreasurerView({
               <span className="text-lg font-black text-rose-800 font-mono">{duesStats.unpaid.toLocaleString()}</span>
             </div>
             <div className="bg-rose-50 border border-rose-300 p-3 rounded-xl">
-              <span className="text-[11px] font-bold text-rose-900 uppercase block">Collectibles (Unpaid)</span>
+              <span className="text-[11px] font-bold text-rose-900 uppercase block">Unpaid Dues Balance</span>
               <span className="text-lg font-black text-rose-800 font-mono">PHP {duesStats.collectibles.toLocaleString()}</span>
               <span className="block text-[10px] font-semibold text-rose-700">{duesStats.unpaid} unpaid × PHP {duesAmount.toLocaleString()}</span>
             </div>
@@ -1480,7 +1456,7 @@ export default function TreasurerView({
                   <th className="px-3 py-2 bg-[#F0EAE1]">Member</th>
                   <th className="px-3 py-2 bg-[#F0EAE1]">Standing</th>
                   <th className="px-3 py-2 bg-[#F0EAE1]">Receipt</th>
-                  <th className="px-3 py-2 text-right bg-[#F0EAE1]">Paid / Collectible</th>
+                  <th className="px-3 py-2 text-right bg-[#F0EAE1]">Paid / Balance</th>
                   <th className="px-3 py-2 text-right bg-[#F0EAE1]">Action</th>
                 </tr>
               </thead>
@@ -1528,7 +1504,7 @@ export default function TreasurerView({
                       {row.payment ? (
                         <span className="text-emerald-800">Paid PHP {row.payment.amount.toLocaleString()}</span>
                       ) : row.standing === 'Unpaid' ? (
-                        <span className="text-rose-700">Collectible PHP {duesAmount.toLocaleString()}</span>
+                        <span className="text-rose-700">Unpaid PHP {duesAmount.toLocaleString()}</span>
                       ) : '—'}
                     </td>
                     <td className="px-3 py-2.5 text-right">
@@ -2574,14 +2550,14 @@ export default function TreasurerView({
                     </p>
                   )}
 
-                  {/* Fund Channel Selection: Cash on Hand, Savings Deposit (FCCT), or Collectibles */}
+                  {/* Fund Channel Selection: Cash on Hand or Savings Deposit (FCCT) */}
                   <div className="pt-1">
                     <label htmlFor="tx-fund-channel" className="block text-[11px] font-bold text-[#1B4332] uppercase mb-1">
-                      Custody Channel (FCCT Savings / Cash on Hand / Collectibles)
+                      Custody Channel (FCCT Savings / Cash on Hand)
                     </label>
                     <select
                       id="tx-fund-channel"
-                      value={txFundChannel}
+                      value={txFundChannel === 'fcct' ? 'fcct' : 'cash'}
                       onChange={(e) => setTxFundChannel(e.target.value as FundChannel)}
                       className="w-full min-h-11 px-3.5 py-2 text-sm bg-white border border-[#8FA99A] rounded-xl text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2D6A4F]"
                     >
@@ -2594,11 +2570,6 @@ export default function TreasurerView({
                         {txType === 'income'
                           ? 'Savings Deposit (FCCT) — Deposited directly to FCCT passbook'
                           : 'Savings Deposit (FCCT) — Withdrawn from FCCT account'}
-                      </option>
-                      <option value="collectibles">
-                        {txType === 'income'
-                          ? 'Collectibles — Receivable / unpaid balance to collect later'
-                          : 'Collectibles — Adjustment / offset against collectibles'}
                       </option>
                     </select>
                   </div>
@@ -2920,18 +2891,15 @@ export default function TreasurerView({
                       min="0"
                       disabled={
                         fundFormInitialFcct.trim() !== '' ||
-                        fundFormInitialCash.trim() !== '' ||
-                        fundFormInitialCollectibles.trim() !== ''
+                        fundFormInitialCash.trim() !== ''
                       }
                       value={
                         fundFormInitialFcct.trim() !== '' ||
-                          fundFormInitialCash.trim() !== '' ||
-                          fundFormInitialCollectibles.trim() !== ''
+                          fundFormInitialCash.trim() !== ''
                           ? String(
                             Math.round(
                               ((parseFloat(fundFormInitialFcct) || 0) +
-                                (parseFloat(fundFormInitialCash) || 0) +
-                                (parseFloat(fundFormInitialCollectibles) || 0)) *
+                                (parseFloat(fundFormInitialCash) || 0)) *
                               100
                             ) / 100
                           )
@@ -2945,7 +2913,7 @@ export default function TreasurerView({
                     Optionally split the starting balance below. If left blank, the full initial fund starts in <strong>Cash on Hand</strong>.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-[#B8CDBE]/70">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-[#B8CDBE]/70">
                   <div>
                     <label className="block text-[10px] font-bold text-sky-900 uppercase mb-1">
                       Savings Deposit (FCCT)
@@ -2972,20 +2940,6 @@ export default function TreasurerView({
                       value={fundFormInitialCash}
                       onChange={(e) => setFundFormInitialCash(e.target.value)}
                       className="w-full px-3 py-2 text-xs bg-white border border-emerald-200 rounded-lg text-[#1B4332] font-mono focus:outline-none focus:border-emerald-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-amber-900 uppercase mb-1">
-                      Collectibles
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="0.00"
-                      value={fundFormInitialCollectibles}
-                      onChange={(e) => setFundFormInitialCollectibles(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white border border-amber-200 rounded-lg text-[#1B4332] font-mono focus:outline-none focus:border-amber-600"
                     />
                   </div>
                 </div>
@@ -3253,13 +3207,12 @@ export default function TreasurerView({
         </div>
       )}
 
-      {/* FUND BREAKDOWN & CHANNEL TRANSFER MODAL (FCCT Savings / Cash on Hand / Collectibles) */}
+      {/* FUND BREAKDOWN & CHANNEL TRANSFER MODAL (FCCT Savings / Cash on Hand) */}
       {editingFundBreakdown && (() => {
         const liveBreakdown = getFundChannelBreakdown(editingFundBreakdown, transactions);
         const reconcileSum = Math.round(
           ((parseFloat(reconcileFcct) || 0) +
-            (parseFloat(reconcileCash) || 0) +
-            (parseFloat(reconcileCollectibles) || 0)) *
+            (parseFloat(reconcileCash) || 0)) *
           100
         ) / 100;
         const expectedBalance = Math.round((Number(editingFundBreakdown.currentBalance) || 0) * 100) / 100;
@@ -3293,7 +3246,7 @@ export default function TreasurerView({
 
               {/* Current Live Channel Snapshot */}
               <div className="px-5 pt-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5">
                     <span className="text-[10px] font-bold uppercase text-sky-800 block">Savings Deposit (FCCT)</span>
                     <span className="font-mono font-black text-sm text-sky-950 tabular-nums">{formatPhp(liveBreakdown.fcct)}</span>
@@ -3301,10 +3254,6 @@ export default function TreasurerView({
                   <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
                     <span className="text-[10px] font-bold uppercase text-emerald-800 block">Cash on Hand</span>
                     <span className="font-mono font-black text-sm text-emerald-950 tabular-nums">{formatPhp(liveBreakdown.cash)}</span>
-                  </div>
-                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5">
-                    <span className="text-[10px] font-bold uppercase text-amber-800 block">Collectibles</span>
-                    <span className="font-mono font-black text-sm text-amber-950 tabular-nums">{formatPhp(liveBreakdown.collectibles)}</span>
                   </div>
                 </div>
 
@@ -3342,7 +3291,7 @@ export default function TreasurerView({
               {breakdownModalTab === 'transfer' ? (
                 <form onSubmit={handleFundTransferSubmit} className="p-5 space-y-4">
                   <p className="text-xs text-[#33473D]">
-                    Move money between custody channels inside this fund (for example, depositing Cash on Hand into FCCT Savings, withdrawing from FCCT, or recording a collected receivable). Total fund balance remains unchanged and income/expense totals are not inflated.
+                    Move money between custody channels inside this fund (for example, depositing Cash on Hand into FCCT Savings or withdrawing from FCCT). Total fund balance remains unchanged and income/expense totals are not inflated.
                   </p>
 
                   {/* Quick Presets */}
@@ -3369,52 +3318,39 @@ export default function TreasurerView({
                     >
                       Withdraw FCCT → Cash
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTransferFromChannel('collectibles');
-                        setTransferToChannel('cash');
-                        setTransferError('');
-                      }}
-                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-[#B8CDBE] text-[#1B4332] hover:bg-[#EAF4EC] cursor-pointer"
-                    >
-                      Collect Receivable → Cash
-                    </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-[#18372D] uppercase mb-1">From Channel</label>
                       <select
-                        value={transferFromChannel}
+                        value={transferFromChannel === 'fcct' ? 'fcct' : 'cash'}
                         onChange={(e) => {
                           const nextFrom = e.target.value as FundChannel;
                           setTransferFromChannel(nextFrom);
-                          if (nextFrom === transferToChannel) {
-                            setTransferToChannel(nextFrom === 'fcct' ? 'cash' : 'fcct');
-                          }
+                          setTransferToChannel(nextFrom === 'fcct' ? 'cash' : 'fcct');
                           setTransferError('');
                         }}
                         className="w-full px-3 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-[#1B4332] focus:outline-none focus:border-emerald-600"
                       >
                         <option value="cash">Cash on Hand</option>
                         <option value="fcct">Savings Deposit (FCCT)</option>
-                        <option value="collectibles">Collectibles</option>
                       </select>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-[#18372D] uppercase mb-1">To Channel</label>
                       <select
-                        value={transferToChannel}
+                        value={transferToChannel === 'fcct' ? 'fcct' : 'cash'}
                         onChange={(e) => {
-                          setTransferToChannel(e.target.value as FundChannel);
+                          const nextTo = e.target.value as FundChannel;
+                          setTransferToChannel(nextTo);
+                          setTransferFromChannel(nextTo === 'fcct' ? 'cash' : 'fcct');
                           setTransferError('');
                         }}
                         className="w-full px-3 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-[#1B4332] focus:outline-none focus:border-emerald-600"
                       >
                         <option value="fcct">Savings Deposit (FCCT)</option>
                         <option value="cash">Cash on Hand</option>
-                        <option value="collectibles">Collectibles</option>
                       </select>
                     </div>
                   </div>
@@ -3447,7 +3383,7 @@ export default function TreasurerView({
                       maxLength={200}
                       value={transferNote}
                       onChange={(e) => setTransferNote(e.target.value)}
-                      placeholder="e.g. FCCT deposit slip #1042, collected member receivable"
+                      placeholder="e.g. FCCT deposit slip #1042, cash withdrawal for farm supplies"
                       className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-[#1B4332] focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -3475,7 +3411,7 @@ export default function TreasurerView({
               ) : (
                 <form onSubmit={handleFundReconcileSubmit} className="p-5 space-y-4">
                   <p className="text-xs text-[#33473D]">
-                    Enter the exact custody figures from the FCCT passbook, physical cash count, and collectibles list. Their total must equal the fund's live balance ({formatPhp(expectedBalance)}).
+                    Enter the exact custody figures from the FCCT passbook and physical cash count. Their total must equal the fund's live balance ({formatPhp(expectedBalance)}).
                   </p>
 
                   <div className="space-y-3">
@@ -3534,35 +3470,6 @@ export default function TreasurerView({
                           setReconcileError('');
                         }}
                         className="w-full px-3.5 py-2.5 text-sm bg-white border border-emerald-200 rounded-xl text-[#1B4332] font-mono focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-xs font-bold text-amber-900 uppercase">Collectibles (PHP)</label>
-                        {Math.abs(reconcileDiff) >= 0.01 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = Math.round(((parseFloat(reconcileCollectibles) || 0) + reconcileDiff) * 100) / 100;
-                              setReconcileCollectibles(String(next));
-                              setReconcileError('');
-                            }}
-                            className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
-                          >
-                            Apply remainder ({reconcileDiff >= 0 ? '+' : ''}{reconcileDiff.toFixed(2)})
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        type="number"
-                        step="any"
-                        value={reconcileCollectibles}
-                        onChange={(e) => {
-                          setReconcileCollectibles(e.target.value);
-                          setReconcileError('');
-                        }}
-                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-amber-200 rounded-xl text-[#1B4332] font-mono focus:outline-none focus:border-amber-600"
                       />
                     </div>
                   </div>
