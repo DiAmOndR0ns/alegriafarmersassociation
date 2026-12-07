@@ -105,4 +105,91 @@ describe('Archive-First & Permanent Delete UI Modals', () => {
     expect(html).toContain('Protected');
     expect(html).toContain('Delete Permanently');
   });
+
+  it('excludes hidden announcements and archived activities from countArchivedRecords and ArchiveVaultModal', () => {
+    const props = {
+      members: [],
+      users: [],
+      meetings: [],
+      resolutions: [],
+      funds: [],
+      transactions: [],
+      announcements: [
+        {
+          id: 'ann-1',
+          title: 'Hidden Irrigation Advisory',
+          content: 'Water schedule update',
+          category: 'Weather' as const,
+          datePosted: '2026-03-10',
+          postedBy: 'PIO',
+          priority: 'Medium' as const,
+          isArchived: true,
+          archivedDate: '2026-03-15',
+          archivedBy: 'PIO',
+        },
+      ],
+      activities: [
+        {
+          id: 'act-1',
+          title: 'Archived Planting Seminar',
+          description: 'Completed field seminar',
+          category: 'Seminar' as const,
+          scheduledDate: '2026-02-20',
+          scheduledTime: '09:00',
+          location: 'Barangay Hall',
+          organizer: 'PIO',
+          status: 'Completed' as const,
+          isArchived: true,
+          archivedDate: '2026-03-01',
+          archivedBy: 'PIO',
+        },
+      ],
+      achievements: [
+        {
+          id: 'ach-1',
+          title: 'Archived Typo Award',
+          description: 'Duplicate entry',
+          year: '2026',
+          icon: 'Trophy' as const,
+          isArchived: true,
+          archivedDate: '2026-03-02',
+          archivedBy: 'PIO',
+        },
+      ],
+      products: [],
+      inventory: [],
+    };
+
+    expect(countArchivedRecords(props)).toBe(1);
+
+    const html = renderToStaticMarkup(
+      <ArchiveVaultModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onRestore={vi.fn()}
+        onPermanentDelete={vi.fn()}
+        {...props}
+      />
+    );
+    expect(html).toContain('President Archive Vault (1)');
+    expect(html).toContain('Archived Typo Award');
+    expect(html).not.toContain('Hidden Irrigation Advisory');
+    expect(html).not.toContain('Archived Planting Seminar');
+  });
+
+  it('renders ArchiveRecordModal in hide mode for announcements', () => {
+    const html = renderToStaticMarkup(
+      <ArchiveRecordModal
+        isOpen={true}
+        mode="hide"
+        entityLabel="Announcement"
+        recordTitle="Old Advisory"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(html).toContain('Hide Announcement');
+    expect(html).toContain('Hidden Notices');
+    expect(html).toContain('Reason for hiding (optional)');
+  });
 });

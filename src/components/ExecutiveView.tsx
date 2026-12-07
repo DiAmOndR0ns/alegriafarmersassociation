@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { Member, Meeting, Resolution, FinancialTransaction, SystemLog, OfficerRole, User, AssociationActivity, AssociationAchievement, Announcement, Product, InventoryItem, LivestockIgpState, OrganizationFund, PasswordResetResult, DelegationRequest, DelegationScope, MembershipPayment } from '../types';
+import { Member, Meeting, Resolution, FinancialTransaction, SystemLog, OfficerRole, User, AssociationActivity, AssociationAchievement, Product, InventoryItem, LivestockIgpState, OrganizationFund, PasswordResetResult, DelegationRequest, DelegationScope, MembershipPayment } from '../types';
 import { getDerivedMemberStatus } from '../utils/membership';
 import {
   FinancialApprovalGroup,
@@ -41,7 +41,6 @@ interface ExecutiveViewProps {
   onToggleArchiveUser?: (id: string, archive: boolean, reason?: string) => void;
   onDeleteUser?: (id: string, reason?: string) => void;
   onUpdateUserRole?: (id: string, newRole: OfficerRole | 'Member') => Promise<void>;
-  announcements?: Announcement[];
   products?: Product[];
   achievements?: AssociationAchievement[];
   inventory?: InventoryItem[];
@@ -55,10 +54,6 @@ interface ExecutiveViewProps {
   onDeleteTransaction?: (id: string, reason?: string) => void;
   onToggleArchiveFund?: (id: string, archive: boolean, reason?: string) => void;
   onDeleteFund?: (id: string, reason?: string) => void;
-  onToggleArchiveAnnouncement?: (id: string, archive: boolean, reason?: string) => void;
-  onDeleteAnnouncement?: (id: string, reason?: string) => void;
-  onToggleArchiveActivity?: (id: string, archive: boolean, reason?: string) => void;
-  onDeleteActivity?: (id: string, reason?: string) => void;
   onToggleArchiveAchievement?: (id: string, archive: boolean, reason?: string) => void;
   onDeleteAchievement?: (id: string, reason?: string) => void;
   onToggleArchiveProduct?: (id: string, archive: boolean, reason?: string) => void;
@@ -130,7 +125,6 @@ export default function ExecutiveView({
   onToggleArchiveUser,
   onDeleteUser,
   onUpdateUserRole,
-  announcements = [],
   products = [],
   achievements = [],
   inventory = [],
@@ -144,10 +138,6 @@ export default function ExecutiveView({
   onDeleteTransaction,
   onToggleArchiveFund,
   onDeleteFund,
-  onToggleArchiveAnnouncement,
-  onDeleteAnnouncement,
-  onToggleArchiveActivity,
-  onDeleteActivity,
   onToggleArchiveAchievement,
   onDeleteAchievement,
   onToggleArchiveProduct,
@@ -413,14 +403,12 @@ export default function ExecutiveView({
         resolutions,
         funds,
         transactions,
-        announcements,
-        activities,
         achievements,
         products,
         inventory,
         livestockIgp,
       }),
-    [members, users, meetings, resolutions, funds, transactions, announcements, activities, achievements, products, inventory, livestockIgp]
+    [members, users, meetings, resolutions, funds, transactions, achievements, products, inventory, livestockIgp]
   );
 
   // Administrative actions remain locked until this signed-in officer reauthenticates.
@@ -3392,8 +3380,6 @@ export default function ExecutiveView({
         resolutions={resolutions}
         funds={funds}
         transactions={transactions}
-        announcements={announcements}
-        activities={activities}
         achievements={achievements}
         products={products}
         inventory={inventory}
@@ -3406,8 +3392,6 @@ export default function ExecutiveView({
             case 'resolution': onToggleArchiveResolution?.(id, false); break;
             case 'fund': onToggleArchiveFund?.(id, false); break;
             case 'transaction': onToggleArchiveTransaction?.(id, false); break;
-            case 'announcement': onToggleArchiveAnnouncement?.(id, false); break;
-            case 'activity': onToggleArchiveActivity?.(id, false); break;
             case 'achievement': onToggleArchiveAchievement?.(id, false); break;
             case 'product': onToggleArchiveProduct?.(id, false); break;
             case 'inventory': onToggleArchiveInventory?.(id, false); break;
@@ -3424,8 +3408,6 @@ export default function ExecutiveView({
             case 'resolution': onDeleteResolution?.(id, reason); break;
             case 'fund': onDeleteFund?.(id, reason); break;
             case 'transaction': onDeleteTransaction?.(id, reason); break;
-            case 'announcement': onDeleteAnnouncement?.(id, reason); break;
-            case 'activity': onDeleteActivity?.(id, reason); break;
             case 'achievement': onDeleteAchievement?.(id, reason); break;
             case 'product': onDeleteProduct?.(id, reason); break;
             case 'inventory': onDeleteInventory?.(id, reason); break;

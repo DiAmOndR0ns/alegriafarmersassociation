@@ -26,8 +26,6 @@ type VaultEntityKey =
   | 'resolution'
   | 'fund'
   | 'transaction'
-  | 'announcement'
-  | 'activity'
   | 'achievement'
   | 'product'
   | 'inventory'
@@ -58,8 +56,10 @@ export interface ArchiveVaultModalProps {
   resolutions: Resolution[];
   funds: OrganizationFund[];
   transactions: FinancialTransaction[];
-  announcements: Announcement[];
-  activities: AssociationActivity[];
+  /** Accepted for backwards compatibility; hidden announcements are audit-retained exclusively in the PIO Dashboard. */
+  announcements?: Announcement[];
+  /** Accepted for backwards compatibility; archived activities are audit-retained exclusively in the PIO Dashboard. */
+  activities?: AssociationActivity[];
   achievements: AssociationAchievement[];
   products: Product[];
   inventory: InventoryItem[];
@@ -75,8 +75,10 @@ export function countArchivedRecords(data: {
   resolutions: Resolution[];
   funds: OrganizationFund[];
   transactions: FinancialTransaction[];
-  announcements: Announcement[];
-  activities: AssociationActivity[];
+  /** Ignored: hidden announcements remain permanently in the PIO Dashboard for audit history. */
+  announcements?: Announcement[];
+  /** Ignored: archived activities remain permanently in the PIO Dashboard for audit history. */
+  activities?: AssociationActivity[];
   achievements: AssociationAchievement[];
   products: Product[];
   inventory: InventoryItem[];
@@ -89,8 +91,6 @@ export function countArchivedRecords(data: {
     data.resolutions.filter((x) => x.isArchived).length +
     data.funds.filter((x) => x.isArchived).length +
     data.transactions.filter((x) => x.isArchived).length +
-    data.announcements.filter((x) => x.isArchived).length +
-    data.activities.filter((x) => x.isArchived).length +
     data.achievements.filter((x) => x.isArchived).length +
     data.products.filter((x) => x.isArchived).length +
     data.inventory.filter((x) => x.isArchived).length +
@@ -109,8 +109,6 @@ export default function ArchiveVaultModal({
   resolutions,
   funds,
   transactions,
-  announcements,
-  activities,
   achievements,
   products,
   inventory,
@@ -239,38 +237,6 @@ export default function ArchiveVaultModal({
         });
       });
 
-    announcements
-      .filter((a) => a.isArchived)
-      .forEach((a) =>
-        list.push({
-          key: `announcement:${a.id}`,
-          entity: 'announcement',
-          entityLabel: 'Announcement',
-          id: a.id,
-          title: a.title,
-          subtitle: `${a.category} • Posted ${a.datePosted}`,
-          archivedDate: a.archivedDate,
-          archivedBy: a.archivedBy,
-          archiveReason: a.archiveReason,
-        })
-      );
-
-    activities
-      .filter((a) => a.isArchived)
-      .forEach((a) =>
-        list.push({
-          key: `activity:${a.id}`,
-          entity: 'activity',
-          entityLabel: 'Activity',
-          id: a.id,
-          title: a.title,
-          subtitle: `${a.scheduledDate} • ${a.location}`,
-          archivedDate: a.archivedDate,
-          archivedBy: a.archivedBy,
-          archiveReason: a.archiveReason,
-        })
-      );
-
     achievements
       .filter((a) => a.isArchived)
       .forEach((a) =>
@@ -385,8 +351,6 @@ export default function ArchiveVaultModal({
     resolutions,
     funds,
     transactions,
-    announcements,
-    activities,
     achievements,
     products,
     inventory,
@@ -429,7 +393,7 @@ export default function ArchiveVaultModal({
                 President Archive Vault ({items.length})
               </h3>
               <p className="text-[11px] text-[#D8F3DC]">
-                Review, restore, or permanently purge archived association records. Audited financial &amp; closed-year records remain archive-only.
+                Review, restore, or permanently purge archived association records. Audited financial &amp; closed-year records remain archive-only; hidden announcements &amp; archived activities are permanently retained in the PIO Dashboard.
               </p>
             </div>
           </div>

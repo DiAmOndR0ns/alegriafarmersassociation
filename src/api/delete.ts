@@ -42,6 +42,12 @@ function assertEntityDeletePermission(actorRole: string, entity: string, table: 
       'Membership payment records are archive/void-only and cannot be permanently deleted.'
     );
   }
+  if (table === 'announcements' || table === 'activities') {
+    throw new DeleteGuardError(
+      403,
+      'Announcements and activities are retained permanently for audit history and cannot be deleted. Hide announcements or archive activities in the PIO dashboard instead.'
+    );
+  }
 
   // Unapproved pending registration applications may be rejected/removed directly
   // by the Secretary, Treasurer, or President (no roster or ledger history yet).

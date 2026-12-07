@@ -4158,56 +4158,6 @@ export default function App() {
     }
   };
 
-  const handleDeleteActivity = async (id: string, reason?: string) => {
-    if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Only the President may permanently delete archived activities.', 'error');
-      return;
-    }
-    const target = activities.find(a => a.id === id);
-    if (!target) return;
-    if (!target.isArchived) {
-      showToastMessage('Archive this activity first before permanent deletion.', 'error');
-      return;
-    }
-    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
-    if (isOnline) {
-      const ok = await deleteFromDatabase('activity', id, { confirmPermanent: true, reason: cleanReason });
-      if (!ok) return;
-    }
-    const updated = activities.filter(a => a.id !== id);
-    setActivities(updated);
-    appDataRef.current.activities = updated;
-    updateStorage('bafa_activities', updated);
-    storeDeletedId('activities', id);
-
-    const linkedAnnId = `ann-act-${id}`;
-    const linkedAnn = announcements.find(a => a.id === linkedAnnId);
-    const updatedAnnouncements = linkedAnn
-      ? announcements.filter(a => a.id !== linkedAnnId)
-      : announcements;
-    if (linkedAnn) {
-      setAnnouncements(updatedAnnouncements);
-      appDataRef.current.announcements = updatedAnnouncements;
-      updateStorage('bafa_announcements', updatedAnnouncements);
-      storeDeletedId('announcements', linkedAnnId);
-      if (linkedAnn.isArchived) {
-        await deleteFromDatabase('announcement', linkedAnnId, { confirmPermanent: true, reason: cleanReason });
-      }
-    }
-
-    logAction('Permanently Deleted Activity', `Permanently deleted archived activity "${target.title}" (Reason: ${cleanReason})`);
-    if (isOnline) {
-      showToastMessage(`Permanently deleted activity "${target.title}".`, 'warning');
-      pushAllDataToCloud({
-        activities: updated,
-        ...(linkedAnn ? { announcements: updatedAnnouncements } : {})
-      }, { silent: true, source: 'Permanent Activity Deletion' });
-    } else {
-      addToSyncQueue('delete', 'activity', { id, reason: cleanReason });
-      if (linkedAnn) addToSyncQueue('delete', 'announcement', { id: linkedAnnId, reason: cleanReason });
-    }
-  };
-
   const handleAddAchievement = (achievementData: Omit<AssociationAchievement, 'id'>) => {
     if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
       showToastMessage('Only the PIO or President may manage association achievements.', 'error');
@@ -4827,7 +4777,7 @@ export default function App() {
 
   const handleToggleArchiveAnnouncement = (id: string, archive: boolean, reason?: string) => {
     if (!currentUser || !['PIO', 'President'].includes(currentUser.role)) {
-      showToastMessage('Only the PIO or President may archive or restore announcements.', 'error');
+      showToastMessage('Only the PIO or President may hide or show announcements.', 'error');
       return;
     }
     const targetAnn = announcements.find(a => a.id === id);
@@ -4847,57 +4797,24 @@ export default function App() {
 
     if (isOnline) {
       logAction(
-        archive ? 'Archived Announcement' : 'Restored Announcement',
-        `${archive ? 'Archived' : 'Restored to active board'}: "${targetAnn.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
+        archive ? 'Hid Announcement' : 'Restored Announcement to Portal',
+        `${archive ? 'Hidden from Guest Portal & Member Board' : 'Shown again on active board'}: "${targetAnn.title}"${cleanReason ? ` (Reason: ${cleanReason})` : ''}`
       );
       showToastMessage(
         archive
-          ? `Archived "${targetAnn.title}". It is hidden from public and member boards.`
-          : `Restored "${targetAnn.title}" to the active announcements board.`,
+          ? `Hidden "${targetAnn.title}" from public and member boards. Retained under Hidden Notices for audit history.`
+          : `Showing "${targetAnn.title}" again on the active announcements board.`,
         'info'
       );
-      pushAllDataToCloud({ announcements: updated }, { silent: true, source: archive ? 'Announcement Archived' : 'Announcement Restored' });
+      pushAllDataToCloud({ announcements: updated }, { silent: true, source: archive ? 'Announcement Hidden' : 'Announcement Restored' });
     } else {
       addToSyncQueue('update', 'announcement', updatedAnn);
       showToastMessage(
         archive
-          ? `Archived "${targetAnn.title}" offline. Will sync on reconnection.`
+          ? `Hidden "${targetAnn.title}" offline. Will sync on reconnection.`
           : `Restored "${targetAnn.title}" offline. Will sync on reconnection.`,
         'info'
       );
-    }
-  };
-
-  const handleDeleteAnnouncement = async (id: string, reason?: string) => {
-    if (!currentUser || currentUser.role !== 'President') {
-      showToastMessage('Only the President may permanently delete archived announcements.', 'error');
-      return;
-    }
-    const targetAnn = announcements.find(a => a.id === id);
-    if (!targetAnn) return;
-    if (!targetAnn.isArchived) {
-      showToastMessage('Archive this announcement first before permanent deletion.', 'error');
-      return;
-    }
-    const titleStr = targetAnn.title;
-    const cleanReason = reason?.trim() || 'Confirmed permanent deletion';
-    if (isOnline) {
-      const ok = await deleteFromDatabase('announcement', id, { confirmPermanent: true, reason: cleanReason });
-      if (!ok) return;
-    }
-
-    const updated = announcements.filter(a => a.id !== id);
-    setAnnouncements(updated);
-    appDataRef.current.announcements = updated;
-    updateStorage('bafa_announcements', updated);
-    storeDeletedId('announcements', id);
-
-    logAction('Permanently Deleted Announcement', `Permanently deleted archived announcement "${titleStr}" (Reason: ${cleanReason})`);
-    if (isOnline) {
-      showToastMessage(`Announcement "${titleStr}" permanently removed.`, 'warning');
-      pushAllDataToCloud({ announcements: updated }, { silent: true, source: 'Permanent Announcement Deletion' });
-    } else {
-      addToSyncQueue('delete', 'announcement', { id, title: titleStr, reason: cleanReason });
     }
   };
 
@@ -6989,7 +6906,6 @@ export default function App() {
                     onToggleArchiveUser={currentRole === 'President' ? handleToggleArchiveUser : undefined}
                     onDeleteUser={currentRole === 'President' ? handleDeleteUser : undefined}
                     onUpdateUserRole={handleUpdateUserRole}
-                    announcements={announcements}
                     products={products}
                     achievements={achievements}
                     inventory={inventory}
@@ -7003,10 +6919,6 @@ export default function App() {
                     onDeleteTransaction={currentRole === 'President' ? handleDeleteTransaction : undefined}
                     onToggleArchiveFund={currentRole === 'President' ? handleToggleArchiveFund : undefined}
                     onDeleteFund={currentRole === 'President' ? handleDeleteFund : undefined}
-                    onToggleArchiveAnnouncement={currentRole === 'President' ? handleToggleArchiveAnnouncement : undefined}
-                    onDeleteAnnouncement={currentRole === 'President' ? handleDeleteAnnouncement : undefined}
-                    onToggleArchiveActivity={currentRole === 'President' ? handleToggleArchiveActivity : undefined}
-                    onDeleteActivity={currentRole === 'President' ? handleDeleteActivity : undefined}
                     onToggleArchiveAchievement={currentRole === 'President' ? handleToggleArchiveAchievement : undefined}
                     onDeleteAchievement={currentRole === 'President' ? handleDeleteAchievement : undefined}
                     onToggleArchiveProduct={currentRole === 'President' ? handleToggleArchiveProduct : undefined}
@@ -7253,14 +7165,12 @@ export default function App() {
                     achievements={achievements}
                     onAddAnnouncement={handleAddAnnouncement}
                     onToggleArchiveAnnouncement={handleToggleArchiveAnnouncement}
-                    onDeleteAnnouncement={currentRole === 'President' ? handleDeleteAnnouncement : undefined}
                     onAddAchievement={handleAddAchievement}
                     onToggleArchiveAchievement={handleToggleArchiveAchievement}
                     onDeleteAchievement={currentRole === 'President' ? handleDeleteAchievement : undefined}
                     onAddActivity={handleAddActivity}
                     onUpdateActivity={handleUpdateActivity}
                     onToggleArchiveActivity={handleToggleArchiveActivity}
-                    onDeleteActivity={currentRole === 'President' ? handleDeleteActivity : undefined}
                     postedByName={
                       currentRole === 'President'
                         ? `President (${currentUser?.name || 'AFA President'})`

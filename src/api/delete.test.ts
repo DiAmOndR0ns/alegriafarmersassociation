@@ -207,4 +207,17 @@ describe('/api/db/delete archive-first & governance guardrails', () => {
       expect(getResult().statusCode).toBe(403);
     }
   });
+
+  it('blocks permanent deletion of announcements and activities even for President (PIO audit-retained)', async () => {
+    for (const entity of ['announcement', 'activity']) {
+      const { req, res, getResult } = createMockReqRes({
+        entity,
+        id: 'pio-rec-1',
+        confirmPermanent: true,
+      });
+      await handler(req, res);
+      expect(getResult().statusCode).toBe(403);
+      expect(getResult().payload.message).toContain('retained permanently for audit history');
+    }
+  });
 });

@@ -7,7 +7,7 @@ import {
   Megaphone, Plus, Trash2, Calendar, Shield, Tag, AlertTriangle, 
   CloudSun, DollarSign, Printer, CheckCircle, Clock, MapPin, 
   Edit3, FileText, Check, X, Trophy, Archive, ArchiveRestore,
-  Camera, Users
+  Camera, Users, Eye, EyeOff
 } from 'lucide-react';
 
 interface PioViewProps {
@@ -17,14 +17,12 @@ interface PioViewProps {
   achievements: AssociationAchievement[];
   onAddAnnouncement: (ann: Omit<Announcement, 'id' | 'datePosted'>) => void;
   onToggleArchiveAnnouncement?: (id: string, archive: boolean, reason?: string) => void;
-  onDeleteAnnouncement?: (id: string, reason?: string) => void;
   onAddAchievement: (achievement: Omit<AssociationAchievement, 'id'>) => void;
   onToggleArchiveAchievement?: (id: string, archive: boolean, reason?: string) => void;
   onDeleteAchievement?: (id: string, reason?: string) => void;
   onAddActivity: (activity: Omit<AssociationActivity, 'id'>) => void;
   onUpdateActivity: (activity: AssociationActivity) => void;
   onToggleArchiveActivity?: (id: string, archive: boolean, reason?: string) => void;
-  onDeleteActivity?: (id: string, reason?: string) => void;
   onOpenReportModal?: () => void;
   /** Name credited as the author of new announcements (defaults to the PIO). */
   postedByName?: string;
@@ -39,14 +37,12 @@ export default function PioView({
   achievements = [],
   onAddAnnouncement,
   onToggleArchiveAnnouncement,
-  onDeleteAnnouncement,
   onAddAchievement,
   onToggleArchiveAchievement,
   onDeleteAchievement,
   onAddActivity,
   onUpdateActivity,
   onToggleArchiveActivity,
-  onDeleteActivity,
   onOpenReportModal,
   postedByName = 'PIO',
   activityOrganizerName = 'PIO',
@@ -63,7 +59,7 @@ export default function PioView({
     subtitle?: string;
   } | null>(null);
   const [permDeleteTarget, setPermDeleteTarget] = useState<{
-    type: 'announcement' | 'activity' | 'achievement';
+    type: 'achievement';
     id: string;
     title: string;
     archivedDate?: string;
@@ -547,7 +543,7 @@ export default function PioView({
       {/* TAB 1: ANNOUNCEMENTS */}
       {activeTab === 'bulletins' && (
         <div className="space-y-4">
-          {/* Active / Archived / All Filter Bar */}
+          {/* Active / Hidden Notices / All Filter Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -570,8 +566,8 @@ export default function PioView({
                     : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-amber-50'
                 }`}
               >
-                <Archive className="w-3.5 h-3.5" />
-                <span>Archived ({archivedAnnouncements.length})</span>
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>Hidden Notices ({archivedAnnouncements.length})</span>
               </button>
               <button
                 type="button"
@@ -586,7 +582,7 @@ export default function PioView({
               </button>
             </div>
             <span className="text-[11px] text-[#4A5F57]">
-              Archived bulletins are hidden from the public Guest Portal and Member Board.
+              Hidden notices are removed from the public Guest Portal and Member Board, and remain permanently retained here for audit history.
             </span>
           </div>
 
@@ -614,7 +610,7 @@ export default function PioView({
                       <div className="flex items-center gap-1.5 shrink-0">
                         {ann.isArchived && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
-                            Archived
+                            Hidden
                           </span>
                         )}
                         <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${getPriorityClass(ann.priority)}`}>
@@ -626,7 +622,7 @@ export default function PioView({
                     <h3 className="text-base font-bold text-[#1B4332] leading-snug">{ann.title}</h3>
                     <p className="text-xs text-[#6A7F72] mt-1">
                       Posted: {ann.datePosted}
-                      {ann.isArchived && ann.archivedDate ? ` • Archived: ${ann.archivedDate}` : ''}
+                      {ann.isArchived && ann.archivedDate ? ` • Hidden: ${ann.archivedDate}` : ''}
                     </p>
 
                     <p className="text-sm text-[#4B6259] mt-3 whitespace-pre-line leading-relaxed">
@@ -659,37 +655,19 @@ export default function PioView({
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
                                 : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
                             }`}
-                            title={ann.isArchived ? 'Restore Announcement to Active Board' : 'Archive Announcement'}
+                            title={ann.isArchived ? 'Show Announcement on Guest Portal & Member Board' : 'Hide Announcement from Portal & Member Board'}
                           >
                             {ann.isArchived ? (
                               <>
-                                <ArchiveRestore className="w-3.5 h-3.5" />
-                                <span>Restore</span>
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Show on Portal</span>
                               </>
                             ) : (
                               <>
-                                <Archive className="w-3.5 h-3.5" />
-                                <span>Archive</span>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>Hide</span>
                               </>
                             )}
-                          </button>
-                        )}
-                        {ann.isArchived && isPresident && onDeleteAnnouncement && (
-                          <button
-                            id={`delete-ann-${ann.id}`}
-                            type="button"
-                            onClick={() => setPermDeleteTarget({
-                              type: 'announcement',
-                              id: ann.id,
-                              title: ann.title,
-                              archivedDate: ann.archivedDate,
-                              archivedBy: ann.archivedBy,
-                              archiveReason: ann.archiveReason,
-                            })}
-                            className="text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 p-1.5 rounded-lg transition-all shrink-0 cursor-pointer"
-                            title="Delete Announcement Permanently (President Only)"
-                          >
-                            <Trash2 className="w-4 h-4" />
                           </button>
                         )}
                       </div>
@@ -700,7 +678,7 @@ export default function PioView({
             ) : (
               <div className="col-span-full bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72]">
                 {bulletinFilter === 'archived'
-                  ? 'No archived announcements yet.'
+                  ? 'No hidden announcements yet.'
                   : 'No active announcements posted on the board yet.'}
               </div>
             )}
@@ -726,11 +704,11 @@ export default function PioView({
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
               >
                 <Archive className="w-3.5 h-3.5" />
-                <span>Archived ({archivedActivities.length})</span>
+                <span>Archived Activities ({archivedActivities.length})</span>
               </button>
             </div>
             <span className="text-[11px] text-[#4A5F57]">
-              Archive activities instead of deleting directly; only the President may permanently remove archived entries.
+              Archived activities are hidden from active schedules and public feeds, and remain permanently retained in this PIO Archive for audit and event-expense reference.
             </span>
           </div>
           {visibleActivities.length > 0 ? (
@@ -787,23 +765,6 @@ export default function PioView({
                               >
                                 <ArchiveRestore className="w-3.5 h-3.5" />
                                 <span>Restore</span>
-                              </button>
-                            )}
-                            {isPresident && onDeleteActivity && (
-                              <button
-                                type="button"
-                                onClick={() => setPermDeleteTarget({
-                                  type: 'activity',
-                                  id: act.id,
-                                  title: act.title,
-                                  archivedDate: act.archivedDate,
-                                  archivedBy: act.archivedBy,
-                                  archiveReason: act.archiveReason,
-                                })}
-                                className="p-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 transition-all cursor-pointer"
-                                title="Delete Permanently (President Only)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </>
@@ -1286,6 +1247,7 @@ export default function PioView({
       )}
       <ArchiveRecordModal
         isOpen={Boolean(archiveTarget)}
+        mode={archiveTarget?.type === 'announcement' ? 'hide' : 'archive'}
         entityLabel={
           archiveTarget?.type === 'announcement'
             ? 'Announcement'
@@ -1296,9 +1258,11 @@ export default function PioView({
         recordTitle={archiveTarget?.title || ''}
         recordSubtitle={archiveTarget?.subtitle}
         impactNote={
-          archiveTarget?.type === 'activity'
-            ? 'Archiving hides this activity and its auto-posted board announcement from public and member views. Both can be restored anytime.'
-            : 'Archiving hides this record from the public Guest Portal and Member Board. You can restore it anytime.'
+          archiveTarget?.type === 'announcement'
+            ? 'Hiding removes this announcement from the public Guest Portal and Member Board. It remains permanently retained under Hidden Notices for audit history and can be shown again anytime.'
+            : archiveTarget?.type === 'activity'
+              ? 'Archiving hides this activity and its auto-posted board announcement from public and member views. Both remain permanently retained in the PIO Archive for audit history and can be restored anytime.'
+              : 'Archiving hides this achievement from the public Guest Portal and Member Board. You can restore it anytime.'
         }
         onClose={() => setArchiveTarget(null)}
         onConfirm={(reason) => {
@@ -1312,13 +1276,7 @@ export default function PioView({
 
       <PermanentDeleteModal
         isOpen={Boolean(permDeleteTarget)}
-        entityLabel={
-          permDeleteTarget?.type === 'announcement'
-            ? 'Announcement'
-            : permDeleteTarget?.type === 'activity'
-              ? 'Activity'
-              : 'Achievement'
-        }
+        entityLabel="Achievement"
         recordTitle={permDeleteTarget?.title || ''}
         archivedDate={permDeleteTarget?.archivedDate}
         archivedBy={permDeleteTarget?.archivedBy}
@@ -1326,9 +1284,7 @@ export default function PioView({
         onClose={() => setPermDeleteTarget(null)}
         onConfirm={(reason) => {
           if (!permDeleteTarget) return;
-          if (permDeleteTarget.type === 'announcement') onDeleteAnnouncement?.(permDeleteTarget.id, reason);
-          else if (permDeleteTarget.type === 'activity') onDeleteActivity?.(permDeleteTarget.id, reason);
-          else onDeleteAchievement?.(permDeleteTarget.id, reason);
+          onDeleteAchievement?.(permDeleteTarget.id, reason);
           setPermDeleteTarget(null);
         }}
       />
