@@ -818,15 +818,15 @@ export default function SecretaryView({
 
           <div className="bg-[#F7F4EF] border border-[#D5CFC1] rounded-2xl overflow-hidden shadow-lg">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[980px] table-fixed text-left border-collapse">
+              <table className="w-full min-w-[1060px] table-fixed text-left border-collapse">
                 <thead>
                   <tr className="bg-[#F0EAE1] border-b border-[#D5CFC1] text-[#4A5F57] text-xs font-semibold uppercase tracking-wider">
-                    <th className="w-[20%] px-3 py-3">Farmer Name & ID</th>
+                    <th className="w-[25%] px-3 py-3">Farmer Name & ID</th>
                     <th className="w-[14%] px-3 py-3">RSBSA Status</th>
                     <th className="w-[12%] px-3 py-3">Sitio / Location</th>
-                    <th className="w-[15%] px-3 py-3">Crops & Livestock</th>
-                    <th className="w-[19%] px-3 py-3">Portal Login</th>
-                    <th className="w-[15%] px-3 py-3 text-right">Actions</th>
+                    <th className="w-[16%] px-3 py-3">Crops & Livestock</th>
+                    <th className="w-[11%] px-3 py-3">Portal Login</th>
+                    <th className="w-[22%] sticky right-0 z-10 bg-[#F0EAE1] px-3 py-3 text-right shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.35)]">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#D5CFC1] text-[#1B4332] text-sm">
@@ -839,7 +839,7 @@ export default function SecretaryView({
                       );
 
                       return (
-                      <tr key={member.id} className="hover:bg-[#EAF4EC]/60 transition-colors">
+                      <tr key={member.id} className="group hover:bg-[#EAF4EC]/60 transition-colors">
                         <td className="px-3 py-4 font-semibold text-[#1B4332]">
                           <div className="flex items-center gap-2">
                             <span>{member.name}</span>
@@ -968,8 +968,8 @@ export default function SecretaryView({
                           )}
                         </td>
 
-                        <td className="sticky right-0 bg-[#F7F4EF] px-3 py-4 text-right shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.5)]">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="sticky right-0 z-10 bg-[#F7F4EF] group-hover:bg-[#EEF6F0] px-3 py-4 text-right shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.35)] transition-colors">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
                             {isMemberPendingSecretaryApproval(member) && onApproveMemberRegistration && (
                               <button
                                 id={`approve-member-${member.id}`}
