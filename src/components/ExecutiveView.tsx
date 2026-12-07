@@ -204,6 +204,8 @@ export default function ExecutiveView({
   const [fundSourcesOpen, setFundSourcesOpen] = useState(false);
   const [livestockOpen, setLivestockOpen] = useState(false);
   const [showFundBalanceModal, setShowFundBalanceModal] = useState(false);
+  const [adminUserSearch, setAdminUserSearch] = useState('');
+  const [adminUserAccountFilter, setAdminUserAccountFilter] = useState<'all' | 'officers' | 'members' | 'reset_requested'>('all');
 
 
   useEffect(() => {
@@ -261,6 +263,8 @@ export default function ExecutiveView({
     setAdminGateError('');
     setBackupRestoreError('');
     setPendingBackup(null);
+    setAdminUserSearch('');
+    setAdminUserAccountFilter('all');
   };
 
   const handleAdminPasswordSubmit = async (event: React.FormEvent) => {
@@ -531,6 +535,57 @@ export default function ExecutiveView({
     setBatchApprovalTarget(null);
     setBatchApprovalRemarks('');
   };
+
+  const activeOfficerUsers = useMemo(
+    () =>
+      users.filter(
+        u =>
+          !u.isArchived &&
+          ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)
+      ),
+    [users]
+  );
+  const activeMemberUsers = useMemo(
+    () =>
+      users
+        .filter(u => !u.isArchived && u.role === 'Member')
+        .sort((a, b) => Number(Boolean(b.resetRequested)) - Number(Boolean(a.resetRequested)) || a.name.localeCompare(b.name)),
+    [users]
+  );
+  const resetRequestedUserCount = useMemo(
+    () => activeOfficerUsers.filter(u => u.resetRequested).length + activeMemberUsers.filter(u => u.resetRequested).length,
+    [activeOfficerUsers, activeMemberUsers]
+  );
+  const matchesAdminUserQuery = (u: User, query: string) => {
+    if (!query) return true;
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (u.name || '').toLowerCase().includes(q) ||
+      (u.username || '').toLowerCase().includes(q) ||
+      (u.role || '').toLowerCase().replace(/_/g, ' ').includes(q) ||
+      (u.memberIdNumber || '').toLowerCase().includes(q) ||
+      (u.farmLocation || '').toLowerCase().includes(q)
+    );
+  };
+  const filteredAdminOfficers = useMemo(
+    () =>
+      activeOfficerUsers.filter(u => {
+        if (adminUserAccountFilter === 'members') return false;
+        if (adminUserAccountFilter === 'reset_requested' && !u.resetRequested) return false;
+        return matchesAdminUserQuery(u, adminUserSearch);
+      }),
+    [activeOfficerUsers, adminUserAccountFilter, adminUserSearch]
+  );
+  const filteredAdminMembers = useMemo(
+    () =>
+      activeMemberUsers.filter(u => {
+        if (adminUserAccountFilter === 'officers') return false;
+        if (adminUserAccountFilter === 'reset_requested' && !u.resetRequested) return false;
+        return matchesAdminUserQuery(u, adminUserSearch);
+      }),
+    [activeMemberUsers, adminUserAccountFilter, adminUserSearch]
+  );
 
   const activeMembersList = members.filter(m => !m.isArchived);
   const totalMembers = activeMembersList.length;
@@ -1557,14 +1612,92 @@ export default function ExecutiveView({
                         </form>
                       )}
 
+                      {/* User Accounts Search & Filter Toolbar */}
+                      <div className="bg-[#FAF8F5] border border-[#E9E4D9] rounded-2xl p-3 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                          <div className="relative flex-1">
+                            <Search className="w-4 h-4 text-[#5D6B54] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                            <input
+                              type="text"
+                              value={adminUserSearch}
+                              onChange={(e) => setAdminUserSearch(e.target.value)}
+                              placeholder="Search users by name, @username, role, Member ID, or Sitio..."
+                              aria-label="Filter user accounts"
+                              className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-[#D5CFC1] rounded-xl font-semibold text-[#1B4332] placeholder:text-[#7B8B74] focus:outline-none focus:border-[#1B4332]"
+                            />
+                            {adminUserSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setAdminUserSearch('')}
+                                aria-label="Clear user search"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#5D6B54] hover:text-[#1B4332] cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter users by account type">
+                            {([
+                              { key: 'all' as const, label: `All (${activeOfficerUsers.length + activeMemberUsers.length})` },
+                              { key: 'officers' as const, label: `Officers (${activeOfficerUsers.length})` },
+                              { key: 'members' as const, label: `Members (${activeMemberUsers.length})` },
+                              { key: 'reset_requested' as const, label: `Reset Requests (${resetRequestedUserCount})` }
+                            ]).map((tab) => {
+                              const isActive = adminUserAccountFilter === tab.key;
+                              const isAlert = tab.key === 'reset_requested' && resetRequestedUserCount > 0 && !isActive;
+                              return (
+                                <button
+                                  key={tab.key}
+                                  type="button"
+                                  aria-pressed={isActive}
+                                  onClick={() => setAdminUserAccountFilter(tab.key)}
+                                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer whitespace-nowrap ${
+                                    isActive
+                                      ? 'bg-[#1B4332] text-white border-[#1B4332] shadow-xs'
+                                      : isAlert
+                                        ? 'bg-[#FFF3E0] text-[#B45309] border-[#FFB300] hover:bg-[#FFE8C2]'
+                                        : 'bg-white text-[#4F5E46] border-[#D5CFC1] hover:bg-[#EAF4EC]'
+                                  }`}
+                                >
+                                  {tab.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        {(adminUserSearch.trim() !== '' || adminUserAccountFilter !== 'all') && (
+                          <div className="flex items-center justify-between text-[11px] text-[#5D6B54] px-0.5">
+                            <span>
+                              Showing <strong className="text-[#1B4332]">{filteredAdminOfficers.length + filteredAdminMembers.length}</strong> matching account{(filteredAdminOfficers.length + filteredAdminMembers.length) === 1 ? '' : 's'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdminUserSearch('');
+                                setAdminUserAccountFilter('all');
+                              }}
+                              className="font-bold text-[#1B4332] hover:underline cursor-pointer"
+                            >
+                              Clear filters
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
                       {/* Officers Roster List */}
+                      {adminUserAccountFilter !== 'members' && (
                       <div className="space-y-3">
                         <h4 className="text-xs font-extrabold text-[#4F5E46] uppercase tracking-wider">
-                          Association Officers ({users.filter(u => !u.isArchived && ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)).length})
+                          Association Officers ({filteredAdminOfficers.length}{filteredAdminOfficers.length !== activeOfficerUsers.length ? ` of ${activeOfficerUsers.length}` : ''})
                         </h4>
 
+                        {filteredAdminOfficers.length === 0 ? (
+                          <div className="p-4 rounded-2xl border border-dashed border-[#D5CFC1] bg-[#FAF8F5] text-center text-xs text-[#5D6B54] font-semibold">
+                            No officer accounts match the current filter.
+                          </div>
+                        ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                          {users.filter(u => !u.isArchived && ['President', 'Vice_President', 'Secretary', 'Assistant_Secretary', 'Board_Member', 'Treasurer', 'Assistant_Treasurer', 'Auditor', 'PIO'].includes(u.role)).map((officer) => {
+                          {filteredAdminOfficers.map((officer) => {
                             const isEditingRole = editingRoleOfficerId === officer.id;
                             const isEditingPass = editingUserId === officer.id;
                             // Whether THIS officer row is the President (protected account)
@@ -1941,16 +2074,24 @@ export default function ExecutiveView({
                             );
                           })}
                         </div>
+                        )}
                       </div>
+                      )}
 
                       {/* Member Portal Accounts Desk */}
+                      {adminUserAccountFilter !== 'officers' && (
                       <div className="pt-3 border-t border-[#F0EBE1] space-y-2">
                         <h4 className="text-xs font-extrabold text-[#4F5E46] uppercase tracking-wider">
-                          Farmer Member Portal Accounts ({users.filter(u => !u.isArchived && u.role === 'Member').length})
+                          Farmer Member Portal Accounts ({filteredAdminMembers.length}{filteredAdminMembers.length !== activeMemberUsers.length ? ` of ${activeMemberUsers.length}` : ''})
                         </h4>
 
+                        {filteredAdminMembers.length === 0 ? (
+                          <div className="p-4 rounded-2xl border border-dashed border-[#D5CFC1] bg-[#FAF8F5] text-center text-xs text-[#5D6B54] font-semibold">
+                            No member portal accounts match the current filter.
+                          </div>
+                        ) : (
                         <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                          {users.filter(u => !u.isArchived && u.role === 'Member').map((user) => {
+                          {filteredAdminMembers.map((user) => {
                             const isEditing = editingUserId === user.id;
                             const isAppointing = appointingMemberId === user.id;
                             const canAppointThisMember = canAppointOfficers && user.isApproved;
@@ -2189,7 +2330,9 @@ export default function ExecutiveView({
                             );
                           })}
                         </div>
+                        )}
                       </div>
+                      )}
                     </>
                   )}
                 </div>
