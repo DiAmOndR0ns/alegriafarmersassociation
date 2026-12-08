@@ -140,8 +140,7 @@ export default function PioView({
     { value: 'General', label: 'General Announcement' },
     { value: 'Meeting', label: 'Meeting Notice' },
     { value: 'Assistance', label: 'Farmer Assistance' },
-    { value: 'Weather', label: 'Weather Warning' },
-    { value: 'Price Advisory', label: 'Crop Price Advisory' }
+    { value: 'Weather', label: 'Weather Warning' }
   ];
 
   const STANDARD_ACTIVITY_CATEGORIES = [

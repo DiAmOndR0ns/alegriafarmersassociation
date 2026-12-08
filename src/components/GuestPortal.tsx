@@ -657,8 +657,7 @@ export default function GuestPortal({
     { id: 'High', label: 'High Priority' },
     { id: 'Meeting', label: 'Meeting' },
     { id: 'Assistance', label: 'Assistance' },
-    { id: 'Weather', label: 'Weather' },
-    { id: 'Price Advisory', label: 'Prices' }
+    { id: 'Weather', label: 'Weather' }
   ];
 
   const filteredAnnouncements = useMemo(() => {

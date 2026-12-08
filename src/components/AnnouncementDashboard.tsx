@@ -118,7 +118,6 @@ export default function AnnouncementDashboard({
   const unreadCount = activeAnnouncements.filter(ann => !readIds.includes(ann.id)).length;
   const highPriorityCount = activeAnnouncements.filter(ann => ann.priority === 'High').length;
   const assistanceCount = activeAnnouncements.filter(ann => ann.category === 'Assistance').length;
-  const priceAdvisoryCount = activeAnnouncements.filter(ann => ann.category === 'Price Advisory').length;
 
   // Colors based on theme mode
   const theme = {
@@ -214,7 +213,7 @@ export default function AnnouncementDashboard({
       </div>
 
       {/* STATISTICS HIGHLIGHT BENTO BLOCKS */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-left">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-left">
         
         {/* Total Announcements block */}
         <div className={`p-4 rounded-2xl border ${theme.cardBg} flex flex-col space-y-1.5 shadow-sm relative overflow-hidden`}>
@@ -271,18 +270,6 @@ export default function AnnouncementDashboard({
           </div>
         </div>
 
-        {/* Price Advisories block */}
-        <div className={`p-4 rounded-2xl border ${theme.cardBg} col-span-2 lg:col-span-1 flex flex-col space-y-1.5 shadow-sm relative overflow-hidden`}>
-          <div className="flex justify-between items-start">
-            <span className="text-[10px] font-black text-[#1B4332] uppercase tracking-wider block">Market</span>
-            <span className="text-lg font-black text-blue-700 leading-none">₱</span>
-          </div>
-          <div>
-            <span className="text-2xl font-black text-blue-700 block leading-none">{priceAdvisoryCount}</span>
-            <span className="text-[9px] text-[#33473d] block mt-1">Price updates</span>
-          </div>
-        </div>
-
       </div>
 
       {/* FILTER & SEARCH CONTROL BAR */}
@@ -310,7 +297,6 @@ export default function AnnouncementDashboard({
             className={`w-full px-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-1 focus:ring-emerald-600/30 ${theme.inputBg} font-bold`}
           >
             <option value="All">All Categories</option>
-            <option value="Price Advisory">Price Advisory</option>
             <option value="Assistance">Farmer Assistance</option>
             <option value="Weather">Weather Warning</option>
             <option value="Meeting">Meeting Notice</option>
