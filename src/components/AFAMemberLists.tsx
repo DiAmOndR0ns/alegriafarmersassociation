@@ -78,7 +78,7 @@ interface Props {
 /* Static document content                                             */
 /* ------------------------------------------------------------------ */
 
-const ORG = {
+export const AFA_ORG = {
   address: [
     "Republic of the Philippines",
     "Province of Cebu",
@@ -89,12 +89,16 @@ const ORG = {
   registration: "DOLE Registration NO. 2315",
 };
 
-const PAPER: Record<PaperKey, { label: string; w: string; h: string }> = {
+const ORG = AFA_ORG;
+
+export const AFA_PAPER: Record<PaperKey, { label: string; w: string; h: string }> = {
   a4: { label: "A4 (210 × 297 mm)", w: "210mm", h: "297mm" },
   letter: { label: "Letter (8.5 × 11 in)", w: "8.5in", h: "11in" },
   long: { label: "Long bond (8.5 × 13 in)", w: "8.5in", h: "13in" },
   legal: { label: "Legal (8.5 × 14 in)", w: "8.5in", h: "14in" },
 };
+
+const PAPER = AFA_PAPER;
 
 /* ------------------------------------------------------------------ */
 /* Live system data → document rows (no hardcoded officers/members)    */

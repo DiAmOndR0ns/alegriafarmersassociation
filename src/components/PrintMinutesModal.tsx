@@ -1,541 +1,676 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Meeting, User, OfficerRole } from '../types';
 import { resolveOfficerName } from '../utils/officers';
-import { downloadBlobFile } from '../utils/htmlEscape';
+import { downloadBlobFile, printElementAsDocument } from '../utils/htmlEscape';
 import { downloadElementAsPdf } from '../utils/pdfExport';
-import { Printer, Download, Copy, X, Settings, Check, FileText, Sprout, Landmark } from 'lucide-react';
+import { AFA_ORG, AFA_PAPER, PaperKey } from './AFAMemberLists';
+import { Check, Copy, Download, Settings } from 'lucide-react';
 
 interface PrintMinutesModalProps {
   meeting: Meeting | null;
   onClose: () => void;
   users?: User[];
+  logoSrc?: string;
 }
 
-export default function PrintMinutesModal({ meeting, onClose, users = [] }: PrintMinutesModalProps) {
+const buildMinutesCss = ({ w, h }: { w: string; h: string }) => `
+@page { size: ${w} ${h}; margin: 12mm 15mm 18mm; }
+
+.afa-root {
+  --pw: ${w};
+  --ph: ${h};
+  --row: 6.2mm;
+  font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif;
+  color: #000;
+}
+
+.afa-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 12px;
+  background: #fff;
+  border-bottom: 1px solid #d4d4d8;
+  font: 14px system-ui, sans-serif;
+  color: #18181b;
+}
+.afa-toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.afa-toolbar select,
+.afa-toolbar button {
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid #a1a1aa;
+  border-radius: 6px;
+  background: #fff;
+  color: #18181b;
+  cursor: pointer;
+}
+.afa-toolbar button.afa-btn-primary {
+  background: #166534;
+  border-color: #166534;
+  color: #fff;
+}
+.afa-toolbar button.afa-btn-primary:hover {
+  background: #14532d;
+  border-color: #14532d;
+}
+.afa-toolbar button.afa-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #fff;
+  border-color: #a1a1aa;
+  color: #18181b;
+}
+.afa-toolbar button.afa-btn-secondary:hover {
+  background: #f4f4f5;
+}
+.afa-toolbar button.afa-btn-secondary[data-active="true"] {
+  background: #1B4332;
+  border-color: #1B4332;
+  color: #fff;
+}
+.afa-toolbar button:focus-visible,
+.afa-toolbar select:focus-visible { outline: 2px solid #166534; outline-offset: 2px; }
+.afa-toolbar button.afa-btn-close {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #fff;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.afa-toolbar button.afa-btn-close:hover {
+  background: #b91c1c;
+  border-color: #991b1b;
+}
+
+.afa-stage {
+  background: #d4d4d8;
+  padding: 20px 12px 32px;
+  overflow: visible;
+}
+
+.afa-sheet {
+  box-sizing: border-box;
+  width: var(--pw);
+  min-height: var(--ph);
+  margin: 0 auto 24px;
+  padding: 12mm 16mm 18mm;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  font-size: 11pt;
+  line-height: 1.35;
+  text-align: left;
+  position: relative;
+  break-after: page;
+}
+
+/* Official Letterhead (aligned with AFAMemberLists) */
+.afa-head { position: relative; min-height: 28mm; text-align: center; font-weight: 600; line-height: 1.25; }
+.afa-head p { margin: 0; }
+.afa-head .afa-gap { margin-top: 7mm; }
+.afa-logo { position: absolute; left: 2mm; top: 0; width: 34mm; height: auto; }
+
+.afa-title {
+  margin: 8mm 0 6mm;
+  text-align: center;
+  font-size: 11pt;
+  font-weight: 600;
+}
+
+/* Metadata table (colon-aligned like OfficersTable in AFAMemberLists) */
+.afa-table { width: 100%; flex: none; border-collapse: collapse; table-layout: fixed; margin-bottom: 6mm; }
+.afa-table td { min-height: var(--row); padding: 1mm 0; vertical-align: top; line-height: 1.3; }
+.afa-table td.afa-label { font-weight: 600; white-space: nowrap; }
+.afa-colon { display: inline-block; width: 3.5mm; font-weight: 600; }
+
+/* Minutes sections */
+.afa-section { margin-top: 5mm; }
+.afa-section-title {
+  margin: 0 0 2.5mm;
+  font-size: 11pt;
+  font-weight: 600;
+  color: #000;
+}
+.afa-list {
+  margin: 0;
+  padding-left: 7mm;
+  list-style-type: decimal;
+}
+.afa-list li {
+  margin-bottom: 1.5mm;
+  line-height: 1.4;
+}
+.afa-paragraph {
+  margin: 0 0 3mm;
+  text-indent: 10mm;
+  text-align: justify;
+  line-height: 1.45;
+  white-space: pre-line;
+}
+.afa-paragraph-plain {
+  margin: 0 0 3mm;
+  line-height: 1.45;
+  white-space: pre-line;
+}
+.afa-muted {
+  margin: 0;
+  font-style: italic;
+}
+
+/* Signatures (aligned with AFAMemberLists) */
+.afa-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: auto;
+  padding: 14mm 6mm 6mm;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.afa-who {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 14mm;
+}
+.afa-who-name { font-weight: 600; }
+
+@media print {
+  html, body { margin: 0; background: #fff !important; }
+  .no-print { display: none !important; }
+  .afa-root, .afa-root * { visibility: visible !important; }
+  .afa-stage { padding: 0; background: none; overflow: visible; }
+  .afa-sheet {
+    width: 100%;
+    min-height: 0;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    display: block;
+    box-shadow: none;
+    break-after: auto;
+    page-break-after: auto;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .afa-foot { margin-top: 18mm; padding: 0 6mm 8mm; }
+}
+`;
+
+function formatOfficialDate(isoDate: string): string {
+  const parsed = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return parsed.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+function stripRoleParen(value: string): string {
+  return value.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+}
+
+export default function PrintMinutesModal({
+  meeting,
+  onClose,
+  users = [],
+  logoSrc = '/afa-logo.png',
+}: PrintMinutesModalProps) {
+  const [paper, setPaper] = useState<PaperKey>('letter');
   const [showSettings, setShowSettings] = useState(false);
   const [copied, setCopied] = useState(false);
-  
-  // Customization Options
+  const [logoOk, setLogoOk] = useState(true);
+
+  const defaultPresident = resolveOfficerName(users, 'President' as OfficerRole);
+  const defaultSecretary = resolveOfficerName(users, 'Secretary' as OfficerRole);
+
+  // Customization options
   const [documentType, setDocumentType] = useState('Minutes of the General Assembly');
-  // Officer fields default to the officers ACTUALLY delegated in the system —
-  // no hardcoded names. Still editable per document when needed.
-  const [presidingOfficer, setPresidingOfficer] = useState(`${resolveOfficerName(users, 'President' as OfficerRole)} (President)`);
-  const [secretaryName, setSecretaryName] = useState(`${resolveOfficerName(users, 'Secretary' as OfficerRole)} (Secretary)`);
+  const [presidingOfficer, setPresidingOfficer] = useState(defaultPresident);
+  const [secretaryName, setSecretaryName] = useState(defaultSecretary);
   const [timeCommenced, setTimeCommenced] = useState('09:00 AM');
   const [timeAdjourned, setTimeAdjourned] = useState('11:45 AM');
-  const [showWatermark, setShowWatermark] = useState(true);
   const [showLetterhead, setShowLetterhead] = useState(true);
   const [customNotes, setCustomNotes] = useState('');
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  // Refresh live signatories whenever a meeting is opened or officers load.
+  useEffect(() => {
+    if (!meeting) return;
+    setPresidingOfficer(defaultPresident);
+    setSecretaryName(defaultSecretary);
+    setLogoOk(true);
+  }, [meeting?.id, defaultPresident, defaultSecretary]);
+
+  // Allow Esc key to close print preview (consistent with AFAMemberLists).
+  useEffect(() => {
+    if (!meeting) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [meeting, onClose]);
+
   if (!meeting) return null;
 
-  // Split agenda and minutes into lines/paragraphs for cleaner formatting
+  const cleanPresidingName = stripRoleParen(presidingOfficer) || defaultPresident;
+  const cleanSecretaryName = stripRoleParen(secretaryName) || defaultSecretary;
+  const formattedDate = formatOfficialDate(meeting.date);
+
   const agendaList = meeting.agenda
-    ? meeting.agenda.split('\n').filter(line => line.trim().length > 0)
+    ? meeting.agenda.split('\n').map(line => line.trim()).filter(Boolean)
     : [];
 
   const minutesParagraphs = meeting.minutes
-    ? meeting.minutes.split('\n\n').filter(p => p.trim().length > 0)
-    : [meeting.minutes];
+    ? meeting.minutes.split(/\n{2,}/).map(p => p.trim()).filter(Boolean)
+    : [];
 
-  // Helper to trigger standard printing
-  const handlePrint = () => {
-    // Briefly change tab title for print filename and restore it
-    const originalTitle = document.title;
-    const dateStr = meeting.date.replace(/-/g, '');
-    document.title = `AFA_Meeting_Minutes_${dateStr}`;
-    
-    window.print();
-    
-    // Restore title
-    setTimeout(() => {
-      document.title = originalTitle;
-    }, 1000);
+  const buildPlainTextDocument = () => {
+    const divider = '='.repeat(60);
+    return [
+      ...AFA_ORG.address,
+      '',
+      AFA_ORG.name,
+      AFA_ORG.registration,
+      divider,
+      documentType,
+      divider,
+      '',
+      `Meeting Title       : ${meeting.title}`,
+      `Date                : ${formattedDate}`,
+      `Venue               : ${meeting.location}`,
+      `Time                : ${timeCommenced} - ${timeAdjourned}`,
+      `Attendance          : ${meeting.attendanceCount} member(s) present`,
+      `Presiding Officer   : ${cleanPresidingName}`,
+      `Recording Secretary : ${cleanSecretaryName}`,
+      '',
+      'I. Meeting Agenda',
+      ...(agendaList.length > 0
+        ? agendaList.map((item, idx) => `   ${idx + 1}. ${item.replace(/^\d+[.\-\s]*/, '')}`)
+        : ['   No structured agenda recorded.']),
+      '',
+      'II. Minutes of Discussion & Agreements',
+      ...(minutesParagraphs.length > 0
+        ? minutesParagraphs.map(p => `   ${p}`)
+        : ['   No discussion summary recorded.']),
+      ...(customNotes.trim()
+        ? ['', 'Additional Notes & Remarks', `   ${customNotes.trim()}`]
+        : []),
+      '',
+      'III. Adjournment',
+      `   There being no other business to transact, the meeting was formally adjourned at ${timeAdjourned}.`,
+      '',
+      divider,
+      'Certified True and Correct:',
+      `   ${cleanSecretaryName}`,
+      '   Secretary',
+      '',
+      'Attested by:',
+      `   ${cleanPresidingName}`,
+      '   President',
+    ].join('\n');
   };
 
-  // Helper to copy clean text version to clipboard
   const handleCopyToClipboard = () => {
-    const divider = '='.repeat(60);
-    const textContent = `
-REPUBLIC OF THE PHILIPPINES
-PROVINCE OF CEBU
-MUNICIPALITY OF TUBURAN
-BARANGAY ALEGRIA
-
-ALEGRIA FARMERS ASSOCIATION (AFA)
-${divider}
-${documentType.toUpperCase()}
-${divider}
-
-MEETING TITLE:  ${meeting.title}
-DATE:           ${meeting.date}
-VENUE:          ${meeting.location}
-ATTENDANCE:     ${meeting.attendanceCount} members present
-
-PRESIDING:      ${presidingOfficer}
-RECORDED BY:    ${secretaryName}
-TIME COMMENCED: ${timeCommenced}
-TIME ADJOURNED: ${timeAdjourned}
-
-I. MEETING AGENDA:
-${agendaList.map((item, index) => `   ${index + 1}. ${item.replace(/^\d+[\.\-\s]*/, '')}`).join('\n') || '   No agenda specified.'}
-
-II. SUMMARY OF DISCUSSION & MINUTES:
-${minutesParagraphs.map(p => `   ${p}`).join('\n\n')}
-${customNotes ? `\nADDITIONAL NOTES:\n   ${customNotes}` : ''}
-
-III. ADJOURNMENT:
-   The meeting was adjourned formally at ${timeAdjourned}.
-
-${divider}
-CERTIFICATION
-${divider}
-
-Prepared by:
-   ${secretaryName.split('(')[0].trim()}
-   Secretary, AFA
-
-Attested by:
-   ${presidingOfficer.split('(')[0].trim()}
-   President, AFA
-`;
-
-    navigator.clipboard.writeText(textContent.trim()).then(() => {
+    navigator.clipboard.writeText(buildPlainTextDocument()).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
   };
 
-  // Helper to download as text file
   const handleDownloadTxt = () => {
-    const divider = '='.repeat(60);
-    const textContent = `
-REPUBLIC OF THE PHILIPPINES
-PROVINCE OF CEBU
-MUNICIPALITY OF TUBURAN
-BARANGAY ALEGRIA
+    downloadBlobFile(buildPlainTextDocument(), `AFA-Meeting-Minutes-${meeting.date}.txt`, 'text/plain;charset=utf-8');
+  };
 
-ALEGRIA FARMERS ASSOCIATION (AFA)
-${divider}
-${documentType.toUpperCase()}
-${divider}
+  const handlePrint = () => {
+    printElementAsDocument(rootRef.current, `AFA-Meeting-Minutes-${meeting.date}`);
+  };
 
-MEETING TITLE:  ${meeting.title}
-DATE:           ${meeting.date}
-VENUE:          ${meeting.location}
-ATTENDANCE:     ${meeting.attendanceCount} members present
-
-PRESIDING:      ${presidingOfficer}
-RECORDED BY:    ${secretaryName}
-TIME COMMENCED: ${timeCommenced}
-TIME ADJOURNED: ${timeAdjourned}
-
-I. MEETING AGENDA:
-${agendaList.map((item, index) => `   ${index + 1}. ${item.replace(/^\d+[\.\-\s]*/, '')}`).join('\n') || '   No agenda specified.'}
-
-II. SUMMARY OF DISCUSSION & MINUTES:
-${minutesParagraphs.map(p => `   ${p}`).join('\n\n')}
-${customNotes ? `\nADDITIONAL NOTES:\n   ${customNotes}` : ''}
-
-III. ADJOURNMENT:
-   The meeting was adjourned formally at ${timeAdjourned}.
-
-${divider}
-CERTIFICATION
-${divider}
-
-Prepared by:
-   ${secretaryName.split('(')[0].trim()}
-   Secretary, AFA
-
-Attested by:
-   ${presidingOfficer.split('(')[0].trim()}
-   President, AFA
-`;
-
-    downloadBlobFile(textContent.trim(), `AFA_Minutes_${meeting.date}.txt`, 'text/plain;charset=utf-8');
+  const handleExportPdf = () => {
+    downloadElementAsPdf(stageRef.current, `AFA-Meeting-Minutes-${meeting.date}`, {
+      orientation: 'portrait',
+      title: `${documentType} (${meeting.date})`,
+    });
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in print-modal-shell">
-      <div className="bg-white border-2 border-slate-300 w-full max-w-5xl h-[90vh] rounded-2xl shadow-2xl overflow-hidden flex flex-col print-modal-shell">
+    <div className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/80 backdrop-blur-sm pt-[env(safe-area-inset-top)] print-modal-shell">
+      <div ref={rootRef} className="afa-root min-h-full flex flex-col">
+        <style>{buildMinutesCss(AFA_PAPER[paper])}</style>
 
-        {/* MODAL ACTION BAR */}
-        <div className="bg-white px-5 py-4 border-b-2 border-slate-300 flex flex-wrap justify-between items-center gap-3 no-print">
-          <div className="flex items-center gap-2">
-            <div className="bg-emerald-100 p-1.5 rounded-lg border border-emerald-300 text-emerald-700">
-              <Printer className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-black text-black text-sm">Meeting Minutes Print Suite</h3>
-              <p className="text-[10px] text-black font-semibold">Generate, customize, and print official documents.</p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              id="toggle-settings-btn"
-              onClick={() => setShowSettings(!showSettings)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border-2 cursor-pointer ${
-                showSettings
-                  ? 'bg-[#1B4332] border-[#1B4332] text-white'
-                  : 'bg-white border-slate-400 text-black hover:bg-slate-100'
-              }`}
+        {/* OFFICIAL DOCUMENT TOOLBAR (aligned with AFAMemberLists) */}
+        <div className="afa-toolbar no-print">
+          <label>
+            Paper{' '}
+            <select
+              aria-label="Paper size"
+              value={paper}
+              onChange={(e) => setPaper(e.target.value as PaperKey)}
             >
-              <Settings className="w-3.5 h-3.5" />
-              <span>{showSettings ? 'Hide Options' : 'Configure Document'}</span>
-            </button>
+              {(Object.keys(AFA_PAPER) as PaperKey[]).map((k) => (
+                <option key={k} value={k}>
+                  {AFA_PAPER[k].label}
+                </option>
+              ))}
+            </select>
+          </label>
 
-            <button
-              id="copy-text-btn"
-              onClick={handleCopyToClipboard}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white border-2 border-slate-400 text-black hover:bg-slate-100 transition-all cursor-pointer"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copied' : 'Copy Text'}</span>
-            </button>
+          <button
+            id="toggle-settings-btn"
+            type="button"
+            className="afa-btn-secondary"
+            data-active={showSettings ? 'true' : 'false'}
+            onClick={() => setShowSettings((prev) => !prev)}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>{showSettings ? 'Hide Options' : 'Configure Document'}</span>
+          </button>
 
-            <button
-              id="download-text-btn"
-              onClick={handleDownloadTxt}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white border-2 border-slate-400 text-black hover:bg-slate-100 transition-all cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download .txt</span>
-            </button>
+          <button
+            id="copy-text-btn"
+            type="button"
+            className="afa-btn-secondary"
+            onClick={handleCopyToClipboard}
+          >
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy Text'}</span>
+          </button>
 
-            <button
-              id="export-minutes-pdf-btn"
-              type="button"
-              onClick={() => {
-                const el = document.getElementById('print-area');
-                downloadElementAsPdf(el, `AFA-Meeting-Minutes-${meeting.date}`, {
-                  orientation: 'portrait',
-                  title: `${documentType} (${meeting.date})`,
-                });
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition-all cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Export PDF</span>
-            </button>
+          <button
+            id="download-text-btn"
+            type="button"
+            className="afa-btn-secondary"
+            onClick={handleDownloadTxt}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download .txt</span>
+          </button>
 
-            <button
-              id="trigger-print-btn"
-              onClick={handlePrint}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-black bg-[#1B4332] hover:bg-[#143326] text-white shadow-md transition-all cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print</span>
-            </button>
+          <button
+            id="export-minutes-pdf-btn"
+            type="button"
+            className="afa-btn-primary"
+            onClick={handleExportPdf}
+          >
+            Export PDF
+          </button>
 
-            <div className="w-[1px] h-6 bg-slate-300 mx-1" />
+          <button
+            id="trigger-print-btn"
+            type="button"
+            className="afa-btn-primary"
+            onClick={handlePrint}
+          >
+            Print
+          </button>
 
-            <button
-              id="close-print-modal"
-              onClick={onClose}
-              className="text-black hover:bg-slate-200 p-1 rounded-lg transition-all cursor-pointer"
-              aria-label="Close print preview"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+          <button
+            id="close-print-modal"
+            type="button"
+            className="afa-btn-close"
+            onClick={onClose}
+            title="Exit print preview (Esc)"
+          >
+            ✕ Exit
+          </button>
         </div>
 
-        {/* WORKSPACE AREA: SIDEBAR SETTINGS + LIVE PREVIEW */}
-        <div className="flex-1 flex overflow-hidden print-modal-shell">
-          
-          {/* SIDEBAR DYNAMIC CUSTOMIZATION SETTINGS */}
-          {showSettings && (
-            <div className="w-80 bg-white border-r-2 border-slate-300 p-4 overflow-y-auto space-y-4 shrink-0 animate-fade-in text-left no-print">
-              <h4 className="text-xs font-black text-black uppercase tracking-wider border-b-2 border-slate-300 pb-2">
-                Document Settings
-              </h4>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[10px] font-black text-black uppercase mb-1">Document Header Title</label>
-                  <select
-                    value={documentType}
-                    onChange={(e) => setDocumentType(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border-2 border-slate-300 rounded-lg text-black font-bold focus:outline-none focus:border-black"
-                  >
-                    <option value="Minutes of the General Assembly">General Assembly Minutes</option>
-                    <option value="Minutes of the Board of Officers Meeting">Officers Board Minutes</option>
-                    <option value="Minutes of the Special Assembly">Special Meeting Minutes</option>
-                    <option value="Official Association Resolutions & Minutes">Joint Resolutions & Minutes</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-black text-black uppercase mb-1">Presiding Officer</label>
-                  <input
-                    type="text"
-                    value={presidingOfficer}
-                    onChange={(e) => setPresidingOfficer(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border-2 border-slate-300 rounded-lg text-black font-semibold focus:outline-none focus:border-black font-sans"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-black text-black uppercase mb-1">Prepared By (Secretariat)</label>
-                  <input
-                    type="text"
-                    value={secretaryName}
-                    onChange={(e) => setSecretaryName(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border-2 border-slate-300 rounded-lg text-black font-semibold focus:outline-none focus:border-black font-sans"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-black text-black uppercase mb-1">Time Started</label>
-                    <input
-                      type="text"
-                      value={timeCommenced}
-                      onChange={(e) => setTimeCommenced(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border-2 border-slate-300 rounded-lg text-black font-semibold focus:outline-none focus:border-black font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-black text-black uppercase mb-1">Time Ended</label>
-                    <input
-                      type="text"
-                      value={timeAdjourned}
-                      onChange={(e) => setTimeAdjourned(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border-2 border-slate-300 rounded-lg text-black font-semibold focus:outline-none focus:border-black font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-black text-black uppercase mb-1">Additional Notes / Remarks</label>
-                  <textarea
-                    rows={3}
-                    value={customNotes}
-                    onChange={(e) => setCustomNotes(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border-2 border-slate-300 rounded-lg text-black font-semibold placeholder:text-slate-500 focus:outline-none focus:border-black font-sans"
-                  />
-                </div>
-
-                <div className="pt-2 border-t-2 border-slate-300 space-y-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showLetterhead}
-                      onChange={(e) => setShowLetterhead(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-400 bg-white accent-black cursor-pointer"
-                    />
-                    <span className="text-xs font-bold text-black">Show Barangay Letterhead</span>
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showWatermark}
-                      onChange={(e) => setShowWatermark(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-400 bg-white accent-black cursor-pointer"
-                    />
-                    <span className="text-xs font-bold text-black">Subtle Draft Watermark</span>
-                  </label>
-                </div>
+        {/* OPTIONAL CONFIGURATION PANEL */}
+        {showSettings && (
+          <div className="no-print bg-white border-b border-slate-300 px-4 py-4 text-left text-slate-900">
+            <div className="max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                  Document Title
+                </label>
+                <select
+                  value={documentType}
+                  onChange={(e) => setDocumentType(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-semibold focus:outline-none focus:border-[#1B4332]"
+                >
+                  <option value="Minutes of the General Assembly">Minutes of the General Assembly</option>
+                  <option value="Minutes of the Board of Officers Meeting">Minutes of the Board of Officers Meeting</option>
+                  <option value="Minutes of the Special Assembly">Minutes of the Special Assembly</option>
+                  <option value="Official Association Resolutions & Minutes">Official Association Resolutions &amp; Minutes</option>
+                </select>
               </div>
 
-              <div className="p-3 bg-emerald-50 border-2 border-emerald-300 rounded-lg text-[10px] text-emerald-900 leading-relaxed font-semibold">
-                <strong>💡 Printing Tip:</strong> When the browser print window opens, check "Background Graphics" under "More Settings" to preserve the lines, seals, and watermark styling.
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                  Presiding Officer (President)
+                </label>
+                <input
+                  type="text"
+                  value={presidingOfficer}
+                  onChange={(e) => setPresidingOfficer(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-semibold focus:outline-none focus:border-[#1B4332]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                  Recording Secretary
+                </label>
+                <input
+                  type="text"
+                  value={secretaryName}
+                  onChange={(e) => setSecretaryName(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-semibold focus:outline-none focus:border-[#1B4332]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                  Time Commenced
+                </label>
+                <input
+                  type="text"
+                  value={timeCommenced}
+                  onChange={(e) => setTimeCommenced(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:border-[#1B4332]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                  Time Adjourned
+                </label>
+                <input
+                  type="text"
+                  value={timeAdjourned}
+                  onChange={(e) => setTimeAdjourned(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:border-[#1B4332]"
+                />
+              </div>
+
+              <div className="flex items-end pb-1">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={showLetterhead}
+                    onChange={(e) => setShowLetterhead(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-400 accent-[#1B4332] cursor-pointer"
+                  />
+                  <span>Include Official AFA Letterhead</span>
+                </label>
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                  Additional Notes / Secretariat Remarks (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={customNotes}
+                  onChange={(e) => setCustomNotes(e.target.value)}
+                  placeholder="Optional remarks, attachments, or follow-up notes to include on the printed sheet..."
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-[#1B4332]"
+                />
               </div>
             </div>
-          )}
+          </div>
+        )}
 
-          {/* DOCUMENT PRINT CONTAINER (SCROLLABLE IN APP, EXACT SHEET ON PAPER) */}
-          <div className="flex-1 bg-[#E9E4D9] p-6 md:p-10 overflow-y-auto flex justify-center print-modal-shell">
-            
-            {/* PAPER SHEET: White Background, Dark Slate text representing physical paper sheet */}
-            <div 
-              id="print-area"
-              className="print-area-root bg-white text-slate-900 w-[210mm] min-h-[297mm] p-[15mm] md:p-[20mm] shadow-2xl relative overflow-hidden flex flex-col justify-between text-left font-serif leading-relaxed border border-slate-200"
-            >
-              
-              {/* SUBTLE BACKGROUND WATERMARK */}
-              {showWatermark && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-0">
-                  <div className="text-[120px] font-sans font-black text-slate-100/35 rotate-[-35deg] uppercase tracking-widest border-8 border-dashed border-slate-100/30 px-10 rounded-[50px]">
-                    OFFICIAL
-                  </div>
-                </div>
+        {/* OFFICIAL SHEET STAGE (exact geometry & letterhead of AFAMemberLists) */}
+        <div ref={stageRef} className="afa-stage flex-1">
+          <section id="print-area" className="afa-sheet print-area-root">
+            {showLetterhead && (
+              <header className="afa-head">
+                {logoOk && (
+                  <img
+                    className="afa-logo"
+                    src={logoSrc}
+                    alt="Alegria Farmers Association logo"
+                    onError={() => setLogoOk(false)}
+                  />
+                )}
+                {AFA_ORG.address.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+                <p className="afa-gap">{AFA_ORG.name}</p>
+                <p>{AFA_ORG.registration}</p>
+              </header>
+            )}
+
+            <h2 className="afa-title">{documentType}</h2>
+
+            {/* MEETING DETAILS TABLE */}
+            <table className="afa-table">
+              <colgroup>
+                <col style={{ width: '28%' }} />
+                <col style={{ width: '72%' }} />
+              </colgroup>
+              <tbody>
+                <tr>
+                  <td className="afa-label">Meeting Title</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {meeting.title}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="afa-label">Date</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {formattedDate}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="afa-label">Venue</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {meeting.location}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="afa-label">Time</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {timeCommenced} – {timeAdjourned}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="afa-label">Attendance</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {meeting.attendanceCount} member(s) present
+                  </td>
+                </tr>
+                <tr>
+                  <td className="afa-label">Presiding Officer</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {cleanPresidingName}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="afa-label">Recording Secretary</td>
+                  <td>
+                    <span className="afa-colon">:</span>
+                    {cleanSecretaryName}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* I. MEETING AGENDA */}
+            <div className="afa-section">
+              <h3 className="afa-section-title">I. Meeting Agenda</h3>
+              {agendaList.length > 0 ? (
+                <ol className="afa-list">
+                  {agendaList.map((item, idx) => (
+                    <li key={idx}>{item.replace(/^\d+[.\-\s]*/, '')}</li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="afa-muted">No structured agenda recorded.</p>
               )}
-
-              {/* CORE CONTENT */}
-              <div className="relative z-10 space-y-6">
-                
-                {/* OFFICIAL GOVERNMENT LETTERHEAD */}
-                {showLetterhead && (
-                  <div className="flex items-center justify-between border-b-2 border-slate-800 pb-4">
-                    <Landmark className="w-12 h-12 text-slate-700 shrink-0 stroke-[1.25]" />
-                    
-                    <div className="text-center flex-1">
-                      <p className="text-[10px] tracking-[0.15em] font-sans text-slate-500 uppercase leading-normal">Republic of the Philippines</p>
-                      <p className="text-[10px] tracking-[0.12em] font-sans text-slate-500 uppercase leading-normal">Province of Cebu • Municipality of Tuburan</p>
-                      <p className="text-[11px] tracking-[0.08em] font-sans font-bold text-slate-700 uppercase leading-normal">Barangay Alegria Portal</p>
-                      
-                      <h4 className="text-base font-bold font-sans tracking-wide text-emerald-800 uppercase mt-1 leading-none">
-                        Alegria Farmers Association (AFA)
-                      </h4>
-                      <p className="text-[9px] font-sans text-slate-400 mt-1 italic">
-                        Established 2024 • Email: afa.alegria@gmail.com • Contact: +63 917 123 4567
-                      </p>
-                    </div>
-
-                    <Sprout className="w-12 h-12 text-emerald-700 shrink-0 stroke-[1.25]" />
-                  </div>
-                )}
-
-                {/* DOCUMENT MAIN METADATA & TITLE */}
-                <div className="text-center space-y-2 pt-2">
-                  <h2 className="text-lg font-bold uppercase tracking-wide text-slate-800 underline decoration-double underline-offset-4">
-                    {documentType}
-                  </h2>
-                  <p className="text-xs text-slate-600 font-sans">
-                    Date Compiled & Executed: <strong className="text-slate-900">{meeting.date}</strong>
-                  </p>
-                </div>
-
-                {/* MEETING SPECS GRID (Bordered Table Style) */}
-                <div className="border border-slate-400 font-sans text-xs">
-                  <div className="grid grid-cols-2 border-b border-slate-300">
-                    <div className="p-2 border-r border-slate-300 bg-slate-50/50">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Assembly Title:</span>
-                      <span className="text-slate-900 font-semibold text-sm">{meeting.title}</span>
-                    </div>
-                    <div className="p-2 bg-slate-50/50">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Venue of Discussion:</span>
-                      <span className="text-slate-900 font-semibold">{meeting.location}</span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 border-b border-slate-300">
-                    <div className="p-2 border-r border-slate-300">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Presiding Officer:</span>
-                      <span className="text-slate-800">{presidingOfficer.replace(/\([^)]*\)/, '')}</span>
-                    </div>
-                    <div className="p-2 border-r border-slate-300">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Recording Secretary:</span>
-                      <span className="text-slate-800">{secretaryName.replace(/\([^)]*\)/, '')}</span>
-                    </div>
-                    <div className="p-2">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Attendance Registry:</span>
-                      <span className="text-emerald-800 font-bold">{meeting.attendanceCount} Farmers present</span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2">
-                    <div className="p-2 border-r border-slate-300">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Time Commenced:</span>
-                      <span className="text-slate-800">{timeCommenced}</span>
-                    </div>
-                    <div className="p-2">
-                      <span className="text-slate-500 font-bold block uppercase text-[9px] tracking-wide">Time Adjourned:</span>
-                      <span className="text-slate-800">{timeAdjourned}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* I. MEETING AGENDA */}
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold tracking-wide uppercase text-slate-800 font-sans border-b border-slate-300 pb-1 flex items-center gap-1.5">
-                    <span className="bg-[#1B4332] text-white w-4.5 h-4.5 rounded-full flex items-center justify-center text-[10px] font-mono shrink-0">I</span>
-                    <span>Approved Meeting Agenda</span>
-                  </h3>
-                  
-                  {agendaList.length > 0 ? (
-                    <ul className="list-decimal list-inside pl-2 space-y-1 text-slate-800 text-xs md:text-sm">
-                      {agendaList.map((item, idx) => (
-                        <li key={idx} className="leading-relaxed">
-                          {/* Remove numbers in case they were typed in directly in the text */}
-                          {item.replace(/^\d+[\.\-\s]*/, '')}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-xs text-slate-500 italic pl-2">No structured agenda recorded.</p>
-                  )}
-                </div>
-
-                {/* II. DISCUSSION DETAILS & PROCEEDINGS */}
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold tracking-wide uppercase text-slate-800 font-sans border-b border-slate-300 pb-1 flex items-center gap-1.5">
-                    <span className="bg-[#1B4332] text-white w-4.5 h-4.5 rounded-full flex items-center justify-center text-[10px] font-mono shrink-0">II</span>
-                    <span>Minutes of Discussion & Agreements</span>
-                  </h3>
-
-                  <div className="pl-2 space-y-4 text-xs md:text-sm text-slate-850 text-justify">
-                    {minutesParagraphs.map((paragraph, idx) => (
-                      <p key={idx} className="indent-8 leading-relaxed">
-                        {paragraph}
-                      </p>
-                    ))}
-                  </div>
-                </div>
-
-                {/* OPTIONAL CUSTOM REMARKS / RESOLUTION TRANSCRIPTS */}
-                {customNotes && (
-                  <div className="space-y-2 bg-slate-50 border border-slate-300 p-3 rounded-lg">
-                    <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide font-sans">
-                      Secretariat Remarks & Notes:
-                    </h4>
-                    <p className="text-xs text-slate-600 whitespace-pre-line leading-relaxed italic">
-                      {customNotes}
-                    </p>
-                  </div>
-                )}
-
-                {/* III. ADJOURNMENT BLOCK */}
-                <div className="space-y-1 pl-2 text-xs text-slate-600">
-                  <p>
-                    <strong>III. Adjournment:</strong> There being no other businesses to transact, the meeting was adjourned formally by the Presiding Officer at <span className="font-semibold text-slate-800">{timeAdjourned}</span>.
-                  </p>
-                </div>
-
-              </div>
-
-              {/* OFF-SITE TRUST ASSURANCES / SIGNATURE CERTIFICATION */}
-              <div className="pt-12 mt-8 border-t border-slate-300 relative z-10">
-                <div className="grid grid-cols-2 gap-10 text-xs">
-                  <div className="space-y-12">
-                    <p className="text-slate-600">Prepared and Filed by:</p>
-                    <div className="space-y-1">
-                      <div className="w-full border-b border-slate-400 h-1" />
-                      <p className="font-bold uppercase tracking-wide text-slate-800 font-sans">
-                        {secretaryName.split('(')[0].trim()}
-                      </p>
-                      <p className="text-[10px] text-slate-500 font-sans">Secretary, Alegria Farmers Association</p>
-                      <p className="text-[9px] text-slate-400 font-sans">Date Signed: ____________________</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-12">
-                    <p className="text-slate-600">Attested and Certified Correct by:</p>
-                    <div className="space-y-1">
-                      <div className="w-full border-b border-slate-400 h-1" />
-                      <p className="font-bold uppercase tracking-wide text-slate-800 font-sans">
-                        {presidingOfficer.split('(')[0].trim()}
-                      </p>
-                      <p className="text-[10px] text-slate-500 font-sans">President, Alegria Farmers Association</p>
-                      <p className="text-[9px] text-slate-400 font-sans">Date Signed: ____________________</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-8 text-center text-[9px] text-slate-400 font-sans flex items-center justify-center gap-1">
-                  <span>Alegria Farmers Association Ledger Registry • Official Record • Formatted on {new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>
-                </div>
-              </div>
-
             </div>
-          </div>
 
+            {/* II. MINUTES OF DISCUSSION & AGREEMENTS */}
+            <div className="afa-section">
+              <h3 className="afa-section-title">II. Minutes of Discussion &amp; Agreements</h3>
+              {minutesParagraphs.length > 0 ? (
+                minutesParagraphs.map((paragraph, idx) => (
+                  <p key={idx} className="afa-paragraph">
+                    {paragraph}
+                  </p>
+                ))
+              ) : (
+                <p className="afa-muted">No discussion summary recorded.</p>
+              )}
+            </div>
+
+            {/* OPTIONAL ADDITIONAL NOTES */}
+            {customNotes.trim() && (
+              <div className="afa-section">
+                <h3 className="afa-section-title">Additional Notes &amp; Remarks</h3>
+                <p className="afa-paragraph-plain">{customNotes.trim()}</p>
+              </div>
+            )}
+
+            {/* III. ADJOURNMENT */}
+            <div className="afa-section">
+              <h3 className="afa-section-title">III. Adjournment</h3>
+              <p className="afa-paragraph">
+                There being no other business to transact, the meeting was formally adjourned at{' '}
+                {timeAdjourned}.
+              </p>
+            </div>
+
+            {/* OFFICIAL SIGNATORY FOOTER (aligned with AFAMemberLists) */}
+            <footer className="afa-foot">
+              <div>
+                <div>Certified True and Correct:</div>
+                <div className="afa-who">
+                  <span className="afa-who-name">{cleanSecretaryName}</span>
+                  <span>Secretary</span>
+                </div>
+              </div>
+              <div>
+                <div>Attested by:</div>
+                <div className="afa-who">
+                  <span className="afa-who-name">{cleanPresidingName}</span>
+                  <span>President</span>
+                </div>
+              </div>
+            </footer>
+          </section>
         </div>
-
       </div>
     </div>
   );
