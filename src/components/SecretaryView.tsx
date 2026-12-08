@@ -818,15 +818,15 @@ export default function SecretaryView({
 
           <div className="bg-[#F7F4EF] border border-[#D5CFC1] rounded-2xl overflow-hidden shadow-lg">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1060px] table-fixed text-left border-collapse">
+              <table className="w-full min-w-[940px] table-auto text-left border-collapse">
                 <thead>
                   <tr className="bg-[#F0EAE1] border-b border-[#D5CFC1] text-[#4A5F57] text-xs font-semibold uppercase tracking-wider">
-                    <th className="w-[25%] px-3 py-3">Farmer Name & ID</th>
-                    <th className="w-[14%] px-3 py-3">RSBSA Status</th>
-                    <th className="w-[12%] px-3 py-3">Sitio / Location</th>
-                    <th className="w-[16%] px-3 py-3">Crops & Livestock</th>
-                    <th className="w-[11%] px-3 py-3">Portal Login</th>
-                    <th className="w-[22%] sticky right-0 z-10 bg-[#F0EAE1] px-3 py-3 text-right shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.35)]">Actions</th>
+                    <th className="min-w-[230px] px-3 py-3">Farmer Name & ID</th>
+                    <th className="min-w-[125px] px-3 py-3">RSBSA Status</th>
+                    <th className="min-w-[125px] px-3 py-3">Sitio / Location</th>
+                    <th className="min-w-[155px] px-3 py-3">Crops & Livestock</th>
+                    <th className="min-w-[105px] px-3 py-3 whitespace-nowrap">Portal Login</th>
+                    <th className="sticky right-0 z-10 min-w-[200px] bg-[#F0EAE1] border-l border-[#D5CFC1]/80 px-3 py-3 text-right whitespace-nowrap shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.2)]">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#D5CFC1] text-[#1B4332] text-sm">
@@ -968,8 +968,8 @@ export default function SecretaryView({
                           )}
                         </td>
 
-                        <td className="sticky right-0 z-10 bg-[#F7F4EF] group-hover:bg-[#EEF6F0] px-3 py-4 text-right shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.35)] transition-colors">
-                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                        <td className="sticky right-0 z-10 min-w-[200px] bg-[#F7F4EF] group-hover:bg-[#EEF6F0] border-l border-[#D5CFC1]/80 px-3 py-4 text-right whitespace-nowrap shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.2)] transition-colors">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap">
                             {isMemberPendingSecretaryApproval(member) && onApproveMemberRegistration && (
                               <button
                                 id={`approve-member-${member.id}`}
@@ -1047,7 +1047,7 @@ export default function SecretaryView({
                     })
                   ) : (
                     <tr>
-                      <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
+                      <td colSpan={6} className="px-5 py-8 text-center text-slate-500">
                         No farmers found matching search criteria.
                       </td>
                     </tr>
