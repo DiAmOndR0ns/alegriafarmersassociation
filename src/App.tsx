@@ -29,7 +29,7 @@ const MemberDashboard = lazy(() => import('./components/MemberDashboard'));
 const GuestPortal = lazy(() => import('./components/GuestPortal'));
 const About = lazy(() => import('./components/About'));
 const PrivacyPolicy = lazy(() => import('./components/PrivacyPolicy'));
-const OfficerReportModal = lazy(() => import('./components/OfficerReportModal'));
+import OfficerReportModal from './components/OfficerReportModal';
 const PresidentReport = lazy(() => import('./components/PresidentReport'));
 const ProductManagementModal = lazy(() => import('./components/ProductManagementModal'));
 const ApprovedTransactionsModal = lazy(() => import('./components/ApprovedTransactionsModal'));
@@ -7265,28 +7265,27 @@ export default function App() {
 
       {/* OFFICER REPORT & EXPORT MODAL */}
       {showReportModal && (
-        <Suspense fallback={null}>
-          <OfficerReportModal
-            currentRole={currentRole}
-            users={activeUsers}
-            members={activeMembers}
-            meetings={activeMeetings}
-            resolutions={activeResolutions}
-            transactions={activeTransactions}
-            announcements={activeAnnouncements}
-            activities={activeActivities}
-            achievements={activeAchievements}
-            inventory={activeInventory}
-            products={activeProducts}
-            logs={logs}
-            funds={funds.filter(f => !f.isArchived)}
-            livestockIgp={activeLivestockIgp}
-            delegationRequests={delegationRequests}
-            membershipPayments={membershipPayments}
-            onClose={() => setShowReportModal(false)}
-            onDownloadBackup={currentRole === 'President' ? handleDownloadSystemBackup : undefined}
-          />
-        </Suspense>
+        <OfficerReportModal
+          currentRole={currentRole}
+          users={activeUsers}
+          members={activeMembers}
+          meetings={activeMeetings}
+          resolutions={activeResolutions}
+          transactions={activeTransactions}
+          announcements={activeAnnouncements}
+          activities={activeActivities}
+          achievements={activeAchievements}
+          inventory={activeInventory}
+          products={activeProducts}
+          logs={logs}
+          funds={funds.filter(f => !f.isArchived)}
+          livestockIgp={activeLivestockIgp}
+          delegationRequests={delegationRequests}
+          membershipPayments={membershipPayments}
+          membershipYear={currentMembershipYear}
+          onClose={() => setShowReportModal(false)}
+          onDownloadBackup={currentRole === 'President' ? handleDownloadSystemBackup : undefined}
+        />
       )}
 
       {/* PRESIDENT'S LETTERHEAD REPORT (print / save as PDF) — UNIFIED EXECUTIVE SUMMARY:

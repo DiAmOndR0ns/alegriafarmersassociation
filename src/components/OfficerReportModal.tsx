@@ -12,11 +12,13 @@ import { getTreasurerReportRange, getTreasurerReportRows } from '../utils/treasu
 import { getInitialFund } from '../utils/fundBalance';
 import PresidentReport, { buildReportData, buildPresidentReportPrintHtml } from './PresidentReport';
 import AuditorOfficialReport, { buildAuditorReportData, buildAuditorReportPrintHtml } from './AuditorReport';
+import AFAMemberLists from './AFAMemberLists';
+import { getDerivedMemberStatus } from '../utils/membership';
 import { downloadBlobFile, openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import {
   Printer, Download, X, FileText, ShieldCheck, Coins,
-  Wallet, Database, Layers, CheckCircle2, AlertCircle, Eye
+  Wallet, Database, Layers, CheckCircle2, AlertCircle, Eye, Users
 } from 'lucide-react';
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({
@@ -51,6 +53,7 @@ interface OfficerReportModalProps {
   livestockIgp?: LivestockIgpState;
   delegationRequests?: DelegationRequest[];
   membershipPayments?: MembershipPayment[];
+  membershipYear?: number;
   onClose: () => void;
   onDownloadBackup?: () => void;
 }
@@ -71,6 +74,7 @@ export default function OfficerReportModal({
   livestockIgp: rawLivestockIgp,
   delegationRequests = [],
   membershipPayments = [],
+  membershipYear,
   onClose,
   onDownloadBackup
 }: OfficerReportModalProps) {
@@ -111,10 +115,13 @@ export default function OfficerReportModal({
     () => `LONG LIVE OUR FARMERS, Welcome ${new Date().getFullYear() + 1}!`
   );
   const [showLetterheadPreview, setShowLetterheadPreview] = useState<boolean>(false);
+  const [showMemberLists, setShowMemberLists] = useState<boolean>(false);
 
   // Every officer can export only the report for their assigned role.
   const activeReportRole = currentRole;
   const isTreasurerReport = ['Treasurer', 'Assistant_Treasurer'].includes(activeReportRole);
+  const isSecretaryReport = activeReportRole === 'Secretary' || activeReportRole === 'Assistant_Secretary';
+  const resolvedMembershipYear = membershipYear ?? new Date().getFullYear();
 
   // Unified DOLE-letterhead President Executive Report data (single source of truth)
   const presidentReportData = useMemo(() => {
@@ -170,7 +177,13 @@ export default function OfficerReportModal({
     });
   }, [reportDate, users, transactions, funds, inventory, livestockIgp, activities, meetings, customRemarks]);
   const reportAnchorDate = reportDate || new Date().toISOString().split('T')[0];
-  const treasurerReportRange = getTreasurerReportRange(reportAnchorDate, reportPeriod);
+  const treasurerReportRange = (() => {
+    try {
+      return getTreasurerReportRange(reportAnchorDate, reportPeriod);
+    } catch {
+      return getTreasurerReportRange(new Date().toISOString().split('T')[0], reportPeriod);
+    }
+  })();
   const treasurerCategoryRows = getTreasurerReportRows(transactions, livestockIgp, treasurerReportRange, reportKind);
   const treasurerCategories = Array.from(new Set(treasurerCategoryRows.map(row => row.category))).sort((a, b) => a.localeCompare(b));
   const treasurerReportRows = treasurerCategoryRows.filter(row => reportCategory === 'all' || row.category === reportCategory);
@@ -211,9 +224,13 @@ export default function OfficerReportModal({
   const livestockSalesTotal = (livestockIgp?.sales || []).reduce((sum, s) => sum + s.revenue, 0);
   const livestockNet = livestockSalesTotal - livestockExpensesTotal;
 
-  // Calculations for Members
-  const activeMembers = members.filter(m => m.status === 'Active');
-  const inactiveMembers = members.filter(m => m.status === 'Inactive');
+  // Calculations for Members (derived from annual dues ledger for accuracy)
+  const activeMembers = members.filter(
+    m => getDerivedMemberStatus(m, membershipPayments, resolvedMembershipYear) === 'Active'
+  );
+  const inactiveMembers = members.filter(
+    m => getDerivedMemberStatus(m, membershipPayments, resolvedMembershipYear) !== 'Active'
+  );
 
   // Calculations for PIO Activities
   const activitiesByStatus: Record<string, number> = {};
@@ -511,7 +528,7 @@ export default function OfficerReportModal({
         <table>
           <tr><th>Sitio Community Location</th><th>Registered Farmer Count</th><th>Coverage Rate</th></tr>
           ${Object.entries(sitioCounts).map(([sitio, count]) => `
-            <tr><td>${sitio}</td><td>${count} Members</td><td>${((count / members.length) * 100).toFixed(1)}%</td></tr>
+            <tr><td>${sitio}</td><td>${count} Members</td><td>${members.length > 0 ? ((count / members.length) * 100).toFixed(1) : '0.0'}%</td></tr>
           `).join('')}
         </table>
 
@@ -1122,7 +1139,9 @@ export default function OfficerReportModal({
                 <div className="min-w-0">
                   <span className="font-extrabold text-[#1B4332] block">Official {currentRole.replace('_', ' ')} Department Report</span>
                   <p className="text-[11px] text-[#3A4A42]">
-                    As {currentRole.replace('_', ' ')}, you can export or print your department's official records with verified budget source allocations.
+                    {isSecretaryReport
+                      ? `As ${currentRole.replace('_', ' ')}, you can print or export the official DOLE Member Lists & Officers Roster, as well as secretariat membership, meeting, and resolution summaries.`
+                      : `As ${currentRole.replace('_', ' ')}, you can export or print your department's official records with verified budget source allocations.`}
                   </p>
                 </div>
               </div>
@@ -1588,8 +1607,37 @@ export default function OfficerReportModal({
               </div>
             )}
 
-            {/* REGISTERED BUDGET SOURCES CARD PREVIEW (excluded for President & Auditor under Segregation of Duties) */}
-            {activeReportRole !== 'President' && activeReportRole !== 'Auditor' && (
+            {/* SECRETARY OFFICIAL PRINTABLE MEMBER LISTS & OFFICERS ROSTER (DOLE FORMAT) */}
+            {isSecretaryReport && (
+              <div className="bg-white p-4 rounded-xl border-2 border-emerald-600/30 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-black uppercase text-emerald-700 tracking-wider inline-flex items-center gap-1">
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Official DOLE-Letterhead Printable Roster ({resolvedMembershipYear})</span>
+                    </span>
+                    <h4 className="text-sm font-black text-[#1B4332] mt-0.5">
+                      Member Lists &amp; Officers (Print / Export PDF)
+                    </h4>
+                    <p className="text-[11px] text-[#4A5F57] mt-0.5">
+                      Generates the official List of Officers with Contact Information and Updated List of Members with Letter / A4 / Long / Legal paper sizing and Paid/Unpaid DOLE roster filter.
+                    </p>
+                  </div>
+                  <button
+                    id="secretary-member-lists-btn"
+                    type="button"
+                    onClick={() => setShowMemberLists(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black shadow-sm cursor-pointer transition-all shrink-0 whitespace-nowrap"
+                  >
+                    <Printer className="w-4 h-4 text-[#95D5B2] shrink-0" />
+                    <span>Member Lists &amp; Officers (Print)</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* REGISTERED BUDGET SOURCES CARD PREVIEW (excluded for President, Auditor & Secretary under Segregation of Duties) */}
+            {activeReportRole !== 'President' && activeReportRole !== 'Auditor' && !isSecretaryReport && (
               <div className="bg-white p-3.5 rounded-xl border border-[#D5CFC1] space-y-2">
                 <span className="text-[10px] font-black uppercase text-[#4A5F57] flex items-center gap-1.5">
                   <Wallet className="w-3.5 h-3.5 text-emerald-700" />
@@ -1598,7 +1646,7 @@ export default function OfficerReportModal({
                 <div className="flex flex-wrap gap-1.5">
                   {funds.map(f => (
                     <span key={f.id} className="text-[10px] bg-[#F7F4EF] px-2.5 py-1 rounded-lg border border-[#D5CFC1] text-[#1B4332] font-medium flex items-center gap-1">
-                      <strong className="text-emerald-700 font-mono">{f.code}</strong>: {f.name.split('/')[0]} (PHP {f.currentBalance.toLocaleString()})
+                      <strong className="text-emerald-700 font-mono">{f.code}</strong>: {(f.name || '').split('/')[0]} (PHP {Number(f.currentBalance || 0).toLocaleString()})
                     </span>
                   ))}
                 </div>
@@ -1653,6 +1701,19 @@ export default function OfficerReportModal({
           </div>
         </div>
       </div>
+
+      {/* OFFICIAL PRINTABLE OFFICERS & MEMBER ROSTERS (launched from Secretary Export Report) */}
+      {showMemberLists && (
+        <div className="fixed inset-0 z-[100] overflow-y-auto bg-slate-950/85 backdrop-blur-sm pt-[env(safe-area-inset-top)] print-modal-shell">
+          <AFAMemberLists
+            users={users}
+            members={members}
+            membershipPayments={membershipPayments}
+            membershipYear={resolvedMembershipYear}
+            onClose={() => setShowMemberLists(false)}
+          />
+        </div>
+      )}
     </div>
   );
 }
