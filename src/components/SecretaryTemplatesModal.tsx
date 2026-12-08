@@ -5,7 +5,7 @@ import { printElementAsDocument } from '../utils/htmlEscape';
 import { downloadElementAsPdf } from '../utils/pdfExport';
 import { AFA_ORG, AFA_PAPER, PaperKey } from './AFAMemberLists';
 import {
-  FileText, Printer, CheckCircle, Copy, Check, Eye, Edit3, X
+  FileText, Printer, CheckCircle, Copy, Check, Eye, Edit3, X, ZoomIn, ZoomOut, RotateCcw
 } from 'lucide-react';
 
 interface SecretaryTemplatesModalProps {
@@ -20,6 +20,21 @@ interface SecretaryTemplatesModalProps {
 
 type TemplateType = 'loi' | 'resolution' | 'request';
 type ViewMode = 'edit' | 'preview';
+
+const PAPER_PX: Record<PaperKey, { wPx: number; hPx: number }> = {
+  a4: { wPx: 794, hPx: 1123 },
+  letter: { wPx: 816, hPx: 1056 },
+  long: { wPx: 816, hPx: 1248 },
+  legal: { wPx: 816, hPx: 1344 },
+};
+
+const MIN_PREVIEW_ZOOM = 0.35;
+const MAX_PREVIEW_ZOOM = 1.5;
+const DEFAULT_MAX_FIT_ZOOM = 0.72;
+
+function clampZoom(value: number): number {
+  return Math.max(MIN_PREVIEW_ZOOM, Math.min(MAX_PREVIEW_ZOOM, Math.round(value * 100) / 100));
+}
 
 const buildTemplateCss = ({ w, h }: { w: string; h: string }) => `
 @page { size: ${w} ${h}; margin: 12mm 15mm 18mm; }
@@ -158,11 +173,28 @@ const buildTemplateCss = ({ w, h }: { w: string; h: string }) => `
 }
 .afa-who-name { font-weight: 600; }
 
+.afa-zoom-frame {
+  margin: 0 auto;
+}
+.afa-zoom-canvas {
+  transform-origin: top left;
+}
+
 @media print {
   html, body { margin: 0; background: #fff !important; }
   .no-print { display: none !important; }
   .afa-root, .afa-root * { visibility: visible !important; }
   .afa-stage { padding: 0; background: none; overflow: visible; }
+  .afa-zoom-frame {
+    width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    margin: 0 !important;
+  }
+  .afa-zoom-canvas {
+    width: 100% !important;
+    transform: none !important;
+  }
   .afa-sheet {
     width: 100%;
     min-height: 0;
@@ -192,6 +224,8 @@ export default function SecretaryTemplatesModal({
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateType>('loi');
   const [viewMode, setViewMode] = useState<ViewMode>('edit');
   const [paper, setPaper] = useState<PaperKey>('letter');
+  const [previewZoom, setPreviewZoom] = useState<number>(0.65);
+  const [hasManualZoom, setHasManualZoom] = useState(false);
   const [copied, setCopied] = useState(false);
   const [logoOk, setLogoOk] = useState(true);
   const [savedNotice, setSavedNotice] = useState('');
@@ -233,17 +267,38 @@ export default function SecretaryTemplatesModal({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const previewViewportRef = useRef<HTMLDivElement | null>(null);
+
+  const computeFitZoom = () => {
+    const viewportWidth = previewViewportRef.current?.clientWidth || 0;
+    const sheetPx = PAPER_PX[paper].wPx;
+    if (viewportWidth <= 0) return DEFAULT_MAX_FIT_ZOOM;
+    const fit = (viewportWidth - 32) / sheetPx;
+    return clampZoom(Math.min(DEFAULT_MAX_FIT_ZOOM, fit));
+  };
 
   useEffect(() => {
     if (!isOpen) return;
     setLogoOk(true);
     setSavedNotice('');
+    setHasManualZoom(false);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  useEffect(() => {
+    if (!isOpen || viewMode !== 'preview' || hasManualZoom) return;
+    const syncFit = () => setPreviewZoom(computeFitZoom());
+    syncFit();
+    const el = previewViewportRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncFit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isOpen, viewMode, paper, hasManualZoom]);
 
   if (!isOpen) return null;
 
@@ -792,12 +847,91 @@ export default function SecretaryTemplatesModal({
         )}
 
         {/* LIVE OFFICIAL DOCUMENT PREVIEW (always mounted for immediate Print / Export PDF from either mode) */}
-        <div className={viewMode === 'preview' ? 'flex-1 min-h-0 overflow-auto bg-[#d4d4d8]' : 'hidden'}>
-          <div ref={rootRef} className="afa-root">
-            <style>{buildTemplateCss(AFA_PAPER[paper])}</style>
+        <div
+          ref={previewViewportRef}
+          className={viewMode === 'preview' ? 'flex-1 min-h-0 flex flex-col bg-[#d4d4d8]' : 'hidden'}
+        >
+          {/* ZOOM CONTROL BAR */}
+          <div className="no-print px-3 py-1.5 bg-[#E6E2DA] border-b border-[#C9C3B6] flex items-center justify-between gap-2 shrink-0 text-xs">
+            <span className="text-[11px] font-bold text-slate-700 truncate">
+              Document Preview ({AFA_PAPER[paper].label})
+            </span>
+            <div className="inline-flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                aria-label="Zoom out preview"
+                onClick={() => {
+                  setHasManualZoom(true);
+                  setPreviewZoom((z) => clampZoom(z - 0.1));
+                }}
+                disabled={previewZoom <= MIN_PREVIEW_ZOOM}
+                className="p-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="min-w-[44px] text-center font-mono font-bold text-slate-800 text-[11px]">
+                {Math.round(previewZoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Zoom in preview"
+                onClick={() => {
+                  setHasManualZoom(true);
+                  setPreviewZoom((z) => clampZoom(z + 0.1));
+                }}
+                disabled={previewZoom >= MAX_PREVIEW_ZOOM}
+                className="p-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHasManualZoom(false);
+                  setPreviewZoom(computeFitZoom());
+                }}
+                className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                title="Fit preview to screen"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Fit</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHasManualZoom(true);
+                  setPreviewZoom(1);
+                }}
+                className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                title="Actual size (100%)"
+              >
+                100%
+              </button>
+            </div>
+          </div>
 
-            <div ref={stageRef} className="afa-stage">
-              <section className="afa-sheet print-area-root">
+          <div className="flex-1 min-h-0 overflow-auto">
+            <div ref={rootRef} className="afa-root">
+              <style>{buildTemplateCss(AFA_PAPER[paper])}</style>
+
+              <div ref={stageRef} className="afa-stage">
+                <div
+                  className="afa-zoom-frame"
+                  style={{
+                    width: `${Math.round(PAPER_PX[paper].wPx * previewZoom)}px`,
+                    minHeight: `${Math.round(PAPER_PX[paper].hPx * previewZoom)}px`,
+                  }}
+                >
+                  <div
+                    className="afa-zoom-canvas"
+                    style={{
+                      width: `${PAPER_PX[paper].wPx}px`,
+                      transform: `scale(${previewZoom})`,
+                    }}
+                  >
+                    <section className="afa-sheet print-area-root">
                 {/* OFFICIAL AFA LETTERHEAD (identical to AFAMemberLists & PrintMinutesModal) */}
                 <header className="afa-head">
                   {logoOk && (
@@ -1037,7 +1171,10 @@ export default function SecretaryTemplatesModal({
                     </footer>
                   </>
                 )}
-              </section>
+                    </section>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>

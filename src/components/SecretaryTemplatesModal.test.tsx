@@ -55,9 +55,11 @@ describe('SecretaryTemplatesModal (aligned with AFAMemberLists letterhead & live
       />
     );
 
-    // Controls & preview toggle
+    // Controls, preview toggle & zoom controls
     expect(html).toContain('Edit Fields');
     expect(html).toContain('Preview Document');
+    expect(html).toContain('Zoom out preview');
+    expect(html).toContain('Zoom in preview');
     expect(html).toContain('Export PDF');
     expect(html).toContain('Letter (8.5 × 11 in)');
     expect(html).toContain('A4 (210 × 297 mm)');
