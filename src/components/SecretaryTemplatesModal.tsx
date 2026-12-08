@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Member, Resolution, User, OfficerRole } from '../types';
 import { resolveOfficerName } from '../utils/officers';
-import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
-import { 
-  FileText, Printer, CheckCircle, Copy, Download, 
-  Send, Sparkles, X, ChevronRight, Building, Award, ShieldCheck
+import { printElementAsDocument } from '../utils/htmlEscape';
+import { downloadElementAsPdf } from '../utils/pdfExport';
+import { AFA_ORG, AFA_PAPER, PaperKey } from './AFAMemberLists';
+import {
+  FileText, Printer, CheckCircle, Copy, Check, Eye, Edit3, X
 } from 'lucide-react';
 
 interface SecretaryTemplatesModalProps {
@@ -14,9 +15,170 @@ interface SecretaryTemplatesModalProps {
   resolutions: Resolution[];
   onAddResolution?: (resolution: Omit<Resolution, 'id' | 'status'>) => void;
   users?: User[];
+  logoSrc?: string;
 }
 
 type TemplateType = 'loi' | 'resolution' | 'request';
+type ViewMode = 'edit' | 'preview';
+
+const buildTemplateCss = ({ w, h }: { w: string; h: string }) => `
+@page { size: ${w} ${h}; margin: 12mm 15mm 18mm; }
+
+.afa-root {
+  --pw: ${w};
+  --ph: ${h};
+  --row: 6.2mm;
+  font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif;
+  color: #000;
+}
+
+.afa-stage {
+  background: #d4d4d8;
+  padding: 20px 12px 32px;
+  overflow: visible;
+}
+
+.afa-sheet {
+  box-sizing: border-box;
+  width: var(--pw);
+  min-height: var(--ph);
+  margin: 0 auto 24px;
+  padding: 12mm 16mm 18mm;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  font-size: 11pt;
+  line-height: 1.35;
+  text-align: left;
+  position: relative;
+  break-after: page;
+}
+
+/* Official Letterhead (aligned with AFAMemberLists) */
+.afa-head { position: relative; min-height: 28mm; text-align: center; font-weight: 600; line-height: 1.25; }
+.afa-head p { margin: 0; }
+.afa-head .afa-gap { margin-top: 7mm; }
+.afa-logo { position: absolute; left: 2mm; top: 0; width: 34mm; height: auto; }
+
+.afa-title {
+  margin: 8mm 0 2mm;
+  text-align: center;
+  font-size: 11pt;
+  font-weight: 600;
+}
+.afa-subtitle {
+  margin: 0 0 6mm;
+  text-align: center;
+  font-size: 10.5pt;
+  font-weight: 600;
+}
+.afa-res-number {
+  margin: 4mm 0 2mm;
+  text-align: center;
+  font-size: 11pt;
+  font-weight: 700;
+}
+.afa-res-title {
+  margin: 0 0 6mm;
+  text-align: center;
+  font-size: 11pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  line-height: 1.35;
+}
+
+.afa-date-line {
+  margin: 7mm 0 5mm;
+  text-align: right;
+  font-size: 11pt;
+}
+.afa-recipient {
+  margin: 0 0 5mm;
+  line-height: 1.35;
+}
+.afa-recipient p { margin: 0; }
+.afa-recipient-name { font-weight: 700; }
+
+.afa-subject {
+  margin: 0 0 5mm;
+  font-size: 11pt;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Tables (colon-aligned like OfficersTable in AFAMemberLists) */
+.afa-table { width: 100%; flex: none; border-collapse: collapse; table-layout: fixed; margin: 4mm 0 5mm; }
+.afa-table td { min-height: var(--row); padding: 1mm 0; vertical-align: top; line-height: 1.35; }
+.afa-table td.afa-label { font-weight: 600; white-space: nowrap; }
+.afa-colon { display: inline-block; width: 3.5mm; font-weight: 600; }
+
+.afa-body p {
+  margin: 0 0 3.5mm;
+  text-align: justify;
+  line-height: 1.45;
+}
+.afa-body p.afa-indent {
+  text-indent: 10mm;
+}
+.afa-body p.afa-operative {
+  font-weight: 600;
+  text-indent: 10mm;
+}
+.afa-list {
+  margin: 2mm 0 4.5mm;
+  padding-left: 8mm;
+  list-style-type: decimal;
+}
+.afa-list li {
+  margin-bottom: 1.5mm;
+  line-height: 1.4;
+}
+.afa-closing {
+  margin: 5mm 0 0;
+}
+
+/* Signatures (aligned with AFAMemberLists) */
+.afa-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8mm;
+  margin-top: auto;
+  padding: 14mm 4mm 6mm;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.afa-who {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 14mm;
+  text-align: center;
+}
+.afa-who-name { font-weight: 600; }
+
+@media print {
+  html, body { margin: 0; background: #fff !important; }
+  .no-print { display: none !important; }
+  .afa-root, .afa-root * { visibility: visible !important; }
+  .afa-stage { padding: 0; background: none; overflow: visible; }
+  .afa-sheet {
+    width: 100%;
+    min-height: 0;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    display: block;
+    box-shadow: none;
+    break-after: auto;
+    page-break-after: auto;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .afa-foot { margin-top: 18mm; padding: 0 4mm 8mm; }
+}
+`;
 
 export default function SecretaryTemplatesModal({
   isOpen,
@@ -24,10 +186,21 @@ export default function SecretaryTemplatesModal({
   members,
   resolutions,
   onAddResolution,
-  users = []
+  users = [],
+  logoSrc = '/afa-logo.png',
 }: SecretaryTemplatesModalProps) {
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateType>('loi');
+  const [viewMode, setViewMode] = useState<ViewMode>('edit');
+  const [paper, setPaper] = useState<PaperKey>('letter');
   const [copied, setCopied] = useState(false);
+  const [logoOk, setLogoOk] = useState(true);
+  const [savedNotice, setSavedNotice] = useState('');
+
+  const activeMembersCount = members.filter(m => !m.isArchived).length;
+  const secretaryName = resolveOfficerName(users, 'Secretary' as OfficerRole);
+  const presidentName = resolveOfficerName(users, 'President' as OfficerRole);
+  const auditorName = resolveOfficerName(users, 'Auditor' as OfficerRole);
+  const vicePresidentName = resolveOfficerName(users, 'Vice_President' as OfficerRole);
 
   // Form states for Letter of Intent (LOI)
   const [loiTargetAgency, setLoiTargetAgency] = useState('Department of Agriculture - Region VII (DA-RFO 7)');
@@ -35,18 +208,17 @@ export default function SecretaryTemplatesModal({
   const [loiOfficerPosition, setLoiOfficerPosition] = useState('Regional Executive Director');
   const [loiProjectTitle, setLoiProjectTitle] = useState('Establishment of Communal Corn Storage & Solar Dryer Facility');
   const [loiEstimatedCost, setLoiEstimatedCost] = useState('350,000');
-  const activeMembersCount = members.filter(m => !m.isArchived).length;
   const [loiBeneficiariesCount, setLoiBeneficiariesCount] = useState(String(activeMembersCount || 42));
 
   // Form states for Board Resolution
-  const [resNumber, setResNumber] = useState(`Res. No. 2026-00${resolutions.length + 1}`);
+  const [resNumber, setResNumber] = useState(`Res. No. ${new Date().getFullYear()}-${String(resolutions.length + 1).padStart(3, '0')}`);
   const [resTitle, setResTitle] = useState('A RESOLUTION REQUESTING FINANCIAL AND LIVELIHOOD ASSISTANCE UNDER THE SUSTAINABLE LIVELIHOOD PROGRAM (SLP)');
   const [resWhereas1, setResWhereas1] = useState('WHEREAS, the Alegria Farmers Association (AFA) is a duly registered rural workers organization composed of smallholder farmers residing in Barangay Alegria, Tuburan, Cebu;');
-  const [resWhereas2, setResWhereas2] = useState('WHEREAS, the association actively engages in agriculture, livestock rearing, and communal livestock to uplift the socio-economic condition of its members;');
+  const [resWhereas2, setResWhereas2] = useState('WHEREAS, the association actively engages in agriculture, livestock rearing, and communal livelihood projects to uplift the socio-economic condition of its members;');
   const [resWhereas3, setResWhereas3] = useState('WHEREAS, there is an urgent need to augment the revolving working capital for organic feeds, livestock dispersal, and post-harvest facilities;');
-  const [resResolved, setResResolved] = useState(`NOW THEREFORE, on motion of Hon. ${resolveOfficerName(users, 'Vice_President' as OfficerRole)}, duly seconded by Hon. Maria Alcoser, BE IT RESOLVED, as it is hereby resolved, to formally submit this request and authorize the Association President to sign all necessary documents.`);
-  const [resMovedBy, setResMovedBy] = useState(resolveOfficerName(users, 'Vice_President' as OfficerRole));
-  const [resSecondedBy, setResSecondedBy] = useState('Maria Alcoser');
+  const [resResolved, setResResolved] = useState(`NOW THEREFORE, on motion of ${vicePresidentName}, duly seconded by the assembly, BE IT RESOLVED, as it is hereby resolved, to formally submit this request and authorize the Association President to sign all necessary documents.`);
+  const [resMovedBy, setResMovedBy] = useState(vicePresidentName);
+  const [resSecondedBy, setResSecondedBy] = useState('Board Member');
   const [resVoteFavor, setResVoteFavor] = useState(String(activeMembersCount || 42));
   const [resVoteAgainst, setResVoteAgainst] = useState('0');
   const [resVoteAbstain, setResVoteAbstain] = useState('0');
@@ -54,546 +226,880 @@ export default function SecretaryTemplatesModal({
   // Form states for Project / Letter Request
   const [reqRecipient, setReqRecipient] = useState('Hon. Aljun Diamante, Municipal Mayor');
   const [reqOffice, setReqOffice] = useState('Office of the Municipal Mayor & Municipal Agriculture Office (MAO)');
-  const [reqAddress, setReqAddress] = useState('Municipality of Tuburan, Cebu Province');
+  const [reqAddress, setReqAddress] = useState('Municipality of Tuburan, Province of Cebu');
   const [reqSubject, setReqSubject] = useState('Request for Allocation of 100 Bags Organic Fertilizer & High-Yield Hybrid Corn Seeds');
   const [reqItems, setReqItems] = useState('1. 100 Bags of Certified Organic Fertilizer (50kg/bag)\n2. 50 Bags of Hybrid Yellow Corn Seedlings (Pioneer/Dekalb)\n3. 1 Unit Communal Knapsack Sprayer with Solar Charging Battery\n4. Veterinary Dewormer and Multi-Vitamins for Livestock IGP');
-  const [reqJustification, setReqJustification] = useState('Our 42 registered smallholder farmers across the 5 official sitios in Barangay Alegria (Sitio Tapon, Sitio Pundok 1, Sitio Pundok 2, Sitio Lamak, Sitio Patag 1) are preparing for the upcoming wet cropping season and need certified farm inputs to sustain food productivity.');
+  const [reqJustification, setReqJustification] = useState(`Our ${activeMembersCount || 42} registered smallholder farmers across the 5 official sitios in Barangay Alegria (Sitio Tapon, Sitio Pundok 1, Sitio Pundok 2, Sitio Lamak, Sitio Patag 1) are preparing for the upcoming wet cropping season and need certified farm inputs to sustain food productivity.`);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setLogoOk(true);
+    setSavedNotice('');
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
-  const handleCopyText = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+  const formattedToday = new Date().toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  const todayIso = new Date().toISOString().split('T')[0];
+  const parsedCost = Number(loiEstimatedCost.replace(/,/g, '') || 0);
+  const formattedCost = Number.isFinite(parsedCost) ? parsedCost.toLocaleString('en-US') : loiEstimatedCost;
+
+  const reqItemLines = reqItems
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+
+  const templateFileSlug =
+    selectedTemplate === 'loi'
+      ? `AFA-Letter-of-Intent-${todayIso}`
+      : selectedTemplate === 'resolution'
+        ? `AFA-Board-Resolution-${resNumber.replace(/[^a-z0-9-]+/gi, '-')}`
+        : `AFA-Project-Request-Letter-${todayIso}`;
+
+  const templateDocTitle =
+    selectedTemplate === 'loi'
+      ? `AFA Letter of Intent (${todayIso})`
+      : selectedTemplate === 'resolution'
+        ? `AFA ${resNumber} (${todayIso})`
+        : `AFA Project Request Letter (${todayIso})`;
+
+  const buildPlainTextDocument = (): string => {
+    const divider = '='.repeat(60);
+    const letterhead = [
+      ...AFA_ORG.address,
+      '',
+      AFA_ORG.name,
+      AFA_ORG.registration,
+      divider,
+    ];
+
+    if (selectedTemplate === 'loi') {
+      return [
+        ...letterhead,
+        `Date: ${formattedToday}`,
+        '',
+        loiOfficerName,
+        loiOfficerPosition,
+        loiTargetAgency,
+        '',
+        `SUBJECT: LETTER OF INTENT FOR ${loiProjectTitle.toUpperCase()}`,
+        '',
+        `Dear ${loiOfficerName.split(' ')[0] || 'Sir/Madam'},`,
+        '',
+        'Greetings of Peace and Solidarity in Agricultural Development!',
+        '',
+        'The Alegria Farmers Association (AFA), a duly registered and active community-based rural farmers organization situated in Barangay Alegria, Tuburan, Cebu, respectfully submits this LETTER OF INTENT to formally apply for technical and livelihood program assistance under your esteemed agency for the implementation of:',
+        '',
+        `Project Title         : ${loiProjectTitle}`,
+        `Target Beneficiaries  : ${loiBeneficiariesCount} Registered Smallholder Farmers (5 Official Sitios of Brgy. Alegria: Tapon, Pundok 1, Pundok 2, Lamak, Patag 1)`,
+        `Estimated Project Cost: PHP ${formattedCost}.00`,
+        '',
+        'Our association has maintained an exemplary track record in communal agriculture, having established functional group rotation systems for livestock rearing (Livestock IGP), corn production, and high-value coffee propagation. This program will significantly elevate rural productivity, bolster food self-sufficiency, and provide resilient household incomes for our agrarian families.',
+        '',
+        'Attached herewith are our Board Resolution, Association Profile, Certificate of Registration, and Roster of Beneficiary Members for your appraisal. We express our earnest commitment to comply with all documentary, counter-parting, and monitoring guidelines.',
+        '',
+        'Thank you very much for your steadfast support to our local farmers.',
+        '',
+        'Respectfully submitted,',
+        '',
+        `Prepared by: ${secretaryName} (Secretary)`,
+        `Attested by: ${presidentName} (President)`,
+      ].join('\n');
+    }
+
+    if (selectedTemplate === 'resolution') {
+      return [
+        ...letterhead,
+        'OFFICE OF THE BOARD OF DIRECTORS',
+        `Excerpt from the Minutes of the General Assembly Meeting Held on ${formattedToday} at Barangay Alegria Multi-Purpose Center`,
+        '',
+        resNumber.toUpperCase(),
+        resTitle.toUpperCase(),
+        '',
+        resWhereas1,
+        '',
+        resWhereas2,
+        '',
+        ...(resWhereas3.trim() ? [resWhereas3, ''] : []),
+        resResolved,
+        '',
+        `Moved By   : ${resMovedBy}`,
+        `Seconded By: ${resSecondedBy}`,
+        `Votes Cast : In Favor: ${resVoteFavor} | Against: ${resVoteAgainst} | Abstain: ${resVoteAbstain}`,
+        'Status     : Approved and Adopted',
+        '',
+        `Certified True and Correct: ${secretaryName} (Secretary)`,
+        `Audited & Verified by     : ${auditorName} (Auditor)`,
+        `Attested & Approved by    : ${presidentName} (President)`,
+      ].join('\n');
+    }
+
+    return [
+      ...letterhead,
+      `Date: ${formattedToday}`,
+      '',
+      reqRecipient,
+      reqOffice,
+      reqAddress,
+      '',
+      `SUBJECT: ${reqSubject.toUpperCase()}`,
+      '',
+      `Dear ${reqRecipient.split(',')[0] || 'Honorable Mayor'},`,
+      '',
+      'Warm agricultural greetings from the Alegria Farmers Association (AFA)!',
+      '',
+      reqJustification,
+      '',
+      'In this regard, we most respectfully request your benevolent assistance for the provision of the following essential agricultural inputs and equipment:',
+      '',
+      ...reqItemLines.map((item, idx) => `${idx + 1}. ${item.replace(/^\d+[.\-\s]*/, '')}`),
+      '',
+      'These inputs will be placed under the stewardship of the AFA Executive Committee and distributed systematically according to the verified RSBSA farmer roster. We are deeply grateful for the unwavering support your administration extends to the farming sector of Tuburan.',
+      '',
+      'Thank you very much and more power to your leadership.',
+      '',
+      'Very truly yours,',
+      '',
+      `Prepared by: ${secretaryName} (Secretary)`,
+      `Attested by: ${presidentName} (President)`,
+    ].join('\n');
+  };
+
+  const handleCopyText = () => {
+    navigator.clipboard.writeText(buildPlainTextDocument()).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    });
   };
 
   const handleSaveResolutionToSystem = () => {
-    if (onAddResolution) {
-      onAddResolution({
-        resolutionNumber: resNumber,
-        title: resTitle,
-        description: `${resWhereas1}\n\n${resWhereas2}\n\n${resWhereas3}\n\n${resResolved}`,
-        dateAgreed: new Date().toISOString().split('T')[0],
-        movedBy: resMovedBy,
-        secondedBy: resSecondedBy,
-        voteInFavor: parseInt(resVoteFavor) || 0,
-        voteAgainst: parseInt(resVoteAgainst) || 0,
-        voteAbstain: parseInt(resVoteAbstain) || 0
-      });
-      alert(`Resolution ${resNumber} has been recorded into the official AFA Legislative Archive!`);
-    }
+    if (!onAddResolution) return;
+    onAddResolution({
+      resolutionNumber: resNumber,
+      title: resTitle,
+      description: [resWhereas1, resWhereas2, resWhereas3, resResolved].filter(Boolean).join('\n\n'),
+      dateAgreed: todayIso,
+      movedBy: resMovedBy,
+      secondedBy: resSecondedBy,
+      voteInFavor: parseInt(resVoteFavor, 10) || 0,
+      voteAgainst: parseInt(resVoteAgainst, 10) || 0,
+      voteAbstain: parseInt(resVoteAbstain, 10) || 0,
+    });
+    setSavedNotice(`Resolution ${resNumber} has been recorded into the official AFA Legislative Archive.`);
   };
 
   const handlePrint = () => {
-    let contentHtml = '';
+    printElementAsDocument(rootRef.current, templateFileSlug);
+  };
 
-    if (selectedTemplate === 'loi') {
-      contentHtml = `
-        <div class="header">
-          <p style="margin:0; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#555;">Republic of the Philippines • Province of Cebu • Municipality of Tuburan</p>
-          <h2 style="margin:4px 0; color:#1B4332; font-size:18px; font-weight:900;">ALEGRIA FARMERS ASSOCIATION (AFA)</h2>
-          <p style="margin:0; font-size:11px; color:#666;">DOLE Registered Rural Workers Association • Barangay Alegria, Tuburan, Cebu 6043</p>
-          <p style="margin:2px 0 0; font-size:11px; font-weight:bold; color:#1B4332;">OFFICE OF THE SECRETARY & BOARD OF DIRECTORS</p>
-          <hr style="border:0; border-top:2px solid #1B4332; margin-top:12px;"/>
-        </div>
-
-        <div style="text-align:right; font-size:12px; margin-bottom:20px;">
-          <strong>Date:</strong> ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
-        </div>
-
-        <div style="font-size:12px; line-height:1.6; margin-bottom:24px;">
-          <strong>${escapeHtml(loiOfficerName)}</strong><br/>
-          ${escapeHtml(loiOfficerPosition)}<br/>
-          ${escapeHtml(loiTargetAgency)}
-        </div>
-
-        <div style="font-size:13px; font-weight:bold; text-decoration:underline; margin-bottom:20px; color:#1B4332;">
-          SUBJECT: LETTER OF INTENT FOR ${escapeHtml(loiProjectTitle.toUpperCase())}
-        </div>
-
-        <div style="font-size:12px; line-height:1.8; text-align:justify; margin-bottom:20px;">
-          <p>Dear ${escapeHtml(loiOfficerName.split(' ')[0] || 'Sir/Madam')},</p>
-          <p>Greetings of Peace and Solidarity in Agricultural Development!</p>
-          <p>
-            The <strong>Alegria Farmers Association (AFA)</strong>, a duly registered and active community-based rural farmers organization situated in Barangay Alegria, Tuburan, Cebu, respectfully submits this <strong>LETTER OF INTENT</strong> to formally apply for technical and livelihood program assistance under your esteemed agency for the implementation of:
-          </p>
-          <div style="background:#f4f6f4; border-left:4px solid #1B4332; padding:12px 16px; margin:16px 0; font-weight:bold; font-size:13px;">
-            Project Title: ${escapeHtml(loiProjectTitle)}<br/>
-            Target Beneficiaries: ${escapeHtml(loiBeneficiariesCount)} Registered Smallholder Farmers (5 Official Sitios of Brgy. Alegria: Tapon, Pundok 1, Pundok 2, Lamak, Patag 1)<br/>
-            Estimated Project Cost: PHP ${Number(loiEstimatedCost.replace(/,/g, '') || 0).toLocaleString('en-US')}.00
-          </div>
-          <p>
-            Our association has maintained an exemplary track record in communal agriculture, having established functional group rotation systems for livestock rearing (Livestock IGP), corn production, and high-value coffee propagation. This program will significantly elevate rural productivity, bolster food self-sufficiency, and provide resilient household incomes for our agrarian families.
-          </p>
-          <p>
-            Attached herewith are our Board Resolution, Association Profile, Certificate of Registration, and Roster of Beneficiary Members for your appraisal. We express our earnest commitment to comply with all documentary, counter-parting, and monitoring guidelines.
-          </p>
-          <p>Thank you very much for your steadfast support to our local farmers!</p>
-        </div>
-
-        <div style="margin-top:40px; font-size:12px;">
-          <p style="margin-bottom:30px;">Respectfully submitted,</p>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:40px;">
-            <div>
-              <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'Secretary' as OfficerRole).toUpperCase())}</div>
-              <div style="font-size:11px; color:#555;">Secretary, AFA</div>
-            </div>
-            <div>
-              <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'President' as OfficerRole).toUpperCase())}</div>
-              <div style="font-size:11px; color:#555;">President, AFA</div>
-            </div>
-          </div>
-        </div>
-      `;
-    } else if (selectedTemplate === 'resolution') {
-      contentHtml = `
-        <div class="header">
-          <p style="margin:0; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#555;">Republic of the Philippines • Province of Cebu • Municipality of Tuburan</p>
-          <h2 style="margin:4px 0; color:#1B4332; font-size:18px; font-weight:900;">ALEGRIA FARMERS ASSOCIATION (AFA)</h2>
-          <p style="margin:0; font-size:11px; color:#666;">DOLE Registered Rural Workers Association • Barangay Alegria, Tuburan, Cebu 6043</p>
-          <hr style="border:0; border-top:2px solid #1B4332; margin-top:12px;"/>
-        </div>
-
-        <div style="text-align:center; margin:20px 0 10px;">
-          <h3 style="margin:0; font-size:14px; color:#1B4332; text-decoration:underline; font-weight:900;">OFFICE OF THE BOARD OF DIRECTORS</h3>
-          <p style="margin:4px 0 0; font-size:12px; font-weight:bold;">EXCERPT FROM THE MINUTES OF THE GENERAL ASSEMBLY MEETING HELD ON ${escapeHtml(new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }))} AT ALEGRIA MULTI-PURPOSE CENTER</p>
-        </div>
-
-        <div style="text-align:center; font-size:14px; font-weight:900; color:#1B4332; margin:20px 0 10px; background:#f0f7f3; padding:8px; border:1px solid #1B4332;">
-          ${escapeHtml(resNumber.toUpperCase())}
-        </div>
-
-        <div style="text-align:center; font-size:13px; font-weight:900; line-height:1.4; margin-bottom:24px; text-transform:uppercase;">
-          ${escapeHtml(resTitle)}
-        </div>
-
-        <div style="font-size:12px; line-height:1.8; text-align:justify; margin-bottom:20px;">
-          <p>${escapeHtml(resWhereas1)}</p>
-          <p>${escapeHtml(resWhereas2)}</p>
-          <p>${escapeHtml(resWhereas3)}</p>
-          <p style="margin-top:16px;"><strong>${escapeHtml(resResolved)}</strong></p>
-        </div>
-
-        <div style="background:#faf8f5; border:1px solid #e2dccf; padding:10px 15px; font-size:11px; margin:20px 0;">
-          <strong>VOTING RECORD:</strong><br/>
-          Moved by: <strong>${escapeHtml(resMovedBy)}</strong> | Seconded by: <strong>${escapeHtml(resSecondedBy)}</strong><br/>
-          In Favor: <strong>${escapeHtml(resVoteFavor)}</strong> | Against: <strong>${escapeHtml(resVoteAgainst)}</strong> | Abstain: <strong>${escapeHtml(resVoteAbstain)}</strong><br/>
-          Status: <strong>APPROVED AND ADOPTED UNANIMOUSLY</strong>
-        </div>
-
-        <div style="margin-top:35px; font-size:12px;">
-          <p style="margin-bottom:25px;">I HEREBY CERTIFY to the correctness of the foregoing resolution:</p>
-          <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'Secretary' as OfficerRole).toUpperCase())}</div>
-          <div style="font-size:11px; color:#555;">Secretary, AFA</div>
-
-          <div style="margin-top:30px; display:grid; grid-template-columns:1fr 1fr; gap:40px;">
-            <div>
-              <p style="font-size:11px; margin-bottom:25px;">Attested & Approved by:</p>
-              <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'President' as OfficerRole).toUpperCase())}</div>
-              <div style="font-size:11px; color:#555;">President, AFA</div>
-            </div>
-            <div>
-              <p style="font-size:11px; margin-bottom:25px;">Audited & Verified by:</p>
-              <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'Auditor' as OfficerRole).toUpperCase())}</div>
-              <div style="font-size:11px; color:#555;">Auditor, AFA</div>
-            </div>
-          </div>
-        </div>
-      `;
-    } else {
-      contentHtml = `
-        <div class="header">
-          <p style="margin:0; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#555;">Republic of the Philippines • Province of Cebu • Municipality of Tuburan</p>
-          <h2 style="margin:4px 0; color:#1B4332; font-size:18px; font-weight:900;">ALEGRIA FARMERS ASSOCIATION (AFA)</h2>
-          <p style="margin:0; font-size:11px; color:#666;">DOLE Registered Rural Workers Association • Barangay Alegria, Tuburan, Cebu 6043</p>
-          <hr style="border:0; border-top:2px solid #1B4332; margin-top:12px;"/>
-        </div>
-
-        <div style="text-align:right; font-size:12px; margin-bottom:20px;">
-          <strong>Date:</strong> ${escapeHtml(new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }))}
-        </div>
-
-        <div style="font-size:12px; line-height:1.6; margin-bottom:20px;">
-          <strong>${escapeHtml(reqRecipient)}</strong><br/>
-          ${escapeHtml(reqOffice)}<br/>
-          ${escapeHtml(reqAddress)}
-        </div>
-
-        <div style="font-size:13px; font-weight:bold; text-decoration:underline; margin-bottom:18px; color:#1B4332;">
-          SUBJECT: ${escapeHtml(reqSubject.toUpperCase())}
-        </div>
-
-        <div style="font-size:12px; line-height:1.8; text-align:justify; margin-bottom:20px;">
-          <p>Dear ${escapeHtml(reqRecipient.split(',')[0] || 'Honorable Mayor')},</p>
-          <p>Warm agricultural greetings from Alegria Farmers Association!</p>
-          <p>${escapeHtml(reqJustification)}</p>
-          <p>In this regard, we most respectfully request your benevolent assistance for the provision of the following essential agricultural inputs and equipment:</p>
-          
-          <div style="background:#faf8f5; border:1px solid #e2dccf; padding:12px 18px; margin:16px 0; font-size:12px; white-space:pre-line; font-family:inherit; line-height:1.7;">
-            ${escapeHtml(reqItems)}
-          </div>
-
-          <p>
-            These inputs will be placed under the stewardship of the AFA Executive Committee and distributed systematically according to the verified RSBSA farmer roster. We are deeply grateful for the unwavering support your administration extends to the farming sector of Tuburan.
-          </p>
-          <p>Thank you very much and more power to your leadership!</p>
-        </div>
-
-        <div style="margin-top:40px; font-size:12px;">
-          <p style="margin-bottom:30px;">Very truly yours,</p>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:40px;">
-            <div>
-              <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'Secretary' as OfficerRole).toUpperCase())}</div>
-              <div style="font-size:11px; color:#555;">Secretary, AFA</div>
-            </div>
-            <div>
-              <div style="border-bottom:1px solid #000; width:220px; padding-bottom:4px; font-weight:bold;">${escapeHtml(resolveOfficerName(users, 'President' as OfficerRole).toUpperCase())}</div>
-              <div style="font-size:11px; color:#555;">President, AFA</div>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    openPrintDocument(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>AFA Official Document - ${escapeHtml(selectedTemplate.toUpperCase())}</title>
-          <style>
-            @page { size: portrait; margin: 20mm; }
-            body { font-family: 'Times New Roman', Times, serif; color: #111; line-height: 1.5; padding: 15px; }
-            .header { text-align: center; margin-bottom: 20px; }
-            @media print {
-              body { padding: 0; }
-            }
-          </style>
-        </head>
-        <body>
-          ${contentHtml}
-        </body>
-      </html>
-    `);
+  const handleExportPdf = () => {
+    downloadElementAsPdf(stageRef.current, templateFileSlug, {
+      orientation: 'portrait',
+      title: templateDocTitle,
+    });
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-sm animate-fade-in overflow-y-auto">
-      <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl border-2 border-[#1B4332] overflow-hidden text-slate-800">
-        
+    <div className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+      <div className="bg-white rounded-3xl max-w-6xl w-full h-[94vh] flex flex-col shadow-2xl border-2 border-[#1B4332] overflow-hidden text-slate-800">
+
         {/* MODAL HEADER */}
-        <div className="p-4 sm:p-6 bg-[#1B4332] text-white flex justify-between items-center shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-white/10 rounded-2xl">
-              <FileText className="w-6 h-6 text-[#95D5B2]" />
+        <div className="p-4 sm:px-6 sm:py-4 bg-[#1B4332] text-white flex justify-between items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 bg-white/10 rounded-2xl shrink-0">
+              <FileText className="w-5 h-5 text-[#95D5B2]" />
             </div>
-            <div>
-              <h3 className="text-base sm:text-xl font-black font-display tracking-wide">
-                Secretary Document & Letter Templates
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-black font-display tracking-wide truncate">
+                Secretary Document &amp; Letter Templates
               </h3>
-              <p className="text-xs sm:text-sm text-[#D8F3DC]">
-                Official Letter of Intent, Board Resolution & Project Request Generator
+              <p className="text-xs text-[#D8F3DC] truncate">
+                Official Letter of Intent, Board Resolution &amp; Project Request — aligned with AFA DOLE Roster Letterhead
               </p>
             </div>
           </div>
-          <button 
+          <button
+            type="button"
             onClick={onClose}
             aria-label="Close templates"
-            className="p-2 rounded-full transition-colors cursor-pointer text-[#D8F3DC] hover:text-white bg-white/5 border border-[#52B788]/60 hover:bg-white/15"
+            className="p-2 rounded-full transition-colors cursor-pointer text-[#D8F3DC] hover:text-white bg-white/5 border border-[#52B788]/60 hover:bg-white/15 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* TEMPLATE NAVIGATION TABS */}
-        <div className="p-3 bg-[#F0EBE1] border-b border-[#D5CFC1] flex gap-2 overflow-x-auto shrink-0">
-          {[
-            { id: 'loi', label: 'Letter of Intent (LOI)', desc: 'For DA / DOLE Assistance' },
-            { id: 'resolution', label: 'Board Resolution Template', desc: 'Res. No. Generator' },
-            { id: 'request', label: 'Project / Letter Request', desc: 'Inputs & Seeds Request' }
-          ].map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setSelectedTemplate(t.id as TemplateType)}
-              className={`px-4 py-2 rounded-2xl text-xs font-black transition-all cursor-pointer flex flex-col items-start ${
-                selectedTemplate === t.id
-                  ? 'bg-[#1B4332] text-white shadow-md'
-                  : 'bg-white text-slate-700 hover:bg-white/80 border border-[#D5CFC1]'
-              }`}
-            >
-              <span>{t.label}</span>
-              <span className={`text-[10px] font-semibold ${selectedTemplate === t.id ? 'text-[#D8F3DC]' : 'text-slate-600'}`}>{t.desc}</span>
-            </button>
-          ))}
+        {/* TEMPLATE NAVIGATION TABS + MODE & PAPER CONTROLS */}
+        <div className="px-4 py-3 bg-[#F0EBE1] border-b border-[#D5CFC1] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'loi', label: 'Letter of Intent (LOI)', desc: 'For DA / DOLE Assistance' },
+              { id: 'resolution', label: 'Board Resolution', desc: 'Res. No. Generator' },
+              { id: 'request', label: 'Project / Letter Request', desc: 'Inputs & Seeds Request' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setSelectedTemplate(t.id as TemplateType);
+                  setSavedNotice('');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex flex-col items-start ${
+                  selectedTemplate === t.id
+                    ? 'bg-[#1B4332] text-white shadow-sm'
+                    : 'bg-white text-slate-700 hover:bg-white/80 border border-[#D5CFC1]'
+                }`}
+              >
+                <span>{t.label}</span>
+                <span className={`text-[10px] font-semibold ${selectedTemplate === t.id ? 'text-[#D8F3DC]' : 'text-slate-600'}`}>
+                  {t.desc}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Edit vs Live Document Preview Switch */}
+            <div className="inline-flex rounded-xl border border-[#D5CFC1] bg-white p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('edit')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  viewMode === 'edit'
+                    ? 'bg-[#1B4332] text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Edit Fields</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('preview')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  viewMode === 'preview'
+                    ? 'bg-[#1B4332] text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Preview Document</span>
+              </button>
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-white border border-[#D5CFC1] rounded-xl px-2.5 py-1.5">
+              <span>Paper</span>
+              <select
+                aria-label="Paper size"
+                value={paper}
+                onChange={(e) => setPaper(e.target.value as PaperKey)}
+                className="bg-transparent font-semibold text-slate-900 focus:outline-none cursor-pointer"
+              >
+                {(Object.keys(AFA_PAPER) as PaperKey[]).map((k) => (
+                  <option key={k} value={k}>
+                    {AFA_PAPER[k].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
 
-        {/* MODAL BODY */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 text-xs">
-          
-          {/* TAB 1: LETTER OF INTENT */}
-          {selectedTemplate === 'loi' && (
-            <div className="space-y-4">
-              <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 text-emerald-900 leading-relaxed">
-                <span className="font-bold block text-sm mb-1">Letter of Intent (LOI) Generator:</span>
-                This official letter is used by the Secretary to apply for assistance or livelihood programs from government agencies such as the <strong>Department of Agriculture (DA)</strong>, <strong>DOLE</strong>, or <strong>DSWD-SLP</strong>.
-              </div>
+        {/* EDIT FIELDS VIEW */}
+        {viewMode === 'edit' && (
+          <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 text-xs">
+            {/* TAB 1: LETTER OF INTENT */}
+            {selectedTemplate === 'loi' && (
+              <div className="space-y-4">
+                <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 text-emerald-900 leading-relaxed">
+                  <span className="font-bold block text-sm mb-1">Letter of Intent (LOI) Generator</span>
+                  Used by the Secretary to apply for assistance or livelihood programs from government agencies such as the <strong>Department of Agriculture (DA)</strong>, <strong>DOLE</strong>, or <strong>DSWD-SLP</strong>. Click <strong>Preview Document</strong> anytime to inspect the formatted official sheet.
+                </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Target Agency / Department:</label>
-                  <input 
-                    type="text" 
-                    value={loiTargetAgency}
-                    onChange={(e) => setLoiTargetAgency(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed Official:</label>
-                  <input 
-                    type="text" 
-                    value={loiOfficerName}
-                    onChange={(e) => setLoiOfficerName(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Official Designation / Position:</label>
-                  <input 
-                    type="text" 
-                    value={loiOfficerPosition}
-                    onChange={(e) => setLoiOfficerPosition(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Project Proposal Title:</label>
-                  <input 
-                    type="text" 
-                    value={loiProjectTitle}
-                    onChange={(e) => setLoiProjectTitle(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Estimated Cost (PHP):</label>
-                  <input 
-                    type="text" 
-                    value={loiEstimatedCost}
-                    onChange={(e) => setLoiEstimatedCost(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Beneficiaries (Farmers Count):</label>
-                  <input 
-                    type="text" 
-                    value={loiBeneficiariesCount}
-                    onChange={(e) => setLoiBeneficiariesCount(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Target Agency / Department:</label>
+                    <input
+                      type="text"
+                      value={loiTargetAgency}
+                      onChange={(e) => setLoiTargetAgency(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed Official:</label>
+                    <input
+                      type="text"
+                      value={loiOfficerName}
+                      onChange={(e) => setLoiOfficerName(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Official Designation / Position:</label>
+                    <input
+                      type="text"
+                      value={loiOfficerPosition}
+                      onChange={(e) => setLoiOfficerPosition(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Project Proposal Title:</label>
+                    <input
+                      type="text"
+                      value={loiProjectTitle}
+                      onChange={(e) => setLoiProjectTitle(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Estimated Cost (PHP):</label>
+                    <input
+                      type="text"
+                      value={loiEstimatedCost}
+                      onChange={(e) => setLoiEstimatedCost(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Beneficiaries (Farmers Count):</label>
+                    <input
+                      type="text"
+                      value={loiBeneficiariesCount}
+                      onChange={(e) => setLoiBeneficiariesCount(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
                 </div>
               </div>
+            )}
+
+            {/* TAB 2: BOARD RESOLUTION */}
+            {selectedTemplate === 'resolution' && (
+              <div className="space-y-4">
+                <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 leading-relaxed">
+                  <span className="font-bold block text-sm mb-1">Board Resolution Template &amp; Numbering</span>
+                  Formats a formal <strong>Resolution</strong> with operative clauses (WHEREAS &amp; RESOLVED), sponsors, and voting record under the official AFA DOLE letterhead.
+                </div>
+
+                {savedNotice && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 font-bold flex items-center gap-2">
+                    <CheckCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>{savedNotice}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Resolution Number:</label>
+                    <input
+                      type="text"
+                      value={resNumber}
+                      onChange={(e) => setResNumber(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white font-mono focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1 md:col-span-2">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Title of Resolution:</label>
+                    <input
+                      type="text"
+                      value={resTitle}
+                      onChange={(e) => setResTitle(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Clause 1 (WHEREAS):</label>
+                    <textarea
+                      rows={2}
+                      value={resWhereas1}
+                      onChange={(e) => setResWhereas1(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Clause 2 (WHEREAS):</label>
+                    <textarea
+                      rows={2}
+                      value={resWhereas2}
+                      onChange={(e) => setResWhereas2(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Clause 3 (WHEREAS — optional):</label>
+                    <textarea
+                      rows={2}
+                      value={resWhereas3}
+                      onChange={(e) => setResWhereas3(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Operative Resolution (NOW THEREFORE, BE IT RESOLVED):</label>
+                    <textarea
+                      rows={3}
+                      value={resResolved}
+                      onChange={(e) => setResResolved(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-1">
+                  <div className="space-y-1 col-span-2 sm:col-span-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Moved By:</label>
+                    <input
+                      type="text"
+                      value={resMovedBy}
+                      onChange={(e) => setResMovedBy(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl font-bold text-slate-800"
+                    />
+                  </div>
+                  <div className="space-y-1 col-span-2 sm:col-span-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Seconded By:</label>
+                    <input
+                      type="text"
+                      value={resSecondedBy}
+                      onChange={(e) => setResSecondedBy(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl font-bold text-slate-800"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">In Favor:</label>
+                    <input
+                      type="number"
+                      value={resVoteFavor}
+                      onChange={(e) => setResVoteFavor(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl font-bold text-emerald-700"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Against:</label>
+                    <input
+                      type="number"
+                      value={resVoteAgainst}
+                      onChange={(e) => setResVoteAgainst(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl font-bold text-rose-700"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Abstain:</label>
+                    <input
+                      type="number"
+                      value={resVoteAbstain}
+                      onChange={(e) => setResVoteAbstain(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl font-bold text-slate-600"
+                    />
+                  </div>
+                </div>
+
+                {onAddResolution && (
+                  <button
+                    type="button"
+                    onClick={handleSaveResolutionToSystem}
+                    className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs cursor-pointer inline-flex items-center gap-1.5 shadow-sm"
+                  >
+                    <CheckCircle className="w-4 h-4" />
+                    <span>Save to System Database (Legislative Archive)</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: PROJECT / LETTER REQUEST */}
+            {selectedTemplate === 'request' && (
+              <div className="space-y-4">
+                <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 text-blue-900 leading-relaxed">
+                  <span className="font-bold block text-sm mb-1">Project / Farm Inputs Letter Request Template</span>
+                  Used to request fertilizer, corn seeds, swine vaccines, or farm tools from the <strong>Municipal Agriculture Office (MAO)</strong> or <strong>Mayor&apos;s Office</strong>.
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed To (Municipal Mayor / Official):</label>
+                    <input
+                      type="text"
+                      value={reqRecipient}
+                      onChange={(e) => setReqRecipient(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Office / Department:</label>
+                    <input
+                      type="text"
+                      value={reqOffice}
+                      onChange={(e) => setReqOffice(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1 md:col-span-2">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Office Address:</label>
+                    <input
+                      type="text"
+                      value={reqAddress}
+                      onChange={(e) => setReqAddress(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1 md:col-span-2">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Subject / Request Purpose:</label>
+                    <input
+                      type="text"
+                      value={reqSubject}
+                      onChange={(e) => setReqSubject(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1 md:col-span-2">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Items Requested (one item per line):</label>
+                    <textarea
+                      rows={4}
+                      value={reqItems}
+                      onChange={(e) => setReqItems(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                  <div className="space-y-1 md:col-span-2">
+                    <label className="font-bold text-slate-700 uppercase text-[10px]">Justification:</label>
+                    <textarea
+                      rows={3}
+                      value={reqJustification}
+                      onChange={(e) => setReqJustification(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* LIVE OFFICIAL DOCUMENT PREVIEW (always mounted for immediate Print / Export PDF from either mode) */}
+        <div className={viewMode === 'preview' ? 'flex-1 overflow-auto bg-[#d4d4d8]' : 'hidden'}>
+          <div ref={rootRef} className="afa-root">
+            <style>{buildTemplateCss(AFA_PAPER[paper])}</style>
+
+            <div ref={stageRef} className="afa-stage">
+              <section className="afa-sheet print-area-root">
+                {/* OFFICIAL AFA LETTERHEAD (identical to AFAMemberLists & PrintMinutesModal) */}
+                <header className="afa-head">
+                  {logoOk && (
+                    <img
+                      className="afa-logo"
+                      src={logoSrc}
+                      alt="Alegria Farmers Association logo"
+                      onError={() => setLogoOk(false)}
+                    />
+                  )}
+                  {AFA_ORG.address.map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                  <p className="afa-gap">{AFA_ORG.name}</p>
+                  <p>{AFA_ORG.registration}</p>
+                </header>
+
+                {/* DOCUMENT 1: LETTER OF INTENT */}
+                {selectedTemplate === 'loi' && (
+                  <>
+                    <div className="afa-date-line">{formattedToday}</div>
+
+                    <div className="afa-recipient">
+                      <p className="afa-recipient-name">{loiOfficerName}</p>
+                      <p>{loiOfficerPosition}</p>
+                      <p>{loiTargetAgency}</p>
+                    </div>
+
+                    <div className="afa-subject">
+                      SUBJECT: LETTER OF INTENT FOR {loiProjectTitle.toUpperCase()}
+                    </div>
+
+                    <div className="afa-body">
+                      <p>Dear {loiOfficerName.split(' ')[0] || 'Sir/Madam'},</p>
+                      <p>Greetings of Peace and Solidarity in Agricultural Development!</p>
+                      <p className="afa-indent">
+                        The <strong>Alegria Farmers Association (AFA)</strong>, a duly registered and active community-based rural farmers organization situated in Barangay Alegria, Tuburan, Cebu, respectfully submits this <strong>LETTER OF INTENT</strong> to formally apply for technical and livelihood program assistance under your esteemed agency for the implementation of the following project:
+                      </p>
+
+                      <table className="afa-table">
+                        <colgroup>
+                          <col style={{ width: '30%' }} />
+                          <col style={{ width: '70%' }} />
+                        </colgroup>
+                        <tbody>
+                          <tr>
+                            <td className="afa-label">Project Title</td>
+                            <td>
+                              <span className="afa-colon">:</span>
+                              {loiProjectTitle}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="afa-label">Target Beneficiaries</td>
+                            <td>
+                              <span className="afa-colon">:</span>
+                              {loiBeneficiariesCount} Registered Smallholder Farmers (5 Official Sitios of Brgy. Alegria: Tapon, Pundok 1, Pundok 2, Lamak, Patag 1)
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="afa-label">Estimated Project Cost</td>
+                            <td>
+                              <span className="afa-colon">:</span>
+                              PHP {formattedCost}.00
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+
+                      <p className="afa-indent">
+                        Our association has maintained an exemplary track record in communal agriculture, having established functional group rotation systems for livestock rearing (Livestock IGP), corn production, and high-value coffee propagation. This program will significantly elevate rural productivity, bolster food self-sufficiency, and provide resilient household incomes for our agrarian families.
+                      </p>
+                      <p className="afa-indent">
+                        Attached herewith are our Board Resolution, Association Profile, Certificate of Registration, and Roster of Beneficiary Members for your appraisal. We express our earnest commitment to comply with all documentary, counter-parting, and monitoring guidelines.
+                      </p>
+                      <p className="afa-indent">
+                        Thank you very much for your steadfast support to our local farmers.
+                      </p>
+                      <p className="afa-closing">Respectfully submitted,</p>
+                    </div>
+
+                    <footer className="afa-foot">
+                      <div>
+                        <div>Prepared by:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{secretaryName}</span>
+                          <span>Secretary</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div>Attested by:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{presidentName}</span>
+                          <span>President</span>
+                        </div>
+                      </div>
+                    </footer>
+                  </>
+                )}
+
+                {/* DOCUMENT 2: BOARD RESOLUTION */}
+                {selectedTemplate === 'resolution' && (
+                  <>
+                    <h2 className="afa-title">OFFICE OF THE BOARD OF DIRECTORS</h2>
+                    <p className="afa-subtitle">
+                      Excerpt from the Minutes of the General Assembly Meeting Held on {formattedToday} at Barangay Alegria Multi-Purpose Center
+                    </p>
+
+                    <h3 className="afa-res-number">{resNumber.toUpperCase()}</h3>
+                    <h3 className="afa-res-title">{resTitle}</h3>
+
+                    <div className="afa-body">
+                      {resWhereas1.trim() && <p className="afa-indent">{resWhereas1}</p>}
+                      {resWhereas2.trim() && <p className="afa-indent">{resWhereas2}</p>}
+                      {resWhereas3.trim() && <p className="afa-indent">{resWhereas3}</p>}
+                      <p className="afa-operative">{resResolved}</p>
+                    </div>
+
+                    <table className="afa-table">
+                      <colgroup>
+                        <col style={{ width: '24%' }} />
+                        <col style={{ width: '76%' }} />
+                      </colgroup>
+                      <tbody>
+                        <tr>
+                          <td className="afa-label">Moved By</td>
+                          <td>
+                            <span className="afa-colon">:</span>
+                            {resMovedBy}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="afa-label">Seconded By</td>
+                          <td>
+                            <span className="afa-colon">:</span>
+                            {resSecondedBy}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="afa-label">Votes Cast</td>
+                          <td>
+                            <span className="afa-colon">:</span>
+                            In Favor: {resVoteFavor} &nbsp;|&nbsp; Against: {resVoteAgainst} &nbsp;|&nbsp; Abstain: {resVoteAbstain}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="afa-label">Status</td>
+                          <td>
+                            <span className="afa-colon">:</span>
+                            Approved and Adopted
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    <footer className="afa-foot">
+                      <div>
+                        <div>Certified True and Correct:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{secretaryName}</span>
+                          <span>Secretary</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div>Audited &amp; Verified by:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{auditorName}</span>
+                          <span>Auditor</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div>Attested &amp; Approved by:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{presidentName}</span>
+                          <span>President</span>
+                        </div>
+                      </div>
+                    </footer>
+                  </>
+                )}
+
+                {/* DOCUMENT 3: PROJECT / LETTER REQUEST */}
+                {selectedTemplate === 'request' && (
+                  <>
+                    <div className="afa-date-line">{formattedToday}</div>
+
+                    <div className="afa-recipient">
+                      <p className="afa-recipient-name">{reqRecipient}</p>
+                      <p>{reqOffice}</p>
+                      <p>{reqAddress}</p>
+                    </div>
+
+                    <div className="afa-subject">
+                      SUBJECT: {reqSubject.toUpperCase()}
+                    </div>
+
+                    <div className="afa-body">
+                      <p>Dear {reqRecipient.split(',')[0] || 'Honorable Mayor'},</p>
+                      <p>Warm agricultural greetings from the Alegria Farmers Association (AFA)!</p>
+                      <p className="afa-indent">{reqJustification}</p>
+                      <p className="afa-indent">
+                        In this regard, we most respectfully request your benevolent assistance for the provision of the following essential agricultural inputs and equipment:
+                      </p>
+
+                      {reqItemLines.length > 0 && (
+                        <ol className="afa-list">
+                          {reqItemLines.map((item, idx) => (
+                            <li key={idx}>{item.replace(/^\d+[.\-\s]*/, '')}</li>
+                          ))}
+                        </ol>
+                      )}
+
+                      <p className="afa-indent">
+                        These inputs will be placed under the stewardship of the AFA Executive Committee and distributed systematically according to the verified RSBSA farmer roster. We are deeply grateful for the unwavering support your administration extends to the farming sector of Tuburan.
+                      </p>
+                      <p className="afa-indent">
+                        Thank you very much and more power to your leadership.
+                      </p>
+                      <p className="afa-closing">Very truly yours,</p>
+                    </div>
+
+                    <footer className="afa-foot">
+                      <div>
+                        <div>Prepared by:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{secretaryName}</span>
+                          <span>Secretary</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div>Attested by:</div>
+                        <div className="afa-who">
+                          <span className="afa-who-name">{presidentName}</span>
+                          <span>President</span>
+                        </div>
+                      </div>
+                    </footer>
+                  </>
+                )}
+              </section>
             </div>
-          )}
-
-          {/* TAB 2: BOARD RESOLUTION */}
-          {selectedTemplate === 'resolution' && (
-            <div className="space-y-4">
-              <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 leading-relaxed">
-                <span className="font-bold block text-sm mb-1">Board Resolution Template &amp; Numbering:</span>
-                Formats a formal <strong>Resolution</strong> with operative clauses (Whereas &amp; Resolved That), sponsors, and voting record.
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Resolution Number:</label>
-                  <input 
-                    type="text" 
-                    value={resNumber}
-                    onChange={(e) => setResNumber(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white font-mono"
-                  />
-                </div>
-                <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Title of Resolution:</label>
-                  <input 
-                    type="text" 
-                    value={resTitle}
-                    onChange={(e) => setResTitle(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Clause 1 (WHEREAS):</label>
-                  <textarea 
-                    rows={2} 
-                    value={resWhereas1}
-                    onChange={(e) => setResWhereas1(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Clause 2 (WHEREAS):</label>
-                  <textarea 
-                    rows={2} 
-                    value={resWhereas2}
-                    onChange={(e) => setResWhereas2(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Operative Resolution (NOW THEREFORE, BE IT RESOLVED):</label>
-                  <textarea 
-                    rows={3} 
-                    value={resResolved}
-                    onChange={(e) => setResResolved(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
-                <div className="space-y-1 col-span-2 sm:col-span-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Moved By:</label>
-                  <input 
-                    type="text" 
-                    value={resMovedBy}
-                    onChange={(e) => setResMovedBy(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border rounded-xl font-bold text-slate-800"
-                  />
-                </div>
-                <div className="space-y-1 col-span-2 sm:col-span-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Seconded By:</label>
-                  <input 
-                    type="text" 
-                    value={resSecondedBy}
-                    onChange={(e) => setResSecondedBy(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border rounded-xl font-bold text-slate-800"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">In Favor:</label>
-                  <input 
-                    type="number" 
-                    value={resVoteFavor}
-                    onChange={(e) => setResVoteFavor(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border rounded-xl font-bold text-emerald-700"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Against:</label>
-                  <input 
-                    type="number" 
-                    value={resVoteAgainst}
-                    onChange={(e) => setResVoteAgainst(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border rounded-xl font-bold text-rose-700"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Abstain:</label>
-                  <input 
-                    type="number" 
-                    value={resVoteAbstain}
-                    onChange={(e) => setResVoteAbstain(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border rounded-xl font-bold text-slate-600"
-                  />
-                </div>
-              </div>
-
-              {onAddResolution && (
-                <button
-                  onClick={handleSaveResolutionToSystem}
-                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs cursor-pointer flex items-center gap-1.5 shadow-sm"
-                >
-                  <CheckCircle className="w-4 h-4" />
-                  <span>Save to System Database (Archive Resolution)</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* TAB 3: PROJECT / LETTER REQUEST */}
-          {selectedTemplate === 'request' && (
-            <div className="space-y-4">
-              <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 text-blue-900 leading-relaxed">
-                <span className="font-bold block text-sm mb-1">Project / Farm Inputs Letter Request Template:</span>
-                Used to request fertilizer, corn seeds, swine vaccines, or farm tools from the <strong>Municipal Agriculture Office (MAO)</strong> or <strong>Mayor&apos;s Office</strong>.
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Addressed To (Municipal Mayor / Official):</label>
-                  <input 
-                    type="text" 
-                    value={reqRecipient}
-                    onChange={(e) => setReqRecipient(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Office / Department:</label>
-                  <input 
-                    type="text" 
-                    value={reqOffice}
-                    onChange={(e) => setReqOffice(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Subject / Request Purpose:</label>
-                  <input 
-                    type="text" 
-                    value={reqSubject}
-                    onChange={(e) => setReqSubject(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-bold text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Items Requested:</label>
-                  <textarea 
-                    rows={4} 
-                    value={reqItems}
-                    onChange={(e) => setReqItems(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-mono text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-                <div className="space-y-1 md:col-span-2">
-                  <label className="font-bold text-slate-700 uppercase text-[10px]">Justification:</label>
-                  <textarea 
-                    rows={2} 
-                    value={reqJustification}
-                    onChange={(e) => setReqJustification(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl font-medium text-slate-800 bg-slate-50 focus:bg-white"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
+          </div>
         </div>
 
         {/* MODAL FOOTER */}
-        <div className="p-4 sm:p-5 bg-[#FAF8F5] border-t border-[#D5CFC1] flex flex-wrap justify-between items-center gap-3 shrink-0">
-          <span className="text-xs text-slate-500 font-bold">
-            Official Secretary Document Template System • AFA 2026
+        <div className="p-3.5 sm:px-5 sm:py-3.5 bg-[#FAF8F5] border-t border-[#D5CFC1] flex flex-wrap justify-between items-center gap-2.5 shrink-0">
+          <span className="text-xs text-slate-600 font-bold">
+            Official Secretary Templates • {AFA_ORG.registration}
           </span>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
+              onClick={() => setViewMode(viewMode === 'edit' ? 'preview' : 'edit')}
+              className="px-3.5 py-2 text-xs font-bold text-[#1B4332] bg-white hover:bg-[#EAF4EC] border border-[#D5CFC1] rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            >
+              {viewMode === 'edit' ? (
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Preview Document</span>
+                </>
+              ) : (
+                <>
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Back to Edit Fields</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyText}
+              className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copied ? 'Copied' : 'Copy Text'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              className="px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
             >
               Close
-            </button>
-            <button
-              onClick={handlePrint}
-              className="px-5 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Print Formal Document</span>
             </button>
           </div>
         </div>
