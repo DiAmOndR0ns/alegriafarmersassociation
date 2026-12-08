@@ -412,20 +412,20 @@ export default function SecretaryTemplatesModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white rounded-3xl max-w-6xl w-full h-[94vh] flex flex-col shadow-2xl border-2 border-[#1B4332] overflow-hidden text-slate-800">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center p-1.5 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-6xl w-full h-[96dvh] sm:h-[94dvh] flex flex-col shadow-2xl border-2 border-[#1B4332] overflow-hidden text-slate-800">
 
         {/* MODAL HEADER */}
-        <div className="p-4 sm:px-6 sm:py-4 bg-[#1B4332] text-white flex justify-between items-center gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="p-2 bg-white/10 rounded-2xl shrink-0">
-              <FileText className="w-5 h-5 text-[#95D5B2]" />
+        <div className="px-3.5 py-2.5 sm:px-6 sm:py-4 bg-[#1B4332] text-white flex justify-between items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="p-1.5 sm:p-2 bg-white/10 rounded-xl sm:rounded-2xl shrink-0">
+              <FileText className="w-4 h-4 sm:w-5 sm:h-5 text-[#95D5B2]" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base sm:text-lg font-black font-display tracking-wide truncate">
+              <h3 className="text-sm sm:text-lg font-black font-display tracking-wide truncate">
                 Secretary Document &amp; Letter Templates
               </h3>
-              <p className="text-xs text-[#D8F3DC] truncate">
+              <p className="hidden sm:block text-xs text-[#D8F3DC] truncate">
                 Official Letter of Intent, Board Resolution &amp; Project Request — aligned with AFA DOLE Roster Letterhead
               </p>
             </div>
@@ -434,15 +434,15 @@ export default function SecretaryTemplatesModal({
             type="button"
             onClick={onClose}
             aria-label="Close templates"
-            className="p-2 rounded-full transition-colors cursor-pointer text-[#D8F3DC] hover:text-white bg-white/5 border border-[#52B788]/60 hover:bg-white/15 shrink-0"
+            className="p-1.5 sm:p-2 rounded-full transition-colors cursor-pointer text-[#D8F3DC] hover:text-white bg-white/5 border border-[#52B788]/60 hover:bg-white/15 shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         </div>
 
         {/* TEMPLATE NAVIGATION TABS + MODE & PAPER CONTROLS */}
-        <div className="px-4 py-3 bg-[#F0EBE1] border-b border-[#D5CFC1] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="flex flex-wrap gap-2">
+        <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[#F0EBE1] border-b border-[#D5CFC1] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 shrink-0">
+          <div className="flex flex-nowrap overflow-x-auto gap-1.5 pb-0.5 lg:pb-0">
             {[
               { id: 'loi', label: 'Letter of Intent (LOI)', desc: 'For DA / DOLE Assistance' },
               { id: 'resolution', label: 'Board Resolution', desc: 'Res. No. Generator' },
@@ -455,27 +455,27 @@ export default function SecretaryTemplatesModal({
                   setSelectedTemplate(t.id as TemplateType);
                   setSavedNotice('');
                 }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex flex-col items-start ${
+                className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex flex-col items-start shrink-0 whitespace-nowrap ${
                   selectedTemplate === t.id
                     ? 'bg-[#1B4332] text-white shadow-sm'
                     : 'bg-white text-slate-700 hover:bg-white/80 border border-[#D5CFC1]'
                 }`}
               >
                 <span>{t.label}</span>
-                <span className={`text-[10px] font-semibold ${selectedTemplate === t.id ? 'text-[#D8F3DC]' : 'text-slate-600'}`}>
+                <span className={`hidden sm:block text-[10px] font-semibold ${selectedTemplate === t.id ? 'text-[#D8F3DC]' : 'text-slate-600'}`}>
                   {t.desc}
                 </span>
               </button>
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
             {/* Edit vs Live Document Preview Switch */}
-            <div className="inline-flex rounded-xl border border-[#D5CFC1] bg-white p-0.5">
+            <div className="inline-flex rounded-xl border border-[#D5CFC1] bg-white p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode('edit')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   viewMode === 'edit'
                     ? 'bg-[#1B4332] text-white shadow-xs'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -487,7 +487,7 @@ export default function SecretaryTemplatesModal({
               <button
                 type="button"
                 onClick={() => setViewMode('preview')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   viewMode === 'preview'
                     ? 'bg-[#1B4332] text-white shadow-xs'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -498,13 +498,13 @@ export default function SecretaryTemplatesModal({
               </button>
             </div>
 
-            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-white border border-[#D5CFC1] rounded-xl px-2.5 py-1.5">
-              <span>Paper</span>
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-white border border-[#D5CFC1] rounded-xl px-2 py-1 sm:px-2.5 sm:py-1.5 min-w-0">
+              <span className="hidden sm:inline">Paper</span>
               <select
                 aria-label="Paper size"
                 value={paper}
                 onChange={(e) => setPaper(e.target.value as PaperKey)}
-                className="bg-transparent font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                className="bg-transparent font-semibold text-slate-900 focus:outline-none cursor-pointer max-w-[130px] sm:max-w-none truncate"
               >
                 {(Object.keys(AFA_PAPER) as PaperKey[]).map((k) => (
                   <option key={k} value={k}>
@@ -518,7 +518,7 @@ export default function SecretaryTemplatesModal({
 
         {/* EDIT FIELDS VIEW */}
         {viewMode === 'edit' && (
-          <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 text-xs">
+          <div className="p-3.5 sm:p-6 overflow-y-auto space-y-4 sm:space-y-5 flex-1 min-h-0 text-xs">
             {/* TAB 1: LETTER OF INTENT */}
             {selectedTemplate === 'loi' && (
               <div className="space-y-4">
@@ -792,7 +792,7 @@ export default function SecretaryTemplatesModal({
         )}
 
         {/* LIVE OFFICIAL DOCUMENT PREVIEW (always mounted for immediate Print / Export PDF from either mode) */}
-        <div className={viewMode === 'preview' ? 'flex-1 overflow-auto bg-[#d4d4d8]' : 'hidden'}>
+        <div className={viewMode === 'preview' ? 'flex-1 min-h-0 overflow-auto bg-[#d4d4d8]' : 'hidden'}>
           <div ref={rootRef} className="afa-root">
             <style>{buildTemplateCss(AFA_PAPER[paper])}</style>
 
@@ -1043,34 +1043,16 @@ export default function SecretaryTemplatesModal({
         </div>
 
         {/* MODAL FOOTER */}
-        <div className="p-3.5 sm:px-5 sm:py-3.5 bg-[#FAF8F5] border-t border-[#D5CFC1] flex flex-wrap justify-between items-center gap-2.5 shrink-0">
-          <span className="text-xs text-slate-600 font-bold">
+        <div className="px-3 py-2.5 sm:px-5 sm:py-3 bg-[#FAF8F5] border-t border-[#D5CFC1] flex items-center justify-between gap-2 shrink-0">
+          <span className="hidden md:inline text-xs text-slate-600 font-bold">
             Official Secretary Templates • {AFA_ORG.registration}
           </span>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setViewMode(viewMode === 'edit' ? 'preview' : 'edit')}
-              className="px-3.5 py-2 text-xs font-bold text-[#1B4332] bg-white hover:bg-[#EAF4EC] border border-[#D5CFC1] rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
-            >
-              {viewMode === 'edit' ? (
-                <>
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Preview Document</span>
-                </>
-              ) : (
-                <>
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Back to Edit Fields</span>
-                </>
-              )}
-            </button>
-
+          <div className="flex items-center justify-end gap-1.5 sm:gap-2 w-full md:w-auto overflow-x-auto">
             <button
               type="button"
               onClick={handleCopyText}
-              className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
+              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? 'Copied' : 'Copy Text'}</span>
@@ -1079,7 +1061,7 @@ export default function SecretaryTemplatesModal({
             <button
               type="button"
               onClick={handleExportPdf}
-              className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+              className="px-3 py-1.5 sm:px-4 sm:py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-all shrink-0 whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>Export PDF</span>
@@ -1088,7 +1070,7 @@ export default function SecretaryTemplatesModal({
             <button
               type="button"
               onClick={handlePrint}
-              className="px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+              className="px-3 py-1.5 sm:px-4 sm:py-2 bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl font-black text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition-all shrink-0 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print</span>
@@ -1097,7 +1079,7 @@ export default function SecretaryTemplatesModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
               Close
             </button>
