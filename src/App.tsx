@@ -6045,9 +6045,21 @@ export default function App() {
       return;
     }
 
+    // Sync matching member roster record (for both Members and Officers-as-Members)
+    const matchesMember = (m: Member) =>
+      (owner.memberId && m.id === owner.memberId) ||
+      m.id === owner.id ||
+      Boolean(updatedUser.memberIdNumber && m.memberIdNumber === updatedUser.memberIdNumber) ||
+      Boolean(owner.memberIdNumber && m.memberIdNumber === owner.memberIdNumber) ||
+      m.name.trim().toLowerCase() === updatedUser.name.trim().toLowerCase() ||
+      m.name.trim().toLowerCase() === owner.name.trim().toLowerCase();
+
+    const matchedMember = members.find(matchesMember);
+
     // Only allow profile fields to change; identity, role, approval, and credentials stay authoritative.
     const ownedProfile: User = {
       ...owner,
+      memberId: owner.memberId || matchedMember?.id,
       name: updatedUser.name,
       avatarUrl: updatedUser.avatarUrl,
       memberIdNumber: updatedUser.memberIdNumber,
@@ -6065,20 +6077,13 @@ export default function App() {
       ? users.map(u => u.id === owner.id ? ownedProfile : u)
       : [ownedProfile, ...users];
     setUsers(updatedUsers);
+    appDataRef.current.users = updatedUsers;
     void updateStorage('bafa_users', updatedUsers);
 
     setCurrentUser(ownedProfile);
     void updateStorage('bafa_current_user', ownedProfile);
 
-    // Sync matching member roster record (for both Members and Officers-as-Members)
-    const matchesMember = (m: Member) =>
-      (ownedProfile.memberId && m.id === ownedProfile.memberId) ||
-      m.id === ownedProfile.id ||
-      Boolean(ownedProfile.memberIdNumber && m.memberIdNumber === ownedProfile.memberIdNumber) ||
-      m.name.trim().toLowerCase() === ownedProfile.name.trim().toLowerCase() ||
-      m.name.trim().toLowerCase() === owner.name.trim().toLowerCase();
-
-    const hasMatchedMember = members.some(matchesMember);
+    const hasMatchedMember = Boolean(matchedMember);
     const updatedMembers = hasMatchedMember
       ? members.map(m => matchesMember(m) ? {
         ...m,
@@ -6093,6 +6098,7 @@ export default function App() {
 
     if (hasMatchedMember) {
       setMembers(updatedMembers);
+      appDataRef.current.members = updatedMembers;
       void updateStorage('bafa_members', updatedMembers);
     }
 
@@ -6415,6 +6421,13 @@ export default function App() {
   const activeMembers = members.filter(m => !m.isArchived);
   const activeUsers = users.filter(u => !u.isArchived);
   const activeMeetings = meetings.filter(m => !m.isArchived);
+  const currentUserAvatar = currentUser?.avatarUrl || members.find(m =>
+    (currentUser?.memberId && m.id === currentUser.memberId) ||
+    (currentUser?.id && m.id === currentUser.id) ||
+    Boolean(currentUser?.memberIdNumber && m.memberIdNumber === currentUser.memberIdNumber) ||
+    Boolean(currentUser?.name && m.name.trim().toLowerCase() === currentUser.name.trim().toLowerCase())
+  )?.avatarUrl;
+
   const activeResolutions = resolutions.filter(r => !r.isArchived);
   const activeTransactions = transactions.filter(t => !t.isArchived);
   const activeAnnouncements = announcements.filter(a => !a.isArchived);
@@ -6537,8 +6550,8 @@ export default function App() {
               </div>
               <div className="hidden sm:flex items-center gap-2 bg-[#0F2D24]/80 px-2.5 py-1 rounded-xl border border-[#7EC79F]/30">
                 <div className="w-7 h-7 rounded-lg bg-[#FFF0C2] text-[#163327] font-mono font-extrabold flex items-center justify-center text-xs shrink-0 uppercase overflow-hidden">
-                  {currentUser?.avatarUrl ? (
-                    <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  {currentUserAvatar ? (
+                    <img src={currentUserAvatar} alt={currentUser?.name || 'User'} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                   ) : (
                     currentUser?.name.substring(0, 2)
                   )}
@@ -6722,8 +6735,8 @@ export default function App() {
             {/* Active officer chip */}
             <div className="hidden md:flex items-center gap-2 bg-[#0F2D24]/80 px-2.5 py-1 rounded-xl border border-[#7EC79F]/30 shrink-0">
               <div className="w-7 h-7 rounded-lg bg-[#FFF0C2] text-[#163327] font-mono font-extrabold flex items-center justify-center text-xs shrink-0 uppercase overflow-hidden">
-                {currentUser?.avatarUrl ? (
-                  <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                {currentUserAvatar ? (
+                  <img src={currentUserAvatar} alt={currentUser?.name || 'User'} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                 ) : (
                   currentUser?.name.substring(0, 2)
                 )}

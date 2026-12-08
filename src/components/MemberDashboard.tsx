@@ -117,6 +117,7 @@ export default function MemberDashboard({
     || (currentUser.memberIdNumber && m.memberIdNumber === currentUser.memberIdNumber)
     || m.name.trim().toLowerCase() === currentUser.name.trim().toLowerCase()
   );
+  const effectiveAvatarUrl = currentUser.avatarUrl || myRosterRecord?.avatarUrl;
   const duesSettled = Boolean(myPayment) || Boolean(myRosterRecord && hasPaymentForYear(membershipPayments, myRosterRecord.id, currentMembershipYear));
   const membershipStanding = myRosterRecord
     ? getMembershipStanding(myRosterRecord, membershipPayments, currentMembershipYear)
@@ -198,7 +199,7 @@ export default function MemberDashboard({
       Array.isArray(currentUser.affiliations) && currentUser.affiliations.length > 0
         ? currentUser.affiliations
         : myRosterRecord?.affiliations,
-    avatarUrl: currentUser.avatarUrl || myRosterRecord?.avatarUrl,
+    avatarUrl: effectiveAvatarUrl,
     joinedDate: currentUser.joinedDate || myRosterRecord?.joinedDate,
     status: currentUser.status || myRosterRecord?.status || 'Active',
   };
@@ -281,7 +282,7 @@ export default function MemberDashboard({
   const removeAvatar = () => {
     onUpdateProfile({
       ...currentUser,
-      avatarUrl: undefined
+      avatarUrl: ''
     });
     toast('Profile photo removed.', 'info');
   };
@@ -457,9 +458,9 @@ export default function MemberDashboard({
                 {/* Image Preview Container */}
                 <div className="relative shrink-0">
                   <div className="w-24 h-24 rounded-2xl bg-[#FAF8F5] border-2 border-[#D5CFC1] overflow-hidden flex items-center justify-center">
-                    {currentUser.avatarUrl ? (
+                    {effectiveAvatarUrl ? (
                       <img
-                        src={currentUser.avatarUrl}
+                        src={effectiveAvatarUrl}
                         alt={currentUser.name}
                         className="w-full h-full object-cover"
                         referrerPolicy="no-referrer"
@@ -472,8 +473,9 @@ export default function MemberDashboard({
                     )}
                   </div>
 
-                  {currentUser.avatarUrl && (
+                  {effectiveAvatarUrl && (
                     <button
+                      type="button"
                       onClick={removeAvatar}
                       className="absolute -top-1.5 -right-1.5 bg-[#D32F2F] hover:bg-red-700 text-white p-1 rounded-lg transition-all shadow-md cursor-pointer"
                       title="Remove photograph"
@@ -518,8 +520,9 @@ export default function MemberDashboard({
                       {PRESET_AVATARS.map((url, i) => (
                         <button
                           key={i}
+                          type="button"
                           onClick={() => selectPresetAvatar(url)}
-                          className={`w-8 h-8 rounded-lg overflow-hidden border transition-all cursor-pointer ${currentUser.avatarUrl === url ? 'border-[#1B4332] scale-105 shadow-sm' : 'border-[#D5CFC1] hover:border-[#85947E]'
+                          className={`w-8 h-8 rounded-lg overflow-hidden border transition-all cursor-pointer ${effectiveAvatarUrl === url ? 'border-[#1B4332] scale-105 shadow-sm' : 'border-[#D5CFC1] hover:border-[#85947E]'
                             }`}
                         >
                           <img

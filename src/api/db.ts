@@ -4680,14 +4680,16 @@ export async function saveFullStateToPostgres(pool: pg.Pool, state: any) {
             member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
           )
           VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-          ON CONFLICT (id) DO NOTHING;
+          ON CONFLICT (id) DO UPDATE SET
+            avatar_url = CASE WHEN $13::boolean THEN EXCLUDED.avatar_url ELSE members.avatar_url END;
         `, [
           resolvedMemberId, cleanName, cleanText(u.farmLocation, 200),
           cleanTextList(u.primaryCrops), cleanText(u.contactNumber, 50),
           initialMemberStatus,
           cleanDateString(u.joinedDate, 50), userMemberIdNum,
           cleanText(u.rsbsaNumber, 100), Boolean(u.isRsbsaRegistered),
-          safeImageUrl(u.avatarUrl), initialRegStatus
+          safeImageUrl(u.avatarUrl), initialRegStatus,
+          'avatarUrl' in u
         ]);
 
         // Slim users upsert: authentication, role, MFA, and archive state.

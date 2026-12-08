@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { validatePasswordPolicy } from '../utils/passwordPolicy';
 import type { User } from '../types';
 
@@ -14,6 +14,8 @@ interface PasswordChangePromptProps {
 export default function PasswordChangePrompt({ user, forced, warningDays, onSubmit, onClose }: PasswordChangePromptProps) {
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
   const [error, setError] = useState('');
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -67,32 +69,54 @@ export default function PasswordChangePrompt({ user, forced, warningDays, onSubm
             <label htmlFor="new-password-input" className="block text-sm font-bold text-[#1B4332]">
               New password
             </label>
-            <input
-              id="new-password-input"
-              autoComplete="new-password"
-              type="password"
-              required
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="Enter a strong new password"
-              className="form-input px-3.5 py-3 text-base font-semibold"
-            />
+            <div className="relative">
+              <input
+                id="new-password-input"
+                autoComplete="new-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Enter a strong new password"
+                className="form-input px-3.5 py-3 pr-11 text-base font-semibold"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide new password' : 'Show new password'}
+                title={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#455C50] hover:text-[#1B4332] hover:bg-[#EAF4EC] transition-colors cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1">
             <label htmlFor="confirm-password-input" className="block text-sm font-bold text-[#1B4332]">
               Confirm new password
             </label>
-            <input
-              id="confirm-password-input"
-              autoComplete="new-password"
-              type="password"
-              required
-              value={confirmation}
-              onChange={(event) => setConfirmation(event.target.value)}
-              placeholder="Re-enter your new password"
-              className="form-input px-3.5 py-3 text-base font-semibold"
-            />
+            <div className="relative">
+              <input
+                id="confirm-password-input"
+                autoComplete="new-password"
+                type={showConfirmation ? 'text' : 'password'}
+                required
+                value={confirmation}
+                onChange={(event) => setConfirmation(event.target.value)}
+                placeholder="Re-enter your new password"
+                className="form-input px-3.5 py-3 pr-11 text-base font-semibold"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmation((prev) => !prev)}
+                aria-label={showConfirmation ? 'Hide confirm password' : 'Show confirm password'}
+                title={showConfirmation ? 'Hide password' : 'Show password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#455C50] hover:text-[#1B4332] hover:bg-[#EAF4EC] transition-colors cursor-pointer"
+              >
+                {showConfirmation ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+              </button>
+            </div>
           </div>
         </div>
 
