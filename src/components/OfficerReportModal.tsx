@@ -25,6 +25,7 @@ import AuditorOfficialReport, {
   type AuditorReportSectionId,
 } from './AuditorReport';
 import AFAMemberLists from './AFAMemberLists';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
 import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
 import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
 
@@ -162,6 +163,7 @@ export default function OfficerReportModal({
   );
   const [showLetterheadPreview, setShowLetterheadPreview] = useState<boolean>(false);
   const [showMemberLists, setShowMemberLists] = useState<boolean>(false);
+  const [showOfficialPreview, setShowOfficialPreview] = useState<boolean>(false);
 
   // Per-role section selectors (officers choose exactly what to print / export)
   const [presidentSections, setPresidentSections] = useState<PresidentReportSectionId[]>(() => [
@@ -1838,15 +1840,495 @@ export default function OfficerReportModal({
 
             <button
               type="button"
-              onClick={() => handlePrint(false)}
+              onClick={() => setShowOfficialPreview(true)}
               className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-all cursor-pointer shadow-md whitespace-nowrap"
             >
               <Printer className="w-4 h-4 shrink-0" />
-              <span>Print Official Report</span>
+              <span>Preview &amp; Print Report</span>
             </button>
           </div>
         </div>
       </div>
+
+      {/* OFFICIAL FULL-SCREEN DOCUMENT PREVIEW STUDIO (matches AFAMemberLists format) */}
+      {showOfficialPreview && (() => {
+        const previewTitleMap: Record<OfficerRole, string> = {
+          Treasurer: "Treasurer's Official Activity & Financial Report",
+          Assistant_Treasurer: "Assistant Treasurer's Official Activity & Financial Report",
+          Auditor: "Auditor's Oversight & Custodial Inspection Report",
+          Secretary: "Secretary's Membership & Legislative Minutes Report",
+          Assistant_Secretary: "Assistant Secretary's Membership & Legislative Minutes Report",
+          Board_Member: "Board Member's Policy & Resolution Report",
+          President: "President's Executive Summary Report",
+          Vice_President: "Vice President's Executive Administration Report",
+          PIO: "Public Information Officer (PIO) Communications & Activities Report",
+        };
+        const previewTitle = previewTitleMap[activeReportRole] || 'AFA Official Officer Report';
+        const previewFilename =
+          activeReportRole === 'President'
+            ? `AFA-President-Executive-Report-${presidentReportData.year}`
+            : activeReportRole === 'Auditor'
+              ? `AFA-Auditor-Report-${auditorReportData.year}`
+              : isTreasurerReport
+                ? `AFA-Treasurer-Report-${reportPeriod}-${reportAnchorDate}`
+                : `AFA-${activeReportRole}-Report-${reportDate}`;
+
+        const treasurerCategoryTotals = Array.from(
+          treasurerReportRows.reduce((map, row) => {
+            map.set(row.category, (map.get(row.category) || 0) + row.amount);
+            return map;
+          }, new Map<string, number>())
+        );
+        const treasurerTypeLabel =
+          reportKind === 'all' ? 'All transactions' :
+          reportKind === 'income' ? 'Income only' :
+          reportKind === 'expenses' ? 'Expenses only' : 'Livestock sale proceeds';
+
+        const previewControls =
+          activeReportRole === 'President' ? (
+            <ExportSectionSelector
+              title="Choose Executive Report Pages to Print / Export"
+              options={PRESIDENT_REPORT_SECTIONS}
+              selected={presidentSections}
+              onChange={setPresidentSections}
+              compact
+            />
+          ) : activeReportRole === 'Auditor' ? (
+            <ExportSectionSelector
+              title="Choose Audit Sections to Print / Export"
+              options={AUDITOR_REPORT_SECTIONS}
+              selected={auditorSections}
+              onChange={setAuditorSections}
+              compact
+            />
+          ) : isTreasurerReport ? (
+            <ExportSectionSelector
+              title="Choose Treasurer Activity Report Sections to Print / Export"
+              options={TREASURER_ACTIVITY_SECTIONS}
+              selected={treasurerActivitySections}
+              onChange={setTreasurerActivitySections}
+              compact
+            />
+          ) : isSecretaryReport ? (
+            <ExportSectionSelector
+              title="Choose Secretary Summary Report Sections to Print / Export"
+              options={SECRETARY_SUMMARY_SECTIONS}
+              selected={secretarySections}
+              onChange={setSecretarySections}
+              compact
+            />
+          ) : activeReportRole === 'PIO' ? (
+            <ExportSectionSelector
+              title="Choose PIO Report Sections to Print / Export"
+              options={PIO_REPORT_SECTIONS}
+              selected={pioSections}
+              onChange={setPioSections}
+              compact
+            />
+          ) : activeReportRole === 'Vice_President' ? (
+            <ExportSectionSelector
+              title="Choose Vice President Report Sections to Print / Export"
+              options={VP_REPORT_SECTIONS}
+              selected={vpSections}
+              onChange={setVpSections}
+              compact
+            />
+          ) : undefined;
+
+        const includePreviewRemarks =
+          isTreasurerReport
+            ? treasurerActivitySections.includes('remarks')
+            : isSecretaryReport
+              ? secretarySections.includes('remarks')
+              : activeReportRole === 'PIO'
+                ? pioSections.includes('remarks')
+                : activeReportRole === 'Vice_President'
+                  ? vpSections.includes('remarks')
+                  : true;
+
+        return (
+          <OfficialPrintPreviewModal
+            isOpen={showOfficialPreview}
+            onClose={() => setShowOfficialPreview(false)}
+            title={previewTitle}
+            subtitle={
+              isTreasurerReport
+                ? `Period: ${treasurerReportRange.label} • ${treasurerTypeLabel}`
+                : 'Official LGU & DOLE Registry Report'
+            }
+            filename={previewFilename}
+            defaultOrientation={isTreasurerReport ? 'landscape' : 'portrait'}
+            controls={previewControls}
+            metaItems={
+              activeReportRole === 'President' || activeReportRole === 'Auditor'
+                ? []
+                : isTreasurerReport
+                  ? [
+                      { label: 'Period', value: treasurerReportRange.label },
+                      { label: 'Type', value: treasurerTypeLabel },
+                      { label: 'Category', value: reportCategory === 'all' ? 'All categories' : reportCategory },
+                      { label: 'Prepared By', value: getOfficerNameByRole(activeReportRole) },
+                      { label: 'Records', value: String(treasurerReportRows.length) },
+                      { label: 'Total', value: `PHP ${treasurerReportTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}` },
+                    ]
+                  : [
+                      { label: 'Date Generated', value: reportDate },
+                      { label: 'Prepared By', value: `${getOfficerNameByRole(activeReportRole)} (${activeReportRole.replace(/_/g, ' ')})` },
+                      { label: 'Status', value: 'Official Certified Record' },
+                    ]
+            }
+            signatories={
+              activeReportRole === 'President' || activeReportRole === 'Auditor'
+                ? []
+                : [
+                    { label: 'Prepared & Certified By:', name: getOfficerNameByRole(activeReportRole), role: activeReportRole.replace(/_/g, ' ') },
+                    { label: 'Verified By:', name: getOfficerNameByRole('Auditor'), role: 'Auditor' },
+                    { label: 'Attested By:', name: getOfficerNameByRole('President'), role: 'President' },
+                  ]
+            }
+            footerNote={
+              activeReportRole === 'President' || activeReportRole === 'Auditor'
+                ? undefined
+                : 'Certified Official Report of the Alegria Farmers Association (AFA) — Barangay Alegria, Tuburan, Cebu'
+            }
+            customSheetContent={
+              activeReportRole === 'President' ? (
+                <PresidentReport
+                  data={presidentReportData}
+                  hideToolbar
+                  includedSections={presidentSections}
+                />
+              ) : activeReportRole === 'Auditor' ? (
+                <AuditorOfficialReport
+                  data={auditorReportData}
+                  hideToolbar
+                  includedSections={auditorSections}
+                />
+              ) : undefined
+            }
+            customPrintHtml={
+              activeReportRole === 'President'
+                ? () => buildPresidentReportPrintHtml(presidentReportData, presidentSections)
+                : activeReportRole === 'Auditor'
+                  ? () => buildAuditorReportPrintHtml(auditorReportData, auditorSections)
+                  : undefined
+            }
+          >
+            {isTreasurerReport && (
+              <>
+                {treasurerActivitySections.includes('totals') && (
+                  <>
+                    <h3 className="afa-doc-section-title">1. Totals by Category</h3>
+                    {treasurerCategoryTotals.length > 0 ? (
+                      <table className="afa-doc-table">
+                        <thead>
+                          <tr>
+                            <th>Category</th>
+                            <th className="num">Total (PHP)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {treasurerCategoryTotals.map(([cat, amt]) => (
+                            <tr key={cat}>
+                              <td>{cat}</td>
+                              <td className="num">PHP {amt.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td>Total ({treasurerReportRows.length} records)</td>
+                            <td className="num">PHP {treasurerReportTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    ) : (
+                      <p className="afa-doc-callout">No records match the selected period and filters.</p>
+                    )}
+                  </>
+                )}
+
+                {treasurerActivitySections.includes('ledger') && (
+                  <>
+                    <h3 className="afa-doc-section-title">2. Detailed Records</h3>
+                    {treasurerReportRows.length > 0 ? (
+                      <table className="afa-doc-table">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            <th>Type</th>
+                            <th>Category</th>
+                            <th>Fund Source</th>
+                            <th>Description</th>
+                            <th>Recorded By</th>
+                            <th className="num">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {treasurerReportRows.map((row) => (
+                            <tr key={`${row.type}-${row.id}`}>
+                              <td>{row.date}</td>
+                              <td>{row.type}</td>
+                              <td>{row.category}</td>
+                              <td>{row.fundSource}</td>
+                              <td>{row.description}</td>
+                              <td>{row.recordedBy}</td>
+                              <td className="num">PHP {row.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <p className="afa-doc-callout">No detailed records to display for the selected filters.</p>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+
+            {isSecretaryReport && (
+              <>
+                {secretarySections.includes('membership') && (
+                  <>
+                    <h3 className="afa-doc-section-title">1. Membership Roster &amp; RSBSA Registration Statistics</h3>
+                    <table className="afa-doc-table">
+                      <thead>
+                        <tr>
+                          <th>Secretariat Metric</th>
+                          <th>Count</th>
+                          <th>Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>Total Active Registered Members</td>
+                          <td className="inc">{activeMembers.length} Members</td>
+                          <td>Eligible for 20% December Member Dividends (50/30/20 IGP Split) &amp; Seeds</td>
+                        </tr>
+                        <tr>
+                          <td>Inactive / On-Leave Members</td>
+                          <td>{inactiveMembers.length} Members</td>
+                          <td>For active roster reactivation</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Total Registered Association Roster</strong></td>
+                          <td><strong>{members.length} Members</strong></td>
+                          <td><strong>DOLE &amp; RSBSA Official Roster</strong></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {secretarySections.includes('sitios') && (
+                  <>
+                    <h3 className="afa-doc-section-title">2. Sitio Location Breakdown</h3>
+                    <table className="afa-doc-table">
+                      <thead>
+                        <tr>
+                          <th>Sitio Community Location</th>
+                          <th>Registered Farmer Count</th>
+                          <th className="num">Coverage Rate</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(sitioCounts).length === 0 ? (
+                          <tr><td colSpan={3}>No member locations recorded.</td></tr>
+                        ) : Object.entries(sitioCounts).map(([sitio, count]) => (
+                          <tr key={sitio}>
+                            <td>{sitio}</td>
+                            <td>{count} Members</td>
+                            <td className="num">{members.length > 0 ? ((count / members.length) * 100).toFixed(1) : '0.0'}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {secretarySections.includes('resolutions') && (
+                  <>
+                    <h3 className="afa-doc-section-title">3. Legislative Resolutions &amp; Budget Approvals Summary</h3>
+                    <table className="afa-doc-table">
+                      <thead>
+                        <tr>
+                          <th>Res #</th>
+                          <th>Title</th>
+                          <th>Status</th>
+                          <th>Moved By</th>
+                          <th>Seconded By</th>
+                          <th>Votes (For - Against - Abstain)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {resolutions.length === 0 ? (
+                          <tr><td colSpan={6}>No resolutions recorded.</td></tr>
+                        ) : resolutions.map((r) => (
+                          <tr key={r.id}>
+                            <td><strong>{r.resolutionNumber}</strong></td>
+                            <td>{r.title}</td>
+                            <td className={r.status === 'Approved' ? 'inc' : 'exp'}>{r.status}</td>
+                            <td>{r.movedBy}</td>
+                            <td>{r.secondedBy}</td>
+                            <td>{r.voteInFavor} - {r.voteAgainst} - {r.voteAbstain}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {secretarySections.includes('meetings') && (
+                  <>
+                    <h3 className="afa-doc-section-title">4. General Assembly Meetings Log</h3>
+                    <table className="afa-doc-table">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Title / Assembly</th>
+                          <th>Location</th>
+                          <th>Attendees Count</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {meetings.length === 0 ? (
+                          <tr><td colSpan={4}>No meetings logged.</td></tr>
+                        ) : meetings.map((m) => (
+                          <tr key={m.id}>
+                            <td>{m.date}</td>
+                            <td>{m.title}</td>
+                            <td>{m.location}</td>
+                            <td>{m.attendanceCount} Members Present</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+              </>
+            )}
+
+            {activeReportRole === 'PIO' && (
+              <>
+                {pioSections.includes('announcements_summary') && (
+                  <>
+                    <h3 className="afa-doc-section-title">1. Public Announcements &amp; Advisories Summary</h3>
+                    <table className="afa-doc-table">
+                      <thead><tr><th>Metric</th><th className="num">Count</th></tr></thead>
+                      <tbody>
+                        <tr><td>Total Bulletins Published</td><td className="num">{announcements.length} Announcement(s)</td></tr>
+                        <tr><td>High Priority Advisories</td><td className="num">{announcements.filter(a => a.priority === 'High').length} Bulletin(s)</td></tr>
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {pioSections.includes('broadcasts') && (
+                  <>
+                    <h3 className="afa-doc-section-title">2. Recent Bulletin Broadcasts</h3>
+                    <table className="afa-doc-table">
+                      <thead><tr><th>Date Posted</th><th>Category</th><th>Title</th><th>Priority</th><th>Posted By</th></tr></thead>
+                      <tbody>
+                        {announcements.length === 0 ? (
+                          <tr><td colSpan={5}>No announcements recorded.</td></tr>
+                        ) : announcements.map((a) => (
+                          <tr key={a.id}>
+                            <td>{a.datePosted}</td>
+                            <td>{a.category}</td>
+                            <td><strong>{a.title}</strong></td>
+                            <td>{a.priority}</td>
+                            <td>{a.postedBy}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {pioSections.includes('activities_summary') && (
+                  <>
+                    <h3 className="afa-doc-section-title">3. Association Activities &amp; Events Summary</h3>
+                    <table className="afa-doc-table">
+                      <thead><tr><th>Activity Metric</th><th className="num">Count</th></tr></thead>
+                      <tbody>
+                        <tr><td>Total Activities Documented</td><td className="num">{activities.length} Activity/ies</td></tr>
+                        <tr><td>Completed Activities</td><td className="num">{completedActivities.length} Event(s)</td></tr>
+                        <tr><td>Upcoming / In-Progress Activities</td><td className="num">{upcomingActivities.length} Event(s)</td></tr>
+                        <tr><td>Total Attendees (Completed)</td><td className="num">{totalActivityAttendees} Participants</td></tr>
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {pioSections.includes('activities_log') && (
+                  <>
+                    <h3 className="afa-doc-section-title">4. Complete Association Activities Log</h3>
+                    <table className="afa-doc-table">
+                      <thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Location</th><th>Status</th><th>Organizer</th><th className="num">Attendees</th></tr></thead>
+                      <tbody>
+                        {activities.length === 0 ? (
+                          <tr><td colSpan={7}>No activities recorded.</td></tr>
+                        ) : activities.map((a) => (
+                          <tr key={a.id}>
+                            <td>{a.scheduledDate}</td>
+                            <td><strong>{a.title}</strong></td>
+                            <td>{a.category}</td>
+                            <td>{a.location}</td>
+                            <td>{a.status}</td>
+                            <td>{a.organizer}</td>
+                            <td className="num">{a.attendeesCount ?? 0}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+
+                {pioSections.includes('outcomes') && (
+                  <>
+                    <h3 className="afa-doc-section-title">5. Documented Activity Outcomes &amp; Notes</h3>
+                    <table className="afa-doc-table">
+                      <thead><tr><th>Activity</th><th>Documented Outcome / Notes</th></tr></thead>
+                      <tbody>
+                        {activities.filter(a => a.documentedNotes).length === 0 ? (
+                          <tr><td colSpan={2}>No documented activity outcomes recorded.</td></tr>
+                        ) : activities.filter(a => a.documentedNotes).map((a) => (
+                          <tr key={a.id}>
+                            <td><strong>{a.title}</strong></td>
+                            <td>{a.documentedNotes}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                )}
+              </>
+            )}
+
+            {activeReportRole === 'Vice_President' && vpSections.includes('overview') && (
+              <>
+                <h3 className="afa-doc-section-title">1. Vice President Administration &amp; Committee Report</h3>
+                <table className="afa-doc-table">
+                  <thead><tr><th>Executive Metric</th><th>Current Status</th></tr></thead>
+                  <tbody>
+                    <tr><td>Total Registered Farmer Members</td><td><strong>{members.length} Members ({activeMembers.length} Active)</strong></td></tr>
+                    <tr><td>General Fund Financial Health</td><td><strong>PHP {netBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</strong></td></tr>
+                    <tr><td>Committees Supervised</td><td>6 Active Operational Units</td></tr>
+                    <tr><td>Passed Resolutions Oversight</td><td>{resolutions.filter(r => r.status === 'Approved').length} Approved Resolutions</td></tr>
+                  </tbody>
+                </table>
+              </>
+            )}
+
+            {includePreviewRemarks && customRemarks.trim() && (
+              <div className="afa-doc-callout">
+                <strong>Officer Remarks &amp; Special Notes:</strong>{' '}
+                <span style={{ whiteSpace: 'pre-line' }}>{customRemarks}</span>
+              </div>
+            )}
+          </OfficialPrintPreviewModal>
+        );
+      })()}
 
       {/* OFFICIAL PRINTABLE OFFICERS & MEMBER ROSTERS (launched from Secretary Export Report) */}
       {showMemberLists && (

@@ -84,7 +84,8 @@ function injectPdfPreviewHint(html: string, pdfTitle: string): string {
  */
 export function printElementAsDocument(
   element: HTMLElement | null,
-  documentTitle: string
+  documentTitle: string,
+  options: { orientation?: 'portrait' | 'landscape'; pageSize?: string } = {}
 ): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   if (!element) {
@@ -96,6 +97,10 @@ export function printElementAsDocument(
   const clone = element.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('.no-print').forEach((node) => node.remove());
 
+  const pageOrientation = options.orientation ?? 'portrait';
+  const pageSizeRule = options.pageSize
+    ? options.pageSize
+    : `letter ${pageOrientation}`;
   const baseHref = window.location?.origin ? `<base href="${escapeHtml(window.location.origin)}/" />` : '';
   const html = `<!doctype html>
 <html lang="en">
@@ -104,7 +109,7 @@ export function printElementAsDocument(
   ${baseHref}
   <title>${escapeHtml(cleanTitle)}</title>
   <style>
-    @page { size: letter portrait; margin: 0.55in 0.6in 0.75in; }
+    @page { size: ${pageSizeRule}; margin: 0.55in 0.6in 0.75in; }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;

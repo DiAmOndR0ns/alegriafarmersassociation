@@ -6,6 +6,7 @@ import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import { computeIgpDividendSummary } from '../utils/igpDividends';
 import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
 import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
 import {
   Calculator, Printer, FileText, Users, Sparkles, X, AlertTriangle, Briefcase, RefreshCw
 } from 'lucide-react';
@@ -49,6 +50,7 @@ export default function AttendanceDividendCalculatorModal({
   const [printSections, setPrintSections] = useState<DividendPrintSectionId[]>([
     'summary', 'handlers', 'members', 'signatories',
   ]);
+  const [showPayrollPreview, setShowPayrollPreview] = useState<boolean>(false);
 
   const dividendYear = membershipYear ?? new Date().getFullYear();
 
@@ -598,16 +600,149 @@ export default function AttendanceDividendCalculatorModal({
             </button>
             <button
               type="button"
-              onClick={() => handlePrintPayroll(false)}
+              onClick={() => setShowPayrollPreview(true)}
               className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
             >
               <Printer className="w-4 h-4" />
-              <span>Print December Dividend Payroll</span>
+              <span>Preview &amp; Print Payroll</span>
             </button>
           </div>
         </div>
 
       </div>
+
+      <OfficialPrintPreviewModal
+        isOpen={showPayrollPreview}
+        onClose={() => setShowPayrollPreview(false)}
+        title={`Official IGP Net Income & December Dividend Payroll (${scopeLabel})`}
+        subtitle={`Fiscal Year ${dividendYear} • 50% Rolling Capital • 30% Handlers Cut • 20% Member Dividends`}
+        filename={`AFA-December-Dividend-Payroll-${dividendYear}`}
+        defaultOrientation="landscape"
+        controls={
+          <ExportSectionSelector
+            title="Choose Payroll Sections to Print / Export"
+            options={DIVIDEND_PRINT_SECTIONS}
+            selected={printSections}
+            onChange={setPrintSections}
+            compact
+          />
+        }
+        signatories={
+          printSections.includes('signatories')
+            ? [
+                { label: 'Prepared By:', name: resolveOfficerName(users, 'Treasurer'), role: 'Treasurer, AFA' },
+                { label: 'Verified By:', name: resolveOfficerName(users, 'Auditor'), role: 'Auditor, AFA' },
+                { label: 'Approved & Attested By:', name: resolveOfficerName(users, 'President'), role: 'President, AFA' },
+              ]
+            : []
+        }
+      >
+        {printSections.includes('summary') && (
+          <>
+            <div className="afa-doc-kpi-grid">
+              <div className="afa-doc-kpi-card">
+                <div className="afa-doc-kpi-label">Total Gross Sales</div>
+                <div className="afa-doc-kpi-value">PHP {totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              </div>
+              <div className="afa-doc-kpi-card">
+                <div className="afa-doc-kpi-label">Total Project Expenses</div>
+                <div className="afa-doc-kpi-value">PHP {totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              </div>
+              <div className="afa-doc-kpi-card">
+                <div className="afa-doc-kpi-label">Distributable Net Income</div>
+                <div className="afa-doc-kpi-value">PHP {distributableNetIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              </div>
+              <div className="afa-doc-kpi-card">
+                <div className="afa-doc-kpi-label">20% December Member Pool</div>
+                <div className="afa-doc-kpi-value">PHP {memberDecemberPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              </div>
+            </div>
+
+            <div className="afa-doc-callout">
+              <strong>Official AFA IGP Distribution Formula (100% of Net Income):</strong>{' '}
+              <strong>50% Association Rolling Capital</strong> (PHP {associationRollingFund.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) |{' '}
+              <strong>30% Project Handlers Cut</strong> (PHP {handlersSharePool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) |{' '}
+              <strong>20% December Member Dividend Pool</strong> (PHP {memberDecemberPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).
+            </div>
+          </>
+        )}
+
+        {printSections.includes('handlers') && (
+          <>
+            <h3 className="afa-doc-section-title">Part I — 30% IGP Project Handlers Payout Schedule (Equal Split per Project)</h3>
+            {handlerPayouts.length > 0 ? (
+              <table className="afa-doc-table">
+                <thead>
+                  <tr>
+                    <th>No.</th>
+                    <th>Handler Name</th>
+                    <th>IGP Project</th>
+                    <th>Duty / Role</th>
+                    <th className="num">Project Net</th>
+                    <th className="num">30% Cut</th>
+                    <th className="num">Handlers</th>
+                    <th className="num">Payout (PHP)</th>
+                    <th style={{ width: '130px' }}>Signature</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {handlerPayouts.map((row, idx) => (
+                    <tr key={`${row.produce}-${row.handler.id}`}>
+                      <td>{idx + 1}</td>
+                      <td><strong>{row.handler.memberName}</strong></td>
+                      <td>{row.produce}</td>
+                      <td>{row.handler.roleLabel || 'Handler'}</td>
+                      <td className="num">PHP {row.projectNetIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td className="num">PHP {row.projectHandlersPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td className="num">{row.activeHandlerCount}</td>
+                      <td className="num inc">PHP {row.payoutAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="afa-doc-callout">No active project handlers are assigned for {scopeLabel}.</p>
+            )}
+          </>
+        )}
+
+        {printSections.includes('members') && (
+          <>
+            <h3 className="afa-doc-section-title">Part II — 20% December Member Dividend Payroll (Attendance-Weighted)</h3>
+            <table className="afa-doc-table">
+              <thead>
+                <tr>
+                  <th>No.</th>
+                  <th>Member Name</th>
+                  <th>Sitio Location</th>
+                  <th>RSBSA Status</th>
+                  <th>Attendance</th>
+                  <th>Status</th>
+                  <th className="num">Dividend Share (PHP)</th>
+                  <th style={{ width: '140px' }}>Signature</th>
+                </tr>
+              </thead>
+              <tbody>
+                {memberRoster.map((item, idx) => (
+                  <tr key={item.member.id} style={!item.isEligible ? { background: '#fef2f2' } : undefined}>
+                    <td>{idx + 1}</td>
+                    <td><strong>{item.member.name}</strong></td>
+                    <td>{item.member.farmLocation || 'Unassigned'}</td>
+                    <td>{item.member.isRsbsaRegistered ? (item.member.rsbsaNumber || 'RSBSA Registered') : 'Non-RSBSA'}</td>
+                    <td>{item.attendedCount} / {item.totalMeetings} ({item.attendanceRate.toFixed(0)}%)</td>
+                    <td><strong>{item.reason}</strong></td>
+                    <td className={`num ${item.isEligible ? 'inc' : 'exp'}`}>
+                      PHP {item.finalDividend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td />
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+      </OfficialPrintPreviewModal>
     </div>
   );
 }

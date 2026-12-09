@@ -18,8 +18,8 @@ import {
 } from '../utils/financialAudit';
 import { compressImageFile } from '../utils/imageUpload';
 import { resolveOfficerPrefixed } from '../utils/officers';
-import { openPrintDocument, safePrintImageUrl } from '../utils/htmlEscape';
-import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
+import { safePrintImageUrl } from '../utils/htmlEscape';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
 import {
   getAvailableInventoryQuantity,
   getInventoryAssetType,
@@ -334,82 +334,10 @@ export default function AuditorView({
     }
   };
 
+  const [previewVoucherTx, setPreviewVoucherTx] = useState<FinancialTransaction | null>(null);
+
   const printAuditVoucher = (tx: FinancialTransaction) => {
-    const countdown = getLiquidationCountdown(tx);
-    const variance = computeBudgetVariance(
-      tx.approvedAmount ?? tx.amount,
-      tx.liquidatedAmount ?? tx.amount
-    );
-    const receipts = getTransactionReceiptUrls(tx);
-    const hash = tx.receiptHash || computeReceiptFingerprint({
-      transactionId: tx.id,
-      receiptNumber: tx.receiptNumber,
-      liquidatedAmount: variance.liquidatedAmount,
-      receiptUrls: receipts,
-    });
-    const linkedEvent = resolveAcquisitionLink(tx.activityId, tx.meetingId) || 'General Association Operations';
-    const treasurerSig = resolveOfficerPrefixed(users, 'Treasurer');
-    const auditorSig = tx.auditedBy || auditorName || resolveOfficerPrefixed(users, 'Auditor');
-    const presidentSig = tx.presidentApprovedBy || resolveOfficerPrefixed(users, 'President');
-    const esc = (s: unknown) =>
-      String(s ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-
-    const html = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Liquidation & Receipt Audit Voucher — ${esc(tx.id)}</title>
-  <style>
-    body { font-family: Georgia, "Times New Roman", serif; color: #163327; margin: 24px; }
-    ${AFA_LETTERHEAD_CSS}
-    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
-    th, td { border: 1px solid #B8CDBE; padding: 7px 10px; text-align: left; }
-    th { background: #EAF4EC; font-weight: bold; color: #1B4332; width: 28%; }
-    .receipts { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
-    .receipts img { max-width: 240px; max-height: 280px; border: 1px solid #B8CDBE; border-radius: 8px; padding: 4px; object-fit: contain; }
-    .sigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 32px; text-align: center; font-size: 11px; }
-    .sig-line { border-top: 1px solid #163327; padding-top: 6px; margin-top: 34px; font-weight: bold; }
-  </style>
-</head>
-<body>
-  ${buildAfaLetterheadHtml({
-      title: 'Official Liquidation & Receipt Audit Voucher',
-      subtitle: `Transaction ID: ${tx.id}`,
-    })}
-  <table>
-    <tr><th>Transaction ID</th><td>${esc(tx.id)}</td><th>Date Logged (Countdown Start)</th><td>${esc(tx.liquidationOpenedDate || tx.date)}</td></tr>
-    <tr><th>20-Day Liquidation Deadline</th><td>${esc(countdown.deadline)} (${esc(countdown.label)})</td><th>Audit Verdict</th><td><strong>${esc(tx.auditedStatus)}</strong></td></tr>
-    <tr><th>Category &amp; Type</th><td>${esc(tx.category)} (${esc(tx.type.toUpperCase())})</td><th>Fund Source</th><td>${esc(tx.fundSource || 'Unspecified')}</td></tr>
-    <tr><th>Linked Activity / Meeting</th><td colspan="3">${esc(linkedEvent)}</td></tr>
-    <tr><th>Description &amp; Purpose</th><td colspan="3">${esc(tx.description)}${tx.purpose && tx.purpose !== tx.description ? ` — Purpose: ${esc(tx.purpose)}` : ''}</td></tr>
-    <tr><th>Official Receipt / Invoice No.</th><td>${esc(tx.receiptNumber || 'None Recorded')}</td><th>Digital Receipt Hash (SHA-256)</th><td style="font-family:monospace;font-size:10px;">${esc(hash || 'N/A — No digital receipt attached')}</td></tr>
-    <tr><th>Approved Budget</th><td>PHP ${variance.approvedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</td><th>Actual Liquidated Spent</th><td><strong>PHP ${variance.liquidatedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong></td></tr>
-    <tr><th>Budget Variance / Unspent Change</th><td colspan="3">${variance.varianceAmount > 0
-        ? `+PHP ${variance.varianceAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })} unspent change returned to ${esc(tx.fundSource)}`
-        : variance.varianceAmount < 0
-          ? `-PHP ${Math.abs(variance.varianceAmount).toLocaleString('en-PH', { minimumFractionDigits: 2 })} over approved budget`
-          : 'PHP 0.00 (Exact budget utilization)'
-      }</td></tr>
-    <tr><th>Auditor Verification Remarks</th><td colspan="3">${esc(tx.auditNotes || 'No remarks recorded.')}</td></tr>
-  </table>
-  ${receipts.length > 0
-        ? `<h3 style="font-size:12px;text-transform:uppercase;color:#1B4332;margin-bottom:6px;">Attached Official Receipt Photo(s) (${receipts.length})</h3>
-         <div class="receipts">${receipts.map((u, idx) => { const safeUrl = safePrintImageUrl(u); return safeUrl ? `<img src="${esc(safeUrl)}" alt="Receipt ${idx + 1}" />` : ''; }).join('')}</div>`
-        : `<p style="font-size:11px;color:#8D2300;font-weight:bold;">No digital receipt photo attached to this record.</p>`
-      }
-  <div class="sigs">
-    <div><div class="sig-line">${esc(tx.recordedBy || treasurerSig)}</div><div>Logged &amp; Liquidated By (Treasurer)</div></div>
-    <div><div class="sig-line">${esc(auditorSig)}</div><div>Verified &amp; Audited By (Auditor)</div></div>
-    <div><div class="sig-line">${esc(presidentSig)}</div><div>Noted &amp; Approved By (President)</div></div>
-  </div>
-</body>
-</html>`;
-
-    openPrintDocument(html, { features: 'width=880,height=740', waitForImages: true });
+    setPreviewVoucherTx(tx);
   };
 
   const resolveAcquisitionLink = (activityId?: string, meetingId?: string): string | null => {
@@ -1951,6 +1879,120 @@ export default function AuditorView({
           </div>
         </div>
       )}
+      {/* OFFICIAL LIQUIDATION & RECEIPT AUDIT VOUCHER PREVIEW STUDIO */}
+      {previewVoucherTx && (() => {
+        const tx = previewVoucherTx;
+        const countdown = getLiquidationCountdown(tx);
+        const variance = computeBudgetVariance(
+          tx.approvedAmount ?? tx.amount,
+          tx.liquidatedAmount ?? tx.amount
+        );
+        const receipts = getTransactionReceiptUrls(tx);
+        const hash = tx.receiptHash || computeReceiptFingerprint({
+          transactionId: tx.id,
+          receiptNumber: tx.receiptNumber,
+          liquidatedAmount: variance.liquidatedAmount,
+          receiptUrls: receipts,
+        });
+        const linkedEvent = resolveAcquisitionLink(tx.activityId, tx.meetingId) || 'General Association Operations';
+        const treasurerSig = tx.recordedBy || resolveOfficerPrefixed(users, 'Treasurer');
+        const auditorSig = tx.auditedBy || auditorName || resolveOfficerPrefixed(users, 'Auditor');
+        const presidentSig = tx.presidentApprovedBy || resolveOfficerPrefixed(users, 'President');
+
+        return (
+          <OfficialPrintPreviewModal
+            isOpen={Boolean(previewVoucherTx)}
+            onClose={() => setPreviewVoucherTx(null)}
+            title="Official Liquidation & Receipt Audit Voucher"
+            subtitle={`Transaction ID: ${tx.id}`}
+            filename={`AFA-Audit-Voucher-${tx.id}`}
+            defaultOrientation="portrait"
+            signatories={[
+              { label: 'Logged & Liquidated By:', name: treasurerSig, role: 'Treasurer' },
+              { label: 'Verified & Audited By:', name: auditorSig, role: 'Auditor' },
+              { label: 'Noted & Approved By:', name: presidentSig, role: 'President' },
+            ]}
+          >
+            <table className="afa-doc-table">
+              <tbody>
+                <tr>
+                  <th>Transaction ID</th><td>{tx.id}</td>
+                  <th>Date Logged</th><td>{tx.liquidationOpenedDate || tx.date}</td>
+                </tr>
+                <tr>
+                  <th>20-Day Liquidation Deadline</th><td>{countdown.deadline} ({countdown.label})</td>
+                  <th>Audit Verdict</th><td><strong>{tx.auditedStatus}</strong></td>
+                </tr>
+                <tr>
+                  <th>Category &amp; Type</th><td>{tx.category} ({tx.type.toUpperCase()})</td>
+                  <th>Fund Source</th><td>{tx.fundSource || 'Unspecified'}</td>
+                </tr>
+                <tr>
+                  <th>Linked Activity / Meeting</th><td colSpan={3}>{linkedEvent}</td>
+                </tr>
+                <tr>
+                  <th>Description &amp; Purpose</th>
+                  <td colSpan={3}>
+                    {tx.description}
+                    {tx.purpose && tx.purpose !== tx.description ? ` — Purpose: ${tx.purpose}` : ''}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Official Receipt / Invoice No.</th><td>{tx.receiptNumber || 'None Recorded'}</td>
+                  <th>Digital Receipt Hash (SHA-256)</th>
+                  <td style={{ fontFamily: 'monospace', fontSize: '8pt', wordBreak: 'break-all' }}>
+                    {hash || 'N/A — No digital receipt attached'}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Approved Budget</th>
+                  <td>PHP {variance.approvedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</td>
+                  <th>Actual Liquidated Spent</th>
+                  <td><strong>PHP {variance.liquidatedAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong></td>
+                </tr>
+                <tr>
+                  <th>Budget Variance / Unspent Change</th>
+                  <td colSpan={3}>
+                    {variance.varianceAmount > 0
+                      ? `+PHP ${variance.varianceAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })} unspent change returned to ${tx.fundSource || 'Fund'}`
+                      : variance.varianceAmount < 0
+                        ? `-PHP ${Math.abs(variance.varianceAmount).toLocaleString('en-PH', { minimumFractionDigits: 2 })} over approved budget`
+                        : 'PHP 0.00 (Exact budget utilization)'}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Auditor Verification Remarks</th>
+                  <td colSpan={3}>{tx.auditNotes || 'No remarks recorded.'}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            {receipts.length > 0 ? (
+              <>
+                <h3 className="afa-doc-section-title">Attached Official Receipt Photo(s) ({receipts.length})</h3>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', marginTop: '6px' }}>
+                  {receipts.map((u, idx) => {
+                    const safeUrl = safePrintImageUrl(u);
+                    return safeUrl ? (
+                      <img
+                        key={idx}
+                        src={safeUrl}
+                        alt={`Receipt ${idx + 1}`}
+                        style={{ maxWidth: '220px', maxHeight: '260px', border: '1px solid #94a3b8', borderRadius: '6px', padding: '4px', objectFit: 'contain' }}
+                      />
+                    ) : null;
+                  })}
+                </div>
+              </>
+            ) : (
+              <p className="afa-doc-callout" style={{ borderLeftColor: '#991b1b', color: '#991b1b' }}>
+                No digital receipt photo attached to this record.
+              </p>
+            )}
+          </OfficialPrintPreviewModal>
+        );
+      })()}
+
     </div>
   );
 }

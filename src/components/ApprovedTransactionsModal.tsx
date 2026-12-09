@@ -6,6 +6,7 @@ import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
 import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
 import {
   ShieldCheck, CheckCircle, X, Search,
   ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt, Printer
@@ -37,6 +38,7 @@ export default function ApprovedTransactionsModal({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
   const [exportSections, setExportSections] = useState<ApprovedLedgerSectionId[]>(['summary', 'ledger']);
+  const [showPrintPreview, setShowPrintPreview] = useState<boolean>(false);
 
   // Strictly only transactions verified by the Auditor AND approved by the President
   const approvedTransactions = useMemo(() => {
@@ -525,11 +527,11 @@ export default function ApprovedTransactionsModal({
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
-              onClick={() => handleExportLedger(false)}
+              onClick={() => setShowPrintPreview(true)}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#EAF4EC] text-[#1B4332] text-xs font-extrabold transition-colors cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print Ledger</span>
+              <span>Preview &amp; Print Ledger</span>
             </button>
             <button
               type="button"
@@ -549,6 +551,82 @@ export default function ApprovedTransactionsModal({
           </div>
         </div>
       </div>
+
+      <OfficialPrintPreviewModal
+        isOpen={showPrintPreview}
+        onClose={() => setShowPrintPreview(false)}
+        title="Approved Financial Transactions Ledger"
+        subtitle={`Auditor & President Approved • ${selectedYear === 'ALL' ? 'All Years' : `Fiscal Year ${selectedYear}`}`}
+        filename={`AFA-Approved-Financial-Ledger-${selectedYear === 'ALL' ? 'All-Years' : selectedYear}`}
+        defaultOrientation="landscape"
+        controls={
+          <ExportSectionSelector
+            title="Choose Ledger Sections to Print / Export"
+            options={APPROVED_LEDGER_SECTIONS}
+            selected={exportSections}
+            onChange={setExportSections}
+            compact
+          />
+        }
+        footerNote="Official Dual-Verified Transparency Ledger (Audited by Auditor & Approved by President)"
+      >
+        {exportSections.includes('summary') && (
+          <div className="afa-doc-kpi-grid">
+            <div className="afa-doc-kpi-card">
+              <div className="afa-doc-kpi-label">Total Approved Income</div>
+              <div className="afa-doc-kpi-value" style={{ color: '#166534' }}>{formatPhp(summary.totalIncome)}</div>
+            </div>
+            <div className="afa-doc-kpi-card">
+              <div className="afa-doc-kpi-label">Total Approved Expenses</div>
+              <div className="afa-doc-kpi-value" style={{ color: '#991b1b' }}>{formatPhp(summary.totalExpense)}</div>
+            </div>
+            <div className="afa-doc-kpi-card">
+              <div className="afa-doc-kpi-label">Net Approved Balance ({summary.count} records)</div>
+              <div className="afa-doc-kpi-value">{formatPhp(summary.netBalance)}</div>
+            </div>
+          </div>
+        )}
+
+        {exportSections.includes('ledger') && (
+          <>
+            <h3 className="afa-doc-section-title">Dual-Verified Transactions ({filteredTransactions.length})</h3>
+            {filteredTransactions.length === 0 ? (
+              <p className="afa-doc-callout">No dual-approved transactions match the current filters.</p>
+            ) : (
+              <table className="afa-doc-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Type</th>
+                    <th>Category</th>
+                    <th>Description</th>
+                    <th>Fund Source</th>
+                    <th>Audited By</th>
+                    <th>Approved By</th>
+                    <th className="num">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTransactions.map((tx) => (
+                    <tr key={tx.id}>
+                      <td>{tx.date || ''}</td>
+                      <td>{tx.type === 'income' ? 'Income' : 'Expense'}</td>
+                      <td>{tx.category || ''}</td>
+                      <td>{tx.description || ''}</td>
+                      <td>{tx.fundSource || 'Unspecified'}</td>
+                      <td>{tx.auditedBy || 'Auditor'}</td>
+                      <td>{tx.presidentApprovedBy || 'President'}</td>
+                      <td className={`num ${tx.type === 'income' ? 'inc' : 'exp'}`}>
+                        {tx.type === 'income' ? '+' : '-'} {formatPhp(tx.amount)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+      </OfficialPrintPreviewModal>
 
       {previewReceiptUrl && (
         <div

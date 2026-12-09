@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Announcement } from '../types';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
-import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
-import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
 import {
   Megaphone, Search, Bell, Calendar, Tag, CloudSun,
   AlertTriangle, BookOpen, User, Phone,
@@ -24,6 +23,7 @@ export default function AnnouncementDashboard({
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedPriority, setSelectedPriority] = useState<string>('All');
   const [selectedAnnouncement, setSelectedAnnouncement] = useState<Announcement | null>(null);
+  const [previewPrintAnnouncement, setPreviewPrintAnnouncement] = useState<Announcement | null>(null);
   
   // Track read state via local storage
   const [readIds, setReadIds] = useState<string[]>([]);
@@ -135,57 +135,7 @@ export default function AnnouncementDashboard({
   };
 
   const handlePrintAnnouncement = (ann: Announcement) => {
-    const catLabel = getCategoryLabel(ann.category);
-    const priorityClass = ['high', 'medium', 'low'].includes(String(ann.priority).toLowerCase())
-      ? String(ann.priority).toLowerCase()
-      : 'low';
-    openPrintDocument(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>AFA Bulletin - ${escapeHtml(ann.title)}</title>
-          <style>
-            body { font-family: 'Inter', system-ui, sans-serif; padding: 36px; color: #2d3748; line-height: 1.6; }
-            ${AFA_LETTERHEAD_CSS}
-            .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 28px; font-size: 13px; background: #faf8f5; padding: 15px; border-radius: 8px; border: 1px solid #e9e4d9; }
-            .meta-item { margin: 4px 0; }
-            .content { font-size: 15px; white-space: pre-line; text-align: justify; margin-bottom: 36px; }
-            .footer { border-top: 1px solid #e2e8f0; padding-top: 16px; font-size: 11px; text-align: center; color: #718096; }
-            .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; text-transform: uppercase; }
-            .high { background: #fee2e2; color: #991b1b; }
-            .medium { background: #fef3c7; color: #92400e; }
-            .low { background: #f1f5f9; color: #334155; }
-            @media print { body { padding: 0; } }
-          </style>
-        </head>
-        <body>
-          ${buildAfaLetterheadHtml({
-            title: ann.title,
-            subtitle: `Official Public Advisory • ${catLabel}`,
-          })}
-          
-          <div class="meta-grid">
-            <div>
-              <div class="meta-item"><strong>Category:</strong> ${escapeHtml(catLabel)}</div>
-              <div class="meta-item"><strong>Priority:</strong> <span class="badge ${priorityClass}">${escapeHtml(ann.priority)} Priority</span></div>
-            </div>
-            <div style="text-align: right;">
-              <div class="meta-item"><strong>Date Posted:</strong> ${escapeHtml(ann.datePosted)}</div>
-              <div class="meta-item"><strong>Posted By:</strong> ${escapeHtml(ann.postedBy)}</div>
-            </div>
-          </div>
-
-          <div class="content">
-            ${escapeHtml(ann.content)}
-          </div>
-
-          <div class="footer">
-            <p>This is an official broadcast from the Alegria Farmers Association Bulletin Board Portal.</p>
-            <p>© ${new Date().getFullYear()} Alegria Farmers Association • Tuburan, Cebu</p>
-          </div>
-        </body>
-      </html>
-    `, { waitForImages: true });
+    setPreviewPrintAnnouncement(ann);
   };
 
   return (
@@ -555,6 +505,28 @@ export default function AnnouncementDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {previewPrintAnnouncement && (
+        <OfficialPrintPreviewModal
+          isOpen={Boolean(previewPrintAnnouncement)}
+          onClose={() => setPreviewPrintAnnouncement(null)}
+          title={previewPrintAnnouncement.title}
+          subtitle={`Official Public Advisory • ${getCategoryLabel(previewPrintAnnouncement.category)}`}
+          filename={`AFA-Bulletin-${previewPrintAnnouncement.datePosted || 'Notice'}`}
+          defaultOrientation="portrait"
+          metaItems={[
+            { label: 'Category', value: getCategoryLabel(previewPrintAnnouncement.category) },
+            { label: 'Priority', value: `${previewPrintAnnouncement.priority} Priority` },
+            { label: 'Date Posted', value: previewPrintAnnouncement.datePosted },
+            { label: 'Posted By', value: previewPrintAnnouncement.postedBy },
+          ]}
+          footerNote={`Official Broadcast from the Alegria Farmers Association Bulletin Board Portal • © ${new Date().getFullYear()} AFA Tuburan, Cebu`}
+        >
+          <div style={{ fontSize: '11pt', lineHeight: 1.65, whiteSpace: 'pre-line', textAlign: 'justify', marginTop: '4mm' }}>
+            {previewPrintAnnouncement.content}
+          </div>
+        </OfficialPrintPreviewModal>
       )}
 
     </div>

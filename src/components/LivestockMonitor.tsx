@@ -22,6 +22,8 @@ import { openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
 import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
+import { resolveOfficerName } from '../utils/officers';
 
 type IgpReportSectionId = 'quarters' | 'allocation' | 'ledger';
 const IGP_REPORT_SECTIONS: readonly ExportSectionOption<IgpReportSectionId>[] = [
@@ -373,6 +375,7 @@ export default function LivestockMonitor({
   const [view, setView] = useState<'ledger' | 'report' | 'handlers'>('ledger');
   const [reportYear, setReportYear] = useState<number>(new Date().getFullYear());
   const [reportSections, setReportSections] = useState<IgpReportSectionId[]>(['quarters', 'allocation', 'ledger']);
+  const [showReportPreview, setShowReportPreview] = useState<boolean>(false);
   const yearOptions = useMemo(() => {
     const years = new Set<number>([new Date().getFullYear()]);
     [...state.expenses, ...state.sales].forEach((r) => { const y = parseInt(r.date?.substring(0, 4)); if (y) years.add(y); });
@@ -1423,10 +1426,10 @@ export default function LivestockMonitor({
                 </button>
                 <button
                   type="button"
-                  onClick={() => printReport(false)}
+                  onClick={() => setShowReportPreview(true)}
                   className="px-3.5 py-2 text-xs font-black rounded-xl border border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC] cursor-pointer flex items-center gap-1"
                 >
-                  <Printer className="w-3.5 h-3.5" /> Print Report
+                  <Printer className="w-3.5 h-3.5" /> Preview &amp; Print Report
                 </button>
                 <button
                   type="button"
@@ -1496,6 +1499,130 @@ export default function LivestockMonitor({
                 </tfoot>
               </table>
             </div>
+
+            <OfficialPrintPreviewModal
+              isOpen={showReportPreview}
+              onClose={() => setShowReportPreview(false)}
+              title={`Quarterly IGP Report — ${selected}`}
+              subtitle={`Fiscal Year ${reportYear}${isYearClosed ? ' • BOOK CLOSED' : ''}`}
+              filename={`AFA-IGP-${String(selected || 'IGP').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'IGP'}-${reportYear}-Report`}
+              defaultOrientation="portrait"
+              controls={
+                <ExportSectionSelector
+                  title="Choose IGP Report Sections to Print / Export"
+                  options={IGP_REPORT_SECTIONS}
+                  selected={reportSections}
+                  onChange={setReportSections}
+                  compact
+                />
+              }
+              signatories={[
+                { label: 'Prepared By:', name: resolveOfficerName(users, 'Treasurer'), role: 'Treasurer, AFA' },
+                { label: 'Verified By:', name: resolveOfficerName(users, 'Auditor'), role: 'Auditor, AFA' },
+                { label: 'Attested By:', name: resolveOfficerName(users, 'President'), role: 'President, AFA' },
+              ]}
+            >
+              {reportSections.includes('quarters') && (
+                <>
+                  <h3 className="afa-doc-section-title">Quarterly Performance Summary ({reportYear})</h3>
+                  <table className="afa-doc-table">
+                    <thead>
+                      <tr>
+                        <th>Quarter</th>
+                        <th className="num">Units Sold</th>
+                        <th className="num">Revenue</th>
+                        <th className="num">Expenses</th>
+                        <th className="num">Net Proceeds</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {quarters.map((q) => (
+                        <tr key={q.name}>
+                          <td><strong>{q.name}</strong> ({q.label})</td>
+                          <td className="num">{q.units}</td>
+                          <td className="num inc">{peso(q.rev)}</td>
+                          <td className="num exp">{peso(q.exp)}</td>
+                          <td className="num">{peso(q.net)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>Annual Total ({reportYear})</td>
+                        <td className="num">{yearTotals.units}</td>
+                        <td className="num">{peso(yearTotals.rev)}</td>
+                        <td className="num">{peso(yearTotals.exp)}</td>
+                        <td className="num">{peso(yearTotals.rev - yearTotals.exp)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </>
+              )}
+
+              {reportSections.includes('allocation') && (() => {
+                const distributable = Math.max(0, yearTotals.rev - yearTotals.exp);
+                return (
+                  <>
+                    <h3 className="afa-doc-section-title">Official 50 / 30 / 20 Net Income Distribution</h3>
+                    <div className="afa-doc-kpi-grid">
+                      <div className="afa-doc-kpi-card">
+                        <div className="afa-doc-kpi-label">50% Rolling Capital</div>
+                        <div className="afa-doc-kpi-value">{peso(distributable * 0.5)}</div>
+                      </div>
+                      <div className="afa-doc-kpi-card">
+                        <div className="afa-doc-kpi-label">30% Handlers Cut</div>
+                        <div className="afa-doc-kpi-value">{peso(distributable * HANDLERS_SHARE_RATE)}</div>
+                      </div>
+                      <div className="afa-doc-kpi-card">
+                        <div className="afa-doc-kpi-label">20% Member Dividends</div>
+                        <div className="afa-doc-kpi-value">{peso(distributable * 0.2)}</div>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+
+              {reportSections.includes('ledger') && (() => {
+                const yearLedger = ledger.filter((entry) => parseInt(entry.date?.substring(0, 4)) === reportYear);
+                return (
+                  <>
+                    <h3 className="afa-doc-section-title">Itemized {reportYear} Project Ledger ({yearLedger.length} Entries)</h3>
+                    {yearLedger.length === 0 ? (
+                      <p className="afa-doc-callout">No expenses or sales recorded for {reportYear}.</p>
+                    ) : (
+                      <table className="afa-doc-table">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            <th>Type</th>
+                            <th>Category</th>
+                            <th>Stage</th>
+                            <th>Details</th>
+                            <th className="num">Qty</th>
+                            <th className="num">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {yearLedger.map((entry) => (
+                            <tr key={`${entry.itemType}-${entry.id}`}>
+                              <td>{entry.date}</td>
+                              <td>{entry.kind}</td>
+                              <td>{entry.label}</td>
+                              <td>{entry.stage || '—'}</td>
+                              <td>{entry.detail || '—'}</td>
+                              <td className="num">{entry.qty ?? '—'}</td>
+                              <td className={`num ${entry.amount >= 0 ? 'inc' : 'exp'}`}>
+                                {entry.amount >= 0 ? '+' : ''}{peso(entry.amount)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </>
+                );
+              })()}
+            </OfficialPrintPreviewModal>
           </div>
         ) : null}
 

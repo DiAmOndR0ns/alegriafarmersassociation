@@ -9,6 +9,7 @@ import FinancialStatement from './FinancialStatement';
 import TreasurerFinancialReport from './TreasurerFinancialReport';
 import PrintAttendanceModal from './PrintAttendanceModal';
 import PrintMinutesModal from './PrintMinutesModal';
+import OfficialPrintPreviewModal from './OfficialPrintPreviewModal';
 import { ExportSectionSelector } from './ExportSectionSelector';
 import type { Member, Meeting, User } from '../types';
 
@@ -171,5 +172,33 @@ describe('Exportables refactor — AFA Logo & Officer Section Choosers', () => {
     expect(markup).toContain('1/2');
     expect(markup).toContain('Select All');
     expect(markup).toContain('disabled=""');
+  });
+
+  it('OfficialPrintPreviewModal renders the AFAMemberLists-style DOLE letterhead, paper/layout pickers, logo, and signatories', () => {
+    const markup = renderToStaticMarkup(
+      <OfficialPrintPreviewModal
+        isOpen
+        onClose={() => {}}
+        title="Secretary's Membership & Legislative Minutes Report"
+        subtitle="Official LGU & DOLE Registry Report"
+        filename="AFA-Secretary-Report-2026"
+        metaItems={[{ label: 'Date Generated', value: '2026-12-09' }]}
+        signatories={[
+          { label: 'Prepared By:', name: 'Maria Santos', role: 'Secretary' },
+          { label: 'Attested By:', name: 'Elena Villarin', role: 'President' },
+        ]}
+      >
+        <p>Sample report body content</p>
+      </OfficialPrintPreviewModal>
+    );
+
+    expect(markup).toContain(`src="${AFA_LOGO_SRC}"`);
+    expect(markup).toContain('DOLE Registration NO. 2315');
+    expect(markup).toContain('Paper');
+    expect(markup).toContain('Layout');
+    expect(markup).toContain('Export PDF');
+    expect(markup).toContain('Print');
+    expect(markup).toContain('Maria Santos');
+    expect(markup).toContain('Sample report body content');
   });
 });
