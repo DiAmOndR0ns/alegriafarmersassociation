@@ -26,6 +26,7 @@ import {
   OfficialMemberIdCardPair
 } from './OfficialMemberIdCard';
 import { openPrintDocument } from '../utils/htmlEscape';
+import { AFA_LOGO_SRC } from '../utils/exportHeader';
 import { getPublishedProducts } from './GuestPortal';
 import {
   EGG_SIZES,
@@ -287,7 +288,10 @@ export default function MemberDashboard({
     toast('Profile photo removed.', 'info');
   };
 
-  const handlePrintCredentials = () => {
+  const [printIncludeIdSheet, setPrintIncludeIdSheet] = useState<boolean>(true);
+
+  const handlePrintCredentials = (includeIdSheet = true) => {
+    setPrintIncludeIdSheet(includeIdSheet);
     const originalTitle = document.title;
     const printArea = document.querySelector('.member-credentials-print');
     if (!printArea) return;
@@ -295,14 +299,17 @@ export default function MemberDashboard({
     const restore = () => {
       printArea.classList.add('hidden');
       document.title = originalTitle;
+      setPrintIncludeIdSheet(true);
       window.removeEventListener('afterprint', restore);
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
     };
-    document.title = `AFA_ID_${currentUser.name.replace(/\s+/g, '_')}`;
+    document.title = includeIdSheet
+      ? `AFA_Credentials_${currentUser.name.replace(/\s+/g, '_')}`
+      : `AFA_Certificate_${currentUser.name.replace(/\s+/g, '_')}`;
     printArea.classList.remove('hidden');
     window.addEventListener('afterprint', restore, { once: true });
     fallbackTimer = window.setTimeout(restore, 60_000);
-    window.print();
+    window.setTimeout(() => window.print(), 60);
   };
 
   useEffect(() => {
@@ -794,18 +801,26 @@ export default function MemberDashboard({
                   <button
                     type="button"
                     onClick={handlePrintIdOnly}
-                    className="flex items-center gap-1.5 px-3.5 py-2.5 bg-[#FAF8F5] hover:bg-[#EAF4EC] text-[#1B4332] border border-[#1B4332]/30 text-xs font-extrabold rounded-xl transition-all cursor-pointer"
+                    className="flex items-center gap-1.5 px-3 py-2 bg-[#FAF8F5] hover:bg-[#EAF4EC] text-[#1B4332] border border-[#1B4332]/30 text-xs font-extrabold rounded-xl transition-all cursor-pointer"
                   >
                     <CreditCard className="w-3.5 h-3.5" />
-                    <span>Print ID Badge</span>
+                    <span>Print ID Only</span>
                   </button>
                   <button
                     type="button"
-                    onClick={handlePrintCredentials}
-                    className="flex items-center gap-1.5 px-4.5 py-2.5 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl shadow-md transition-all cursor-pointer"
+                    onClick={() => handlePrintCredentials(false)}
+                    className="flex items-center gap-1.5 px-3 py-2 bg-[#FAF8F5] hover:bg-[#EAF4EC] text-[#1B4332] border border-[#1B4332]/30 text-xs font-extrabold rounded-xl transition-all cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Print Certificate Only</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePrintCredentials(true)}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-extrabold rounded-xl shadow-md transition-all cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Print Documents</span>
+                    <span>Print Both</span>
                   </button>
                 </div>
               </div>
@@ -831,10 +846,14 @@ export default function MemberDashboard({
                   <div className="overflow-auto max-h-[50vh]">
                     <div className="bg-white text-slate-900 p-4 sm:p-5 rounded-2xl border border-[#D5CFC1] text-center font-serif text-[10px] leading-relaxed relative shadow-sm max-w-xl mx-auto">
                       <div className="border-2 border-double border-[#1B4332] p-3 space-y-2">
-                        <Landmark className="w-5 h-5 text-[#1B4332] mx-auto stroke-[1.5]" />
+                        <img
+                          src={AFA_LOGO_SRC}
+                          alt="Alegria Farmers Association logo"
+                          className="w-8 h-8 object-contain mx-auto rounded-md"
+                        />
                         <div>
                           <h4 className="text-[11px] font-black tracking-wide uppercase text-[#1B4332] font-sans leading-none">Alegria Farmers Association</h4>
-                          <p className="text-[5px] tracking-wider uppercase font-sans text-slate-500 mt-0.5">Tuburan, Cebu • Est. 2024</p>
+                          <p className="text-[5px] tracking-wider uppercase font-sans text-slate-500 mt-0.5">Tuburan, Cebu • DOLE Reg. No. 2315</p>
                         </div>
 
                         <h5 className="text-[9px] uppercase font-bold text-[#E65100] underline font-sans leading-none pt-1">Certificate of Good Standing</h5>
@@ -1147,16 +1166,16 @@ export default function MemberDashboard({
         >
 
           <div className="flex justify-between items-center border-b-2 border-slate-800 pb-4">
-            <img src="/afa-logo.png" alt="Alegria Farmers Association logo" className="w-12 h-12 object-cover rounded-md border border-slate-300 shrink-0" />
+            <img src={AFA_LOGO_SRC} alt="Alegria Farmers Association logo" className="w-12 h-12 object-contain rounded-md shrink-0" />
             <div className="text-center flex-1">
               <p className="text-[10px] tracking-[0.2em] font-sans text-slate-500 uppercase leading-normal">Republic of the Philippines</p>
               <p className="text-[10px] tracking-[0.15em] font-sans text-slate-500 uppercase leading-normal">Province of Cebu • Municipality of Tuburan</p>
               <h4 className="text-base font-bold font-sans tracking-wide text-emerald-800 uppercase mt-1 leading-none">
                 Alegria Farmers Association (AFA)
               </h4>
-              <p className="text-[9px] font-sans text-slate-400 italic">Official Ledger Registry ID No: {memberCode}</p>
+              <p className="text-[9px] font-sans text-slate-400 italic">DOLE Registration No. 2315 • Official Ledger Registry ID No: {memberCode}</p>
             </div>
-            <Sprout className="w-12 h-12 text-emerald-700 shrink-0" />
+            <div className="w-12 h-12 shrink-0" aria-hidden="true" />
           </div>
 
           <div className="space-y-4 py-6">
@@ -1208,6 +1227,7 @@ export default function MemberDashboard({
         </div>
 
         {/* PAGE 2: PRINT ID CARD SHEET (always starts cleanly on a new page so cards never split in half) */}
+        {printIncludeIdSheet && (
         <div
           className="pt-[10mm]"
           style={{ breakBefore: 'page', pageBreakBefore: 'always', breakInside: 'avoid', pageBreakInside: 'avoid' }}
@@ -1229,6 +1249,7 @@ export default function MemberDashboard({
             variant="print"
           />
         </div>
+        )}
 
       </div>
 

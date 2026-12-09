@@ -19,6 +19,7 @@ import {
 import { compressImageFile } from '../utils/imageUpload';
 import { resolveOfficerPrefixed } from '../utils/officers';
 import { openPrintDocument, safePrintImageUrl } from '../utils/htmlEscape';
+import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
 import {
   getAvailableInventoryQuantity,
   getInventoryAssetType,
@@ -277,12 +278,12 @@ export default function AuditorView({
           finalNotes,
           tx.type === 'expense'
             ? {
-                receiptNumber: tx.receiptNumber,
-                receiptImageUrl: urls[0],
-                additionalReceiptUrls: urls.slice(1),
-                liquidatedAmount: tx.liquidatedAmount ?? tx.amount,
-                checklist: batchAuditChecklist,
-              }
+              receiptNumber: tx.receiptNumber,
+              receiptImageUrl: urls[0],
+              additionalReceiptUrls: urls.slice(1),
+              liquidatedAmount: tx.liquidatedAmount ?? tx.amount,
+              checklist: batchAuditChecklist,
+            }
             : undefined
         );
       }
@@ -364,10 +365,7 @@ export default function AuditorView({
   <title>Liquidation & Receipt Audit Voucher — ${esc(tx.id)}</title>
   <style>
     body { font-family: Georgia, "Times New Roman", serif; color: #163327; margin: 24px; }
-    .header { text-align: center; border-bottom: 3px double #1B4332; padding-bottom: 12px; margin-bottom: 16px; }
-    .header h1 { margin: 0; font-size: 18px; text-transform: uppercase; color: #1B4332; }
-    .header p { margin: 2px 0; font-size: 11px; color: #33473D; }
-    .badge { display: inline-block; padding: 3px 10px; border: 1px solid #1B4332; border-radius: 99px; font-size: 10px; font-weight: bold; text-transform: uppercase; margin-top: 6px; }
+    ${AFA_LETTERHEAD_CSS}
     table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
     th, td { border: 1px solid #B8CDBE; padding: 7px 10px; text-align: left; }
     th { background: #EAF4EC; font-weight: bold; color: #1B4332; width: 28%; }
@@ -378,11 +376,10 @@ export default function AuditorView({
   </style>
 </head>
 <body>
-  <div class="header">
-    <h1>Alegria Farmers Association (AFA)</h1>
-    <p>Barangay Alegria, Tuburan, Cebu • DOLE Registration No. 2315</p>
-    <div class="badge">Official Liquidation &amp; Receipt Audit Voucher</div>
-  </div>
+  ${buildAfaLetterheadHtml({
+      title: 'Official Liquidation & Receipt Audit Voucher',
+      subtitle: `Transaction ID: ${tx.id}`,
+    })}
   <table>
     <tr><th>Transaction ID</th><td>${esc(tx.id)}</td><th>Date Logged (Countdown Start)</th><td>${esc(tx.liquidationOpenedDate || tx.date)}</td></tr>
     <tr><th>20-Day Liquidation Deadline</th><td>${esc(countdown.deadline)} (${esc(countdown.label)})</td><th>Audit Verdict</th><td><strong>${esc(tx.auditedStatus)}</strong></td></tr>
@@ -412,7 +409,7 @@ export default function AuditorView({
 </body>
 </html>`;
 
-    openPrintDocument(html, { features: 'width=880,height=740', waitForImages: receipts.length > 0 });
+    openPrintDocument(html, { features: 'width=880,height=740', waitForImages: true });
   };
 
   const resolveAcquisitionLink = (activityId?: string, meetingId?: string): string | null => {
@@ -561,12 +558,12 @@ export default function AuditorView({
       auditNotes.trim() || (auditStatus === 'Audited' ? (isExpense ? 'Verified against official receipt and 3-point audit checklist.' : 'Verified and approved income record.') : 'Flagged for follow-up.'),
       isExpense
         ? {
-            receiptNumber: auditReceiptNumber.trim() || undefined,
-            receiptImageUrl: auditReceiptUrls[0] || undefined,
-            additionalReceiptUrls: auditReceiptUrls.length > 1 ? auditReceiptUrls.slice(1) : undefined,
-            liquidatedAmount: parsedLiquidated,
-            checklist: auditChecklist,
-          }
+          receiptNumber: auditReceiptNumber.trim() || undefined,
+          receiptImageUrl: auditReceiptUrls[0] || undefined,
+          additionalReceiptUrls: auditReceiptUrls.length > 1 ? auditReceiptUrls.slice(1) : undefined,
+          liquidatedAmount: parsedLiquidated,
+          checklist: auditChecklist,
+        }
         : undefined
     );
     setSelectedTransaction(null);
@@ -1019,11 +1016,10 @@ export default function AuditorView({
                             <span className={`text-base font-black font-mono ${group.type === 'income' ? 'text-emerald-700' : 'text-rose-700'}`}>
                               {group.type === 'income' ? '+' : '-'} PHP {group.totalAmount.toLocaleString()}
                             </span>
-                            <span className={`text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full border ${
-                              group.type === 'income'
+                            <span className={`text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full border ${group.type === 'income'
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                 : 'bg-rose-50 text-rose-800 border-rose-200'
-                            }`}>
+                              }`}>
                               {group.type === 'income' ? 'Income' : 'Expense'}
                             </span>
                             <span className="text-[9px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200">
@@ -1201,26 +1197,26 @@ export default function AuditorView({
                             </span>
                           )}
                           {transaction.type === 'expense' && (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-black ${transaction.auditedStatus === 'Audited'
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                              : countdown.isOverdue
-                                ? 'border-rose-300 bg-rose-100 text-rose-900'
-                                : receiptUrls.length > 0
-                                  ? 'border-sky-300 bg-sky-50 text-sky-900'
-                                  : 'border-amber-300 bg-amber-50 text-amber-900'
-                              }`}
-                            title={`20-day countdown started on ${countdown.openedDate} • Deadline: ${countdown.deadline}`}
-                          >
-                            <Clock className="h-3 w-3" />
-                            <span>
-                              {transaction.auditedStatus === 'Audited'
-                                ? 'Audited w/ Receipt'
-                                : receiptUrls.length > 0
-                                  ? `Receipt Attached (${receiptUrls.length}) • ${countdown.label}`
-                                  : `${countdown.label} (Due ${countdown.deadline})`}
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-black ${transaction.auditedStatus === 'Audited'
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                : countdown.isOverdue
+                                  ? 'border-rose-300 bg-rose-100 text-rose-900'
+                                  : receiptUrls.length > 0
+                                    ? 'border-sky-300 bg-sky-50 text-sky-900'
+                                    : 'border-amber-300 bg-amber-50 text-amber-900'
+                                }`}
+                              title={`20-day countdown started on ${countdown.openedDate} • Deadline: ${countdown.deadline}`}
+                            >
+                              <Clock className="h-3 w-3" />
+                              <span>
+                                {transaction.auditedStatus === 'Audited'
+                                  ? 'Audited w/ Receipt'
+                                  : receiptUrls.length > 0
+                                    ? `Receipt Attached (${receiptUrls.length}) • ${countdown.label}`
+                                    : `${countdown.label} (Due ${countdown.deadline})`}
+                              </span>
                             </span>
-                          </span>
                           )}
                           {transaction.presidentApprovalStatus === 'Approved' ? (
                             <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
@@ -1238,51 +1234,51 @@ export default function AuditorView({
 
                         {/* Receipt Metadata, Variance & Photo Thumbnails (Expenses only) */}
                         {transaction.type === 'expense' && (
-                        <>
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          {transaction.receiptNumber && (
-                            <span className="inline-flex items-center gap-1 rounded-md border border-[#D5CFC1] bg-[#FAF8F5] px-2 py-0.5 text-[10px] font-mono font-bold text-[#1B4332]">
-                              <Receipt className="h-3 w-3 text-emerald-700" />
-                              OR #: {transaction.receiptNumber}
-                            </span>
-                          )}
-                          {variance.hasVariance && (
-                            <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono font-bold ${variance.varianceAmount > 0
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-amber-200 bg-amber-50 text-amber-900'
-                              }`}>
-                              Approved: PHP {variance.approvedAmount.toLocaleString()} → Actual: PHP {variance.liquidatedAmount.toLocaleString()}
-                              {variance.varianceAmount > 0
-                                ? ` (+PHP ${variance.varianceAmount.toLocaleString()} returned)`
-                                : ` (-PHP ${Math.abs(variance.varianceAmount).toLocaleString()} over)`}
-                            </span>
-                          )}
-                          {transaction.receiptHash && (
-                            <span
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-mono text-slate-600"
-                              title={`Tamper-Evident Receipt Fingerprint: ${transaction.receiptHash}`}
-                            >
-                              SHA-256: {transaction.receiptHash.slice(0, 14)}…
-                            </span>
-                          )}
-                        </div>
+                          <>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              {transaction.receiptNumber && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-[#D5CFC1] bg-[#FAF8F5] px-2 py-0.5 text-[10px] font-mono font-bold text-[#1B4332]">
+                                  <Receipt className="h-3 w-3 text-emerald-700" />
+                                  OR #: {transaction.receiptNumber}
+                                </span>
+                              )}
+                              {variance.hasVariance && (
+                                <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono font-bold ${variance.varianceAmount > 0
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : 'border-amber-200 bg-amber-50 text-amber-900'
+                                  }`}>
+                                  Approved: PHP {variance.approvedAmount.toLocaleString()} → Actual: PHP {variance.liquidatedAmount.toLocaleString()}
+                                  {variance.varianceAmount > 0
+                                    ? ` (+PHP ${variance.varianceAmount.toLocaleString()} returned)`
+                                    : ` (-PHP ${Math.abs(variance.varianceAmount).toLocaleString()} over)`}
+                                </span>
+                              )}
+                              {transaction.receiptHash && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-mono text-slate-600"
+                                  title={`Tamper-Evident Receipt Fingerprint: ${transaction.receiptHash}`}
+                                >
+                                  SHA-256: {transaction.receiptHash.slice(0, 14)}…
+                                </span>
+                              )}
+                            </div>
 
-                        {receiptUrls.length > 0 && (
-                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                            {receiptUrls.map((url, idx) => (
-                              <button
-                                key={`${transaction.id}-aud-receipt-${idx}`}
-                                type="button"
-                                onClick={() => setPreviewReceiptUrl(url)}
-                                className="group relative h-12 w-12 overflow-hidden rounded-lg border border-emerald-300 bg-white shadow-xs hover:ring-2 hover:ring-emerald-600 cursor-pointer"
-                                title={`Click to inspect Official Receipt photo #${idx + 1}`}
-                              >
-                                <img src={url} alt={`Receipt ${idx + 1}`} className="h-full w-full object-cover" />
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        </>
+                            {receiptUrls.length > 0 && (
+                              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                {receiptUrls.map((url, idx) => (
+                                  <button
+                                    key={`${transaction.id}-aud-receipt-${idx}`}
+                                    type="button"
+                                    onClick={() => setPreviewReceiptUrl(url)}
+                                    className="group relative h-12 w-12 overflow-hidden rounded-lg border border-emerald-300 bg-white shadow-xs hover:ring-2 hover:ring-emerald-600 cursor-pointer"
+                                    title={`Click to inspect Official Receipt photo #${idx + 1}`}
+                                  >
+                                    <img src={url} alt={`Receipt ${idx + 1}`} className="h-full w-full object-cover" />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
                         )}
 
                         {transaction.auditedStatus !== 'Unaudited' && (
@@ -1309,15 +1305,15 @@ export default function AuditorView({
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {transaction.type === 'expense' && (
-                        <button
-                          type="button"
-                          onClick={() => printAuditVoucher(transaction)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#D5CFC1] bg-[#FAF8F5] px-2.5 py-1 text-[11px] font-bold text-[#1B4332] hover:bg-[#EAF4EE] cursor-pointer"
-                          title="Print Liquidation & Receipt Audit Voucher Sheet"
-                        >
-                          <Printer className="h-3 w-3" />
-                          <span>Voucher</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => printAuditVoucher(transaction)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#D5CFC1] bg-[#FAF8F5] px-2.5 py-1 text-[11px] font-bold text-[#1B4332] hover:bg-[#EAF4EE] cursor-pointer"
+                            title="Print Liquidation & Receipt Audit Voucher Sheet"
+                          >
+                            <Printer className="h-3 w-3" />
+                            <span>Voucher</span>
+                          </button>
                         )}
                         {transaction.auditedStatus === 'Unaudited' ? (
                           <>
@@ -1521,154 +1517,154 @@ export default function AuditorView({
             </div>
             <form onSubmit={submitAudit} className="space-y-4 p-5">
               {selectedTransaction.type === 'expense' ? (
-              <>
-              {(() => {
-                const cd = getLiquidationCountdown(selectedTransaction);
-                const approvedAmt = Number(selectedTransaction.approvedAmount ?? selectedTransaction.amount) || 0;
-                const parsedActual = Number(auditLiquidatedAmount);
-                const actualAmt = Number.isFinite(parsedActual) && parsedActual > 0 ? parsedActual : approvedAmt;
-                const varianceAmt = Math.round((approvedAmt - actualAmt) * 100) / 100;
-                return (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div className="rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] p-3">
-                      <p className="text-[10px] font-bold uppercase text-[#4A5F57]">Approved / Logged Budget</p>
-                      <p className="text-base font-black text-[#1B4332] font-mono">
-                        PHP {approvedAmt.toLocaleString()}
-                      </p>
-                      <p className="text-[10px] text-[#4A5F57] truncate">{selectedTransaction.fundSource}</p>
-                    </div>
-                    <div className="rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] p-3">
-                      <p className="text-[10px] font-bold uppercase text-[#4A5F57]">20-Day Liquidation Timer</p>
-                      <p className={`text-xs font-black mt-0.5 ${cd.isOverdue ? 'text-rose-800' : cd.isWarning ? 'text-amber-800' : 'text-emerald-800'
-                        }`}>
-                        {cd.label}
-                      </p>
-                      <p className="text-[10px] text-[#4A5F57] font-mono">Deadline: {cd.deadline}</p>
-                    </div>
-                    <div className={`rounded-xl border p-3 ${varianceAmt > 0
-                      ? 'border-emerald-200 bg-emerald-50'
-                      : varianceAmt < 0
-                        ? 'border-amber-200 bg-amber-50'
-                        : 'border-[#D5CFC1] bg-[#FAF8F5]'
-                      }`}>
-                      <p className="text-[10px] font-bold uppercase text-[#4A5F57]">Actual vs. Budget Variance</p>
-                      <p className={`text-sm font-black font-mono ${varianceAmt > 0 ? 'text-emerald-800' : varianceAmt < 0 ? 'text-amber-900' : 'text-[#1B4332]'
-                        }`}>
-                        {varianceAmt > 0
-                          ? `+PHP ${varianceAmt.toLocaleString()} returned`
+                <>
+                  {(() => {
+                    const cd = getLiquidationCountdown(selectedTransaction);
+                    const approvedAmt = Number(selectedTransaction.approvedAmount ?? selectedTransaction.amount) || 0;
+                    const parsedActual = Number(auditLiquidatedAmount);
+                    const actualAmt = Number.isFinite(parsedActual) && parsedActual > 0 ? parsedActual : approvedAmt;
+                    const varianceAmt = Math.round((approvedAmt - actualAmt) * 100) / 100;
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] p-3">
+                          <p className="text-[10px] font-bold uppercase text-[#4A5F57]">Approved / Logged Budget</p>
+                          <p className="text-base font-black text-[#1B4332] font-mono">
+                            PHP {approvedAmt.toLocaleString()}
+                          </p>
+                          <p className="text-[10px] text-[#4A5F57] truncate">{selectedTransaction.fundSource}</p>
+                        </div>
+                        <div className="rounded-xl border border-[#D5CFC1] bg-[#FAF8F5] p-3">
+                          <p className="text-[10px] font-bold uppercase text-[#4A5F57]">20-Day Liquidation Timer</p>
+                          <p className={`text-xs font-black mt-0.5 ${cd.isOverdue ? 'text-rose-800' : cd.isWarning ? 'text-amber-800' : 'text-emerald-800'
+                            }`}>
+                            {cd.label}
+                          </p>
+                          <p className="text-[10px] text-[#4A5F57] font-mono">Deadline: {cd.deadline}</p>
+                        </div>
+                        <div className={`rounded-xl border p-3 ${varianceAmt > 0
+                          ? 'border-emerald-200 bg-emerald-50'
                           : varianceAmt < 0
-                            ? `-PHP ${Math.abs(varianceAmt).toLocaleString()} over`
-                            : 'PHP 0 (Exact)'}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Receipt Number & Actual Liquidated Amount */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-xs font-bold uppercase text-[#4A5F57]">
-                  Official Receipt / Invoice No.
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={auditReceiptNumber}
-                    onChange={event => setAuditReceiptNumber(event.target.value)}
-                    placeholder="e.g., OR-2026-00412"
-                    className="mt-1 block w-full rounded-xl border border-bafa-neutral-300 bg-white px-3.5 py-2 text-sm font-mono text-[#1B4332] focus:border-emerald-600 focus:outline-none"
-                  />
-                </label>
-                <label className="block text-xs font-bold uppercase text-[#4A5F57]">
-                  Verified Receipt Amount (PHP)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    required
-                    value={auditLiquidatedAmount}
-                    onChange={event => setAuditLiquidatedAmount(event.target.value)}
-                    className="mt-1 block w-full rounded-xl border border-bafa-neutral-300 bg-white px-3.5 py-2 text-sm font-mono font-bold text-[#1B4332] focus:border-emerald-600 focus:outline-none"
-                  />
-                </label>
-              </div>
-
-              {/* Official Receipt Photo Gallery & Phone Camera Capture */}
-              <div className="rounded-2xl border border-[#D5CFC1] bg-[#FAF8F5] p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
-                      <Receipt className="h-4 w-4 text-emerald-700" />
-                      Official Receipt Photo Verification ({auditReceiptUrls.length} attached)
-                    </span>
-                    <p className="text-[11px] text-[#4A5F57]">
-                      Inspect the Treasurer&apos;s uploaded receipt or snap/attach a receipt photo directly from your phone camera.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#143326] cursor-pointer">
-                      <Camera className="h-3.5 w-3.5" />
-                      <span>{auditReceiptBusy ? 'Processing...' : 'Use Phone Camera'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        disabled={auditReceiptBusy}
-                        onChange={e => {
-                          void handleUploadAuditReceipts(e.target.files);
-                          e.currentTarget.value = '';
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332] bg-white px-3 py-1.5 text-xs font-bold text-[#1B4332] hover:bg-[#EAF4EE] cursor-pointer">
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>Upload Receipt</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        disabled={auditReceiptBusy}
-                        onChange={e => {
-                          void handleUploadAuditReceipts(e.target.files);
-                          e.currentTarget.value = '';
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                {auditReceiptUrls.length > 0 ? (
-                  <div className="flex flex-wrap gap-2.5 pt-1">
-                    {auditReceiptUrls.map((url, idx) => (
-                      <div
-                        key={`modal-audit-receipt-${idx}`}
-                        className="relative h-20 w-20 overflow-hidden rounded-xl border border-emerald-300 bg-white shadow-xs"
-                      >
-                        <img
-                          src={url}
-                          alt={`Official Receipt ${idx + 1}`}
-                          onClick={() => setPreviewReceiptUrl(url)}
-                          className="h-full w-full object-cover cursor-zoom-in"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setAuditReceiptUrls(prev => prev.filter((_, i) => i !== idx))}
-                          className="absolute right-1 top-1 rounded-full bg-rose-700 p-0.5 text-white shadow hover:bg-rose-800 cursor-pointer"
-                          title="Remove receipt image"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                            ? 'border-amber-200 bg-amber-50'
+                            : 'border-[#D5CFC1] bg-[#FAF8F5]'
+                          }`}>
+                          <p className="text-[10px] font-bold uppercase text-[#4A5F57]">Actual vs. Budget Variance</p>
+                          <p className={`text-sm font-black font-mono ${varianceAmt > 0 ? 'text-emerald-800' : varianceAmt < 0 ? 'text-amber-900' : 'text-[#1B4332]'
+                            }`}>
+                            {varianceAmt > 0
+                              ? `+PHP ${varianceAmt.toLocaleString()} returned`
+                              : varianceAmt < 0
+                                ? `-PHP ${Math.abs(varianceAmt).toLocaleString()} over`
+                                : 'PHP 0 (Exact)'}
+                          </p>
+                        </div>
                       </div>
-                    ))}
+                    );
+                  })()}
+
+                  {/* Receipt Number & Actual Liquidated Amount */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-xs font-bold uppercase text-[#4A5F57]">
+                      Official Receipt / Invoice No.
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={auditReceiptNumber}
+                        onChange={event => setAuditReceiptNumber(event.target.value)}
+                        placeholder="e.g., OR-2026-00412"
+                        className="mt-1 block w-full rounded-xl border border-bafa-neutral-300 bg-white px-3.5 py-2 text-sm font-mono text-[#1B4332] focus:border-emerald-600 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs font-bold uppercase text-[#4A5F57]">
+                      Verified Receipt Amount (PHP)
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        required
+                        value={auditLiquidatedAmount}
+                        onChange={event => setAuditLiquidatedAmount(event.target.value)}
+                        className="mt-1 block w-full rounded-xl border border-bafa-neutral-300 bg-white px-3.5 py-2 text-sm font-mono font-bold text-[#1B4332] focus:border-emerald-600 focus:outline-none"
+                      />
+                    </label>
                   </div>
-                ) : (
-                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
-                    No receipt photo attached yet. For expenses, a digital receipt photo is required before marking as Audited.
-                  </p>
-                )}
-              </div>
-              </>
+
+                  {/* Official Receipt Photo Gallery & Phone Camera Capture */}
+                  <div className="rounded-2xl border border-[#D5CFC1] bg-[#FAF8F5] p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-black uppercase text-[#1B4332] flex items-center gap-1.5">
+                          <Receipt className="h-4 w-4 text-emerald-700" />
+                          Official Receipt Photo Verification ({auditReceiptUrls.length} attached)
+                        </span>
+                        <p className="text-[11px] text-[#4A5F57]">
+                          Inspect the Treasurer&apos;s uploaded receipt or snap/attach a receipt photo directly from your phone camera.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <label className="inline-flex items-center gap-1.5 rounded-xl bg-[#1B4332] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#143326] cursor-pointer">
+                          <Camera className="h-3.5 w-3.5" />
+                          <span>{auditReceiptBusy ? 'Processing...' : 'Use Phone Camera'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            disabled={auditReceiptBusy}
+                            onChange={e => {
+                              void handleUploadAuditReceipts(e.target.files);
+                              e.currentTarget.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#1B4332] bg-white px-3 py-1.5 text-xs font-bold text-[#1B4332] hover:bg-[#EAF4EE] cursor-pointer">
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>Upload Receipt</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            disabled={auditReceiptBusy}
+                            onChange={e => {
+                              void handleUploadAuditReceipts(e.target.files);
+                              e.currentTarget.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {auditReceiptUrls.length > 0 ? (
+                      <div className="flex flex-wrap gap-2.5 pt-1">
+                        {auditReceiptUrls.map((url, idx) => (
+                          <div
+                            key={`modal-audit-receipt-${idx}`}
+                            className="relative h-20 w-20 overflow-hidden rounded-xl border border-emerald-300 bg-white shadow-xs"
+                          >
+                            <img
+                              src={url}
+                              alt={`Official Receipt ${idx + 1}`}
+                              onClick={() => setPreviewReceiptUrl(url)}
+                              className="h-full w-full object-cover cursor-zoom-in"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setAuditReceiptUrls(prev => prev.filter((_, i) => i !== idx))}
+                              className="absolute right-1 top-1 rounded-full bg-rose-700 p-0.5 text-white shadow hover:bg-rose-800 cursor-pointer"
+                              title="Remove receipt image"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                        No receipt photo attached yet. For expenses, a digital receipt photo is required before marking as Audited.
+                      </p>
+                    )}
+                  </div>
+                </>
               ) : (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-[#163327]">
                   <p className="font-bold text-[#1B4332]">

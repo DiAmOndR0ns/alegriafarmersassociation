@@ -1,6 +1,26 @@
 import "./president-report.css";
 import { downloadHtmlAsPdf } from "../utils/pdfExport";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AFA_LOGO_SRC } from "../utils/exportHeader";
+import { ExportSectionSelector, type ExportSectionOption } from "./ExportSectionSelector";
+
+export type PresidentReportSectionId =
+  | "overview"
+  | "highlights"
+  | "governance"
+  | "plans"
+  | "officers";
+
+export const PRESIDENT_REPORT_SECTIONS: readonly ExportSectionOption<PresidentReportSectionId>[] = [
+  { id: "overview", label: "Executive Summary & KPIs" },
+  { id: "highlights", label: "Program Highlights" },
+  { id: "governance", label: "Resolutions & Delegations" },
+  { id: "plans", label: "Plans & Programs" },
+  { id: "officers", label: "Officers Directory" },
+];
+
+export const ALL_PRESIDENT_REPORT_SECTIONS: readonly PresidentReportSectionId[] =
+  PRESIDENT_REPORT_SECTIONS.map((s) => s.id);
 
 import type {
   User,
@@ -151,10 +171,11 @@ function dedupeStrings(items: string[]): string[] {
 /* ---------- Page shell: letterhead + title + 3-signatory block on every page ---------- */
 function Page({ d, title, children }: { d: ReportData; title?: string; children: React.ReactNode }) {
   const { org } = d;
+  const logoSrc = org.logoSrc || AFA_LOGO_SRC;
   return (
     <section className="pr-page">
       <header className="pr-head">
-        {org.logoSrc && <img className="pr-logo" src={org.logoSrc} alt={`${org.name} logo`} />}
+        <img className="pr-logo" src={logoSrc} alt={`${org.name} logo`} />
         <div className="pr-gov">
           Republic of the Philippines<br />
           Province of {org.province}<br />
@@ -382,16 +403,24 @@ function Officers({ d }: { d: ReportData }) {
 export default function PresidentReport({
   data,
   hideToolbar = false,
+  includedSections,
 }: {
   data: ReportData;
   hideToolbar?: boolean;
+  includedSections?: readonly PresidentReportSectionId[];
 }) {
   const resolvedData = data;
   const restoreTitleRef = useRef<(() => void) | null>(null);
+  const [localSections, setLocalSections] = useState<PresidentReportSectionId[]>(() => [
+    ...ALL_PRESIDENT_REPORT_SECTIONS,
+  ]);
+  const activeSections =
+    includedSections && includedSections.length > 0 ? includedSections : localSections;
+  const hasSection = (id: PresidentReportSectionId) => activeSections.includes(id);
 
   const exportPdf = () => {
     downloadHtmlAsPdf(
-      buildPresidentReportPrintHtml(resolvedData),
+      buildPresidentReportPrintHtml(resolvedData, activeSections),
       `${resolvedData.org.abbr}-Executive-Report-${resolvedData.year}`,
       { orientation: "portrait", title: `President's Executive Report (${resolvedData.year})` }
     );
@@ -419,26 +448,44 @@ export default function PresidentReport({
   return (
     <div className="pr-root">
       {!hideToolbar && (
-        <div className="pr-toolbar no-print">
-          <button type="button" onClick={exportPdf}>Export PDF</button>
-          <button type="button" onClick={printReport}>Print</button>
+        <div className="no-print" style={{ maxWidth: "210mm", margin: "0 auto 12px" }}>
+          <div className="pr-toolbar" style={{ marginBottom: "8px" }}>
+            <button type="button" onClick={exportPdf}>Export PDF</button>
+            <button type="button" onClick={printReport}>Print</button>
+          </div>
+          {!includedSections && (
+            <ExportSectionSelector
+              title="Choose Executive Report Pages to Print"
+              options={PRESIDENT_REPORT_SECTIONS}
+              selected={activeSections}
+              onChange={setLocalSections}
+              compact
+            />
+          )}
         </div>
       )}
-      <ExecutiveOverview d={resolvedData} />
-      <Highlights d={resolvedData} />
-      <GovernanceRecord d={resolvedData} />
-      <Plans d={resolvedData} />
-      <Officers d={resolvedData} />
+      {hasSection("overview") && <ExecutiveOverview d={resolvedData} />}
+      {hasSection("highlights") && <Highlights d={resolvedData} />}
+      {hasSection("governance") && <GovernanceRecord d={resolvedData} />}
+      {hasSection("plans") && <Plans d={resolvedData} />}
+      {hasSection("officers") && <Officers d={resolvedData} />}
     </div>
   );
 }
 
 /* ---------- Printable Standalone HTML (Single Source of Truth for Modal Print) ---------- */
-export function buildPresidentReportPrintHtml(d: ReportData): string {
+export function buildPresidentReportPrintHtml(
+  d: ReportData,
+  includedSections?: readonly PresidentReportSectionId[]
+): string {
   const s = d.summary;
-  const logoImg = d.org.logoSrc
-    ? `<img class="pr-logo" src="${escapeHtml(d.org.logoSrc)}" alt="${escapeHtml(d.org.name)} logo" />`
-    : "";
+  const activeSections =
+    includedSections && includedSections.length > 0
+      ? includedSections
+      : ALL_PRESIDENT_REPORT_SECTIONS;
+  const hasSection = (id: PresidentReportSectionId) => activeSections.includes(id);
+  const logoSrc = d.org.logoSrc || AFA_LOGO_SRC;
+  const logoImg = `<img class="pr-logo" src="${escapeHtml(logoSrc)}" alt="${escapeHtml(d.org.name)} logo" />`;
 
   const wrapPage = (title: string, bodyHtml: string) => `
     <section class="pr-page">
@@ -626,11 +673,11 @@ export function buildPresidentReportPrintHtml(d: ReportData): string {
     </style>
   </head>
   <body>
-    ${wrapPage(`President's Executive Summary & State of the Association (${d.year})`, overviewBody)}
-    ${wrapPage(`Highlights of Programs and Activities in ${d.year}`, highlightsBody)}
-    ${wrapPage(`Approved Resolutions & Executive Delegations (${d.year})`, governanceBody)}
-    ${wrapPage(`Plans and Programs for ${d.year + 1}`, plansBody)}
-    ${wrapPage("List of Officers with Contact Information", officersBody)}
+    ${hasSection("overview") ? wrapPage(`President's Executive Summary & State of the Association (${d.year})`, overviewBody) : ""}
+    ${hasSection("highlights") ? wrapPage(`Highlights of Programs and Activities in ${d.year}`, highlightsBody) : ""}
+    ${hasSection("governance") ? wrapPage(`Approved Resolutions & Executive Delegations (${d.year})`, governanceBody) : ""}
+    ${hasSection("plans") ? wrapPage(`Plans and Programs for ${d.year + 1}`, plansBody) : ""}
+    ${hasSection("officers") ? wrapPage("List of Officers with Contact Information", officersBody) : ""}
   </body>
 </html>`;
 }

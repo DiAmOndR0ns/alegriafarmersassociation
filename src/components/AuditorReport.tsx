@@ -1,6 +1,28 @@
 import "./president-report.css";
 import { downloadHtmlAsPdf } from "../utils/pdfExport";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { AFA_LOGO_SRC } from "../utils/exportHeader";
+import { ExportSectionSelector, type ExportSectionOption } from "./ExportSectionSelector";
+
+export type AuditorReportSectionId =
+  | "opinion_coverage"
+  | "fund_compliance"
+  | "exceptions"
+  | "igp_audit"
+  | "inventory"
+  | "remarks";
+
+export const AUDITOR_REPORT_SECTIONS: readonly ExportSectionOption<AuditorReportSectionId>[] = [
+  { id: "opinion_coverage", label: "I. Audit Finding & Coverage" },
+  { id: "fund_compliance", label: "II. Fund Source Compliance" },
+  { id: "exceptions", label: "III. Flagged & Unaudited Queue" },
+  { id: "igp_audit", label: "IV. IGP Harvest & Livestock Audit" },
+  { id: "inventory", label: "V. Property & Custodial Inventory" },
+  { id: "remarks", label: "VI. Auditor Remarks" },
+];
+
+export const ALL_AUDITOR_REPORT_SECTIONS: readonly AuditorReportSectionId[] =
+  AUDITOR_REPORT_SECTIONS.map((s) => s.id);
 
 import type {
   User,
@@ -388,7 +410,7 @@ export function buildAuditorReportData(params: {
       province: "Cebu",
       municipality: "Tuburan",
       barangay: "Alegria",
-      logoSrc: "/images/afa-logo.png",
+      logoSrc: AFA_LOGO_SRC,
     },
     opinion,
     coverage: {
@@ -438,8 +460,16 @@ export function buildAuditorReportData(params: {
   };
 }
 
-export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
+export function buildAuditorReportPrintHtml(
+  data: AuditorReportData,
+  includedSections?: readonly AuditorReportSectionId[]
+): string {
   const { org, opinion, coverage, fundCompliance, flaggedTransactions, unauditedTransactions, harvestAudit, livestockSnapshot, inventorySummary, inventoryRows } = data;
+  const activeSections =
+    includedSections && includedSections.length > 0
+      ? includedSections
+      : ALL_AUDITOR_REPORT_SECTIONS;
+  const hasSection = (id: AuditorReportSectionId) => activeSections.includes(id);
   const opinionColor =
     opinion.code === "unqualified"
       ? "#166534"
@@ -493,7 +523,7 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
 </head>
 <body>
   <header class="letterhead">
-    <img src="${escapeHtml(org.logoSrc || "/images/afa-logo.png")}" alt="AFA Seal" onerror="this.style.visibility='hidden'" />
+    <img src="${escapeHtml(org.logoSrc || AFA_LOGO_SRC)}" alt="AFA Seal" onerror="this.style.visibility='hidden'" />
     <div>
       <div class="gov">
         Republic of the Philippines<br/>
@@ -509,6 +539,7 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
   <div class="report-title">Auditor's Oversight &amp; Custodial Inspection Report</div>
   <p class="report-sub">Fiscal Year ${data.year} · Report Date: ${escapeHtml(data.generatedDate)} · Independent Verification &amp; Property Custody</p>
 
+  ${hasSection("opinion_coverage") ? `
   <div class="opinion-box">
     <div class="opinion-label">Audit Finding: ${escapeHtml(opinion.label)}</div>
     <div class="opinion-summary">${escapeHtml(opinion.summary)}</div>
@@ -527,7 +558,9 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       <tr><td>Audit Coverage Rate</td><td class="num"><strong>${escapeHtml(coverage.coverageRate)}%</strong></td><td class="num">—</td><td>President Sign-Off on Audited: ${coverage.presidentApprovedCount} Approved · ${coverage.presidentPendingCount} Pending · ${coverage.presidentReturnedCount} Returned</td></tr>
     </tbody>
   </table>
+  ` : ""}
 
+  ${hasSection("fund_compliance") ? `
   <h2>II. Fund Source Compliance Audit</h2>
   <table>
     <thead>
@@ -546,7 +579,9 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       `).join("") : `<tr><td colspan="6" class="muted">No registered fund accounts found.</td></tr>`}
     </tbody>
   </table>
+  ` : ""}
 
+  ${hasSection("exceptions") ? `
   <h2>III. Flagged Discrepancies &amp; Unaudited Backlog</h2>
   <p class="muted" style="margin:2px 0 6px;"><strong>A. Flagged Transactions Requiring Action (${flaggedTransactions.length})</strong></p>
   <table>
@@ -585,7 +620,9 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       `).join("") : `<tr><td colspan="6" style="color:#166534;font-weight:700;">Zero unaudited backlog — 100% of ledger entries have been reviewed.</td></tr>`}
     </tbody>
   </table>
+  ` : ""}
 
+  ${hasSection("igp_audit") ? `
   <h2>IV. IGP Harvest &amp; Livestock Verification Audit</h2>
   ${harvestAudit.hasHarvestRecords ? `
   <p class="muted" style="margin:2px 0 6px;"><strong>A. Egg Harvest Verification Summary</strong></p>
@@ -620,7 +657,9 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       `).join("") : `<tr><td colspan="3" class="muted">No active livestock headcounts recorded.</td></tr>`}
     </tbody>
   </table>
+  ` : ""}
 
+  ${hasSection("inventory") ? `
   <h2>V. Association Property &amp; Custodial Inventory Registry (Auditor's Custody)</h2>
   <table>
     <thead>
@@ -680,8 +719,9 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
       `).join("") : `<tr><td colspan="9" class="muted">No usable assets or supplies recorded.</td></tr>`}
     </tbody>
   </table>
+  ` : ""}
 
-  ${data.customRemarks ? `
+  ${hasSection("remarks") && data.customRemarks ? `
   <h2>VI. Auditor's Recommendations &amp; Remarks</h2>
   <p>${escapeHtml(data.customRemarks).replace(/\n/g, "<br/>")}</p>
   ` : ""}
@@ -714,15 +754,23 @@ export function buildAuditorReportPrintHtml(data: AuditorReportData): string {
 export default function AuditorReport({
   data,
   hideToolbar = false,
+  includedSections,
 }: {
   data: AuditorReportData;
   hideToolbar?: boolean;
+  includedSections?: readonly AuditorReportSectionId[];
 }) {
   const restoreTitleRef = useRef<(() => void) | null>(null);
+  const [localSections, setLocalSections] = useState<AuditorReportSectionId[]>(() => [
+    ...ALL_AUDITOR_REPORT_SECTIONS,
+  ]);
+  const activeSections =
+    includedSections && includedSections.length > 0 ? includedSections : localSections;
+  const hasSection = (id: AuditorReportSectionId) => activeSections.includes(id);
 
   const exportPdf = () => {
     downloadHtmlAsPdf(
-      buildAuditorReportPrintHtml(data),
+      buildAuditorReportPrintHtml(data, activeSections),
       `AFA-Auditor-Report-${data.year}`,
       { orientation: "portrait", title: `Auditor's Oversight & Custodial Report (${data.year})` }
     );
@@ -757,21 +805,32 @@ export default function AuditorReport({
   return (
     <div className="pr-root">
       {!hideToolbar && (
-        <div className="pr-toolbar no-print">
-          <span>Auditor&apos;s Official Oversight &amp; Custodial Report · {data.year}</span>
-          <button type="button" onClick={exportPdf} className="pr-btn">
-            Export PDF
-          </button>
-          <button type="button" onClick={printReport} className="pr-btn">
-            Print
-          </button>
+        <div className="no-print" style={{ maxWidth: "210mm", margin: "0 auto 12px" }}>
+          <div className="pr-toolbar" style={{ marginBottom: "8px" }}>
+            <span>Auditor&apos;s Official Oversight &amp; Custodial Report · {data.year}</span>
+            <button type="button" onClick={exportPdf} className="pr-btn">
+              Export PDF
+            </button>
+            <button type="button" onClick={printReport} className="pr-btn">
+              Print
+            </button>
+          </div>
+          {!includedSections && (
+            <ExportSectionSelector
+              title="Choose Audit Sections to Print"
+              options={AUDITOR_REPORT_SECTIONS}
+              selected={activeSections}
+              onChange={setLocalSections}
+              compact
+            />
+          )}
         </div>
       )}
 
       <article className="pr-page">
         <header className="pr-letterhead">
           <img
-            src={org.logoSrc || "/images/afa-logo.png"}
+            src={org.logoSrc || AFA_LOGO_SRC}
             alt="AFA Seal"
             className="pr-logo"
             onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = "hidden"; }}
@@ -791,63 +850,68 @@ export default function AuditorReport({
           Fiscal Year {data.year} · Generated {data.generatedDate}
         </p>
 
-        <div className={`rounded-lg border-2 p-3 mb-4 text-left ${opinionBadgeClass}`}>
-          <div className="text-xs font-extrabold uppercase tracking-wide">
-            Audit Finding: {opinion.label}
-          </div>
-          <p className="text-xs mt-1 leading-relaxed">{opinion.summary}</p>
-        </div>
+        {hasSection("opinion_coverage") && (
+          <>
+            <div className={`rounded-lg border-2 p-3 mb-4 text-left ${opinionBadgeClass}`}>
+              <div className="text-xs font-extrabold uppercase tracking-wide">
+                Audit Finding: {opinion.label}
+              </div>
+              <p className="text-xs mt-1 leading-relaxed">{opinion.summary}</p>
+            </div>
 
-        <section className="pr-section">
-          <h2>I. Audit Verification Coverage Summary</h2>
-          <table className="pr-table">
-            <thead>
-              <tr>
-                <th>Audit Metric</th>
-                <th className="text-right">Count</th>
-                <th className="text-right">Total Value</th>
-                <th>Verification Standard</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Total Transactions Examined</td>
-                <td className="text-right font-bold">{coverage.totalTransactions}</td>
-                <td className="text-right font-bold">
-                  {peso(coverage.auditedVolume + coverage.flaggedVolume + coverage.unauditedVolume)}
-                </td>
-                <td>DOLE Reg. #{org.doleRegNo} Internal Audit Scope</td>
-              </tr>
-              <tr>
-                <td>Verified &amp; Audited OK</td>
-                <td className="text-right font-bold text-emerald-800">{coverage.auditedCount}</td>
-                <td className="text-right">{peso(coverage.auditedVolume)}</td>
-                <td>Supported by official receipts &amp; vouchers</td>
-              </tr>
-              <tr>
-                <td>Flagged Discrepancies</td>
-                <td className="text-right font-bold text-rose-700">{coverage.flaggedCount}</td>
-                <td className="text-right">{peso(coverage.flaggedVolume)}</td>
-                <td>Requires receipt / officer clarification</td>
-              </tr>
-              <tr>
-                <td>Pending Unaudited Backlog</td>
-                <td className="text-right font-bold text-amber-800">{coverage.unauditedCount}</td>
-                <td className="text-right">{peso(coverage.unauditedVolume)}</td>
-                <td>Queued for examination</td>
-              </tr>
-              <tr>
-                <td>Audit Coverage Rate</td>
-                <td className="text-right font-bold">{coverage.coverageRate}%</td>
-                <td className="text-right">—</td>
-                <td>
-                  President Sign-Off: {coverage.presidentApprovedCount} Approved · {coverage.presidentPendingCount} Pending · {coverage.presidentReturnedCount} Returned
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
+            <section className="pr-section">
+              <h2>I. Audit Verification Coverage Summary</h2>
+              <table className="pr-table">
+                <thead>
+                  <tr>
+                    <th>Audit Metric</th>
+                    <th className="text-right">Count</th>
+                    <th className="text-right">Total Value</th>
+                    <th>Verification Standard</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Total Transactions Examined</td>
+                    <td className="text-right font-bold">{coverage.totalTransactions}</td>
+                    <td className="text-right font-bold">
+                      {peso(coverage.auditedVolume + coverage.flaggedVolume + coverage.unauditedVolume)}
+                    </td>
+                    <td>DOLE Reg. #{org.doleRegNo} Internal Audit Scope</td>
+                  </tr>
+                  <tr>
+                    <td>Verified &amp; Audited OK</td>
+                    <td className="text-right font-bold text-emerald-800">{coverage.auditedCount}</td>
+                    <td className="text-right">{peso(coverage.auditedVolume)}</td>
+                    <td>Supported by official receipts &amp; vouchers</td>
+                  </tr>
+                  <tr>
+                    <td>Flagged Discrepancies</td>
+                    <td className="text-right font-bold text-rose-700">{coverage.flaggedCount}</td>
+                    <td className="text-right">{peso(coverage.flaggedVolume)}</td>
+                    <td>Requires receipt / officer clarification</td>
+                  </tr>
+                  <tr>
+                    <td>Pending Unaudited Backlog</td>
+                    <td className="text-right font-bold text-amber-800">{coverage.unauditedCount}</td>
+                    <td className="text-right">{peso(coverage.unauditedVolume)}</td>
+                    <td>Queued for examination</td>
+                  </tr>
+                  <tr>
+                    <td>Audit Coverage Rate</td>
+                    <td className="text-right font-bold">{coverage.coverageRate}%</td>
+                    <td className="text-right">—</td>
+                    <td>
+                      President Sign-Off: {coverage.presidentApprovedCount} Approved · {coverage.presidentPendingCount} Pending · {coverage.presidentReturnedCount} Returned
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+          </>
+        )}
 
+        {hasSection("fund_compliance") && (
         <section className="pr-section">
           <h2>II. Fund Source Compliance Audit</h2>
           <table className="pr-table">
@@ -889,7 +953,9 @@ export default function AuditorReport({
             </tbody>
           </table>
         </section>
+        )}
 
+        {hasSection("exceptions") && (
         <section className="pr-section">
           <h2>III. Flagged Discrepancies &amp; Unaudited Backlog</h2>
           <p className="text-xs font-bold text-slate-700 mb-1">
@@ -956,7 +1022,9 @@ export default function AuditorReport({
             </tbody>
           </table>
         </section>
+        )}
 
+        {hasSection("igp_audit") && (
         <section className="pr-section">
           <h2>IV. IGP Harvest &amp; Livestock Verification Audit</h2>
           {harvestAudit.hasHarvestRecords ? (
@@ -1013,7 +1081,9 @@ export default function AuditorReport({
             </tbody>
           </table>
         </section>
+        )}
 
+        {hasSection("inventory") && (
         <section className="pr-section">
           <h2>V. Association Property &amp; Custodial Inventory Registry (Auditor&apos;s Custody)</h2>
           <table className="pr-table">
@@ -1111,8 +1181,9 @@ export default function AuditorReport({
             </tbody>
           </table>
         </section>
+        )}
 
-        {data.customRemarks && (
+        {hasSection("remarks") && data.customRemarks && (
           <section className="pr-section">
             <h2>VI. Auditor&apos;s Recommendations &amp; Remarks</h2>
             <p className="text-xs whitespace-pre-line">{data.customRemarks}</p>

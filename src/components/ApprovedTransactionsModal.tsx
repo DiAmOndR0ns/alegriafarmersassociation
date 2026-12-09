@@ -2,12 +2,20 @@
 import React, { useMemo, useState } from 'react';
 import { FinancialTransaction, AssociationActivity, Meeting } from '../types';
 import { getTransactionReceiptUrls } from '../utils/financialAudit';
-import { escapeHtml } from '../utils/htmlEscape';
+import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
+import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
+import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
 import {
   ShieldCheck, CheckCircle, X, Search,
-  ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt
+  ArrowUpRight, ArrowDownRight, Calendar, Landmark, FileText, Coins, Filter, Receipt, Printer
 } from 'lucide-react';
+
+type ApprovedLedgerSectionId = 'summary' | 'ledger';
+const APPROVED_LEDGER_SECTIONS: readonly ExportSectionOption<ApprovedLedgerSectionId>[] = [
+  { id: 'summary', label: 'Summary KPI Totals' },
+  { id: 'ledger', label: 'Detailed Transactions Table' },
+];
 
 interface ApprovedTransactionsModalProps {
   isOpen: boolean;
@@ -28,6 +36,7 @@ export default function ApprovedTransactionsModal({
   const [selectedType, setSelectedType] = useState<'ALL' | 'income' | 'expense'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+  const [exportSections, setExportSections] = useState<ApprovedLedgerSectionId[]>(['summary', 'ledger']);
 
   // Strictly only transactions verified by the Auditor AND approved by the President
   const approvedTransactions = useMemo(() => {
@@ -115,8 +124,10 @@ export default function ApprovedTransactionsModal({
   const formatPhp = (value: number) =>
     `PHP ${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  const handleExportPdf = () => {
+  const handleExportLedger = (downloadPdf = true) => {
     const yearLabel = selectedYear === 'ALL' ? 'All-Years' : selectedYear;
+    const includeSummary = exportSections.includes('summary');
+    const includeLedger = exportSections.includes('ledger');
     const rowsHtml = filteredTransactions
       .map(tx => `
         <tr>
@@ -139,9 +150,7 @@ export default function ApprovedTransactionsModal({
           <style>
             @page { size: landscape; margin: 14mm; }
             body { font-family: Arial, Helvetica, sans-serif; color: #163327; font-size: 11px; margin: 0; padding: 16px; }
-            header { text-align: center; border-bottom: 2px solid #1B4332; padding-bottom: 10px; margin-bottom: 14px; }
-            h1 { margin: 4px 0; font-size: 17px; color: #1B4332; }
-            h2 { margin: 4px 0 0; font-size: 13px; color: #2D6A4F; }
+            ${AFA_LETTERHEAD_CSS}
             .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
             .card { border: 1px solid #C8DACF; background: #F5FAF7; border-radius: 6px; padding: 8px 10px; }
             .card .lbl { font-size: 9px; text-transform: uppercase; color: #455C50; font-weight: 700; }
@@ -157,26 +166,32 @@ export default function ApprovedTransactionsModal({
           </style>
         </head>
         <body>
-          <header>
-            <div>Republic of the Philippines · Province of Cebu · Municipality of Tuburan · Barangay Alegria</div>
-            <h1>ALEGRIA FARMERS ASSOCIATION (AFA)</h1>
-            <h2>Approved Financial Transactions Ledger (Auditor &amp; President Approved · ${escapeHtml(selectedYear === 'ALL' ? 'All Years' : selectedYear)})</h2>
-          </header>
+          ${buildAfaLetterheadHtml({
+            title: 'Approved Financial Transactions Ledger',
+            subtitle: `Auditor & President Approved · ${selectedYear === 'ALL' ? 'All Years' : selectedYear}`,
+          })}
+          ${includeSummary ? `
           <div class="summary">
             <div class="card"><div class="lbl">Total Approved Income</div><div class="val inc">${escapeHtml(formatPhp(summary.totalIncome))}</div></div>
             <div class="card"><div class="lbl">Total Approved Expenses</div><div class="val exp">${escapeHtml(formatPhp(summary.totalExpense))}</div></div>
             <div class="card"><div class="lbl">Net Approved Balance (${summary.count} records)</div><div class="val">${escapeHtml(formatPhp(summary.netBalance))}</div></div>
           </div>
-          ${rowsHtml
+          ` : ''}
+          ${includeLedger ? (rowsHtml
             ? `<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Fund Source</th><th>Audited By</th><th>Approved By</th><th class="amt">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>`
-            : '<p>No dual-approved transactions match the current filters.</p>'}
+            : '<p>No dual-approved transactions match the current filters.</p>') : ''}
           <p class="foot">Generated ${escapeHtml(new Date().toLocaleString())} · Official Dual-Verified Transparency Ledger</p>
         </body>
       </html>`;
-    downloadHtmlAsPdf(html, `AFA-Approved-Financial-Ledger-${yearLabel}`, {
-      orientation: 'landscape',
-      title: `AFA Approved Financial Transactions Ledger (${selectedYear === 'ALL' ? 'All Years' : selectedYear})`,
-    });
+    const filename = `AFA-Approved-Financial-Ledger-${yearLabel}`;
+    if (downloadPdf) {
+      downloadHtmlAsPdf(html, filename, {
+        orientation: 'landscape',
+        title: `AFA Approved Financial Transactions Ledger (${selectedYear === 'ALL' ? 'All Years' : selectedYear})`,
+      });
+      return;
+    }
+    openPrintDocument(html, { waitForImages: true, documentTitle: filename });
   };
 
   return (
@@ -282,6 +297,15 @@ export default function ApprovedTransactionsModal({
               <p className="text-[11px] text-slate-500 mt-0.5">Dual-signed financial transactions</p>
             </div>
           </div>
+
+          {/* EXPORT SECTIONS PICKER */}
+          <ExportSectionSelector
+            title="Choose Ledger Sections to Print / Export"
+            options={APPROVED_LEDGER_SECTIONS}
+            selected={exportSections}
+            onChange={setExportSections}
+            compact
+          />
 
           {/* FILTER & SEARCH BAR */}
           <div className="bg-white border border-[#E2DDD2] rounded-2xl p-3.5 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
@@ -501,7 +525,15 @@ export default function ApprovedTransactionsModal({
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
-              onClick={handleExportPdf}
+              onClick={() => handleExportLedger(false)}
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#EAF4EC] text-[#1B4332] text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Print Ledger</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportLedger(true)}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-[#1B4332] bg-white hover:bg-[#EAF4EC] text-[#1B4332] text-xs font-extrabold transition-colors cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
@@ -512,7 +544,7 @@ export default function ApprovedTransactionsModal({
               onClick={onClose}
               className="flex-1 sm:flex-initial px-5 py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white text-xs font-extrabold transition-colors cursor-pointer"
             >
-              Sirad-an (Close Ledger)
+              Close Ledger
             </button>
           </div>
         </div>

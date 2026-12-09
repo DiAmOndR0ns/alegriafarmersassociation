@@ -4,9 +4,19 @@ import { resolveOfficerName } from '../utils/officers';
 import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
 import { computeIgpDividendSummary } from '../utils/igpDividends';
+import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
+import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
 import {
   Calculator, Printer, FileText, Users, Sparkles, X, AlertTriangle, Briefcase, RefreshCw
 } from 'lucide-react';
+
+type DividendPrintSectionId = 'summary' | 'handlers' | 'members' | 'signatories';
+const DIVIDEND_PRINT_SECTIONS: readonly ExportSectionOption<DividendPrintSectionId>[] = [
+  { id: 'summary', label: 'Pool Summary & 50/30/20 Formula' },
+  { id: 'handlers', label: 'Part I: 30% Handlers Payout' },
+  { id: 'members', label: 'Part II: 20% Member Dividends' },
+  { id: 'signatories', label: 'Signatory Footer' },
+];
 
 interface AttendanceDividendCalculatorModalProps {
   isOpen: boolean;
@@ -36,6 +46,9 @@ export default function AttendanceDividendCalculatorModal({
 }: AttendanceDividendCalculatorModalProps) {
   const [selectedProduce, setSelectedProduce] = useState<string>('all');
   const [allowAbsenceThreshold, setAllowAbsenceThreshold] = useState<number>(1); // Minimum required attended meetings
+  const [printSections, setPrintSections] = useState<DividendPrintSectionId[]>([
+    'summary', 'handlers', 'members', 'signatories',
+  ]);
 
   const dividendYear = membershipYear ?? new Date().getFullYear();
 
@@ -116,6 +129,11 @@ export default function AttendanceDividendCalculatorModal({
           </div>
         `;
 
+    const includeSummary = printSections.includes('summary');
+    const includeHandlers = printSections.includes('handlers');
+    const includeMembers = printSections.includes('members');
+    const includeSignatories = printSections.includes('signatories');
+
     const html = `
       <!DOCTYPE html>
       <html>
@@ -124,9 +142,7 @@ export default function AttendanceDividendCalculatorModal({
           <style>
             @page { size: landscape; margin: 15mm; }
             body { font-family: 'Inter', system-ui, sans-serif; color: #111; line-height: 1.4; padding: 10px; margin: 0; font-size: 11px; }
-            .header { text-align: center; border-bottom: 2px solid #1B4332; padding-bottom: 12px; margin-bottom: 15px; }
-            .header h2 { margin: 0; color: #1B4332; font-size: 16px; text-transform: uppercase; font-weight: 900; }
-            .header p { margin: 3px 0 0; font-size: 10px; color: #555; }
+            ${AFA_LETTERHEAD_CSS}
             .summary-box { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; background: #FAF8F5; border: 1px solid #D5CFC1; padding: 10px; border-radius: 6px; margin-bottom: 15px; }
             .summary-item h5 { margin: 0; font-size: 8px; text-transform: uppercase; color: #666; }
             .summary-item p { margin: 3px 0 0; font-size: 13px; font-weight: 900; color: #1B4332; font-family: monospace; }
@@ -143,12 +159,12 @@ export default function AttendanceDividendCalculatorModal({
           </style>
         </head>
         <body>
-          <div class="header">
-            <h2>Alegria Farmers Association (AFA)</h2>
-            <p>Tuburan, Cebu Province • DOLE Registered Rural Workers Association • RSBSA Accredited</p>
-            <p style="font-weight:bold; color:#1B4332; margin-top:4px;">OFFICIAL IGP NET INCOME & DECEMBER DIVIDEND PAYROLL (${escapeHtml(scopeLabel.toUpperCase())})</p>
-          </div>
+          ${buildAfaLetterheadHtml({
+            title: `Official IGP Net Income & December Dividend Payroll (${scopeLabel})`,
+            subtitle: `Fiscal Year ${dividendYear} • 50% Rolling Capital • 30% Handlers Cut • 20% Member Dividends`,
+          })}
 
+          ${includeSummary ? `
           <div class="summary-box">
             <div class="summary-item">
               <h5>Total Gross Sales</h5>
@@ -174,9 +190,11 @@ export default function AttendanceDividendCalculatorModal({
             <strong>30% Project Handlers Cut</strong> (PHP ${handlersSharePool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} split equally among each project's active handlers) |
             <strong>20% December Member Dividend Pool</strong> (PHP ${memberDecemberPool.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} distributed attendance-weighted every December).
           </div>
+          ` : ''}
 
-          ${handlersSectionHtml}
+          ${includeHandlers ? handlersSectionHtml : ''}
 
+          ${includeMembers ? `
           <h3 style="color:#1B4332; font-size:12px; text-transform:uppercase; margin:16px 0 6px;">
             Part II — 20% December Member Dividend Payroll (Attendance-Weighted)
           </h3>
@@ -210,7 +228,9 @@ export default function AttendanceDividendCalculatorModal({
               `).join('')}
             </tbody>
           </table>
+          ` : ''}
 
+          ${includeSignatories ? `
           <div class="signatures">
             <div>
               <div class="sign-line">${escapeHtml(resolveOfficerName(users, 'Treasurer').toUpperCase())}<br/><span style="font-size:9px; font-weight:normal;">Treasurer, AFA</span></div>
@@ -222,6 +242,7 @@ export default function AttendanceDividendCalculatorModal({
               <div class="sign-line">${escapeHtml(resolveOfficerName(users, 'President').toUpperCase())}<br/><span style="font-size:9px; font-weight:normal;">President, AFA</span></div>
             </div>
           </div>
+          ` : ''}
         </body>
       </html>
     `;
@@ -233,7 +254,7 @@ export default function AttendanceDividendCalculatorModal({
       });
       return;
     }
-    openPrintDocument(html, { documentTitle: filename });
+    openPrintDocument(html, { waitForImages: true, documentTitle: filename });
   };
 
   return (
@@ -294,6 +315,15 @@ export default function AttendanceDividendCalculatorModal({
               )}
             </div>
           </div>
+
+          {/* PRINT / EXPORT SECTIONS PICKER */}
+          <ExportSectionSelector
+            title="Choose Payroll Sections to Print / Export"
+            options={DIVIDEND_PRINT_SECTIONS}
+            selected={printSections}
+            onChange={setPrintSections}
+            compact
+          />
 
           {/* TOP SUMMARY CARDS */}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">

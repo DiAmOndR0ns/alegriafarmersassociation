@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { Member, User, OfficerRole, MembershipPayment } from '../types';
-import { resolveOfficerName } from '../utils/officers';
+import { resolveOfficerName, OFFICER_ROLES, OFFICER_ROLE_LABELS } from '../utils/officers';
 import { downloadBlobFile } from '../utils/htmlEscape';
 import { downloadElementAsPdf } from '../utils/pdfExport';
+import { AFA_LOGO_SRC } from '../utils/exportHeader';
 import { getDerivedMemberStatus } from '../utils/membership';
-import { Printer, Download, Copy, X, Settings, Check, FileText, Sprout, Landmark, Users, Calendar, MapPin } from 'lucide-react';
+import { Printer, Download, Copy, X, Settings, Check, FileText, Users, Calendar, MapPin } from 'lucide-react';
 
 interface PrintAttendanceModalProps {
   isOpen: boolean;
@@ -33,10 +34,11 @@ export default function PrintAttendanceModal({
   const [meetingVenue, setMeetingVenue] = useState('Alegria Multi-Purpose Center');
   // Presiding officer defaults to the President ACTUALLY delegated in the system.
   const [presidingOfficer, setPresidingOfficer] = useState(`${resolveOfficerName(users, 'President' as OfficerRole)} (President)`);
-  const [sheetType, setSheetType] = useState<'blank' | 'prepopulated'>('blank');
+  const [sheetType, setSheetType] = useState<'blank' | 'members' | 'officers' | 'both'>('blank');
   const [blankRowsCount, setBlankRowsCount] = useState(25);
   const [showWatermark, setShowWatermark] = useState(true);
   const [showLetterhead, setShowLetterhead] = useState(true);
+  const [showSignatories, setShowSignatories] = useState(true);
   const [customNotes, setCustomNotes] = useState('');
 
   if (!isOpen) return null;
@@ -47,6 +49,28 @@ export default function PrintAttendanceModal({
     !m.isArchived &&
     getDerivedMemberStatus(m, membershipPayments, membershipYear ?? new Date().getFullYear()) === 'Active'
   );
+  const activeOfficers = [
+    ...OFFICER_ROLES.flatMap((role) => {
+      const u = users.find((acc) => !acc.isArchived && acc.role === role);
+      return u ? [{ id: u.id, name: u.name, locationOrRole: OFFICER_ROLE_LABELS[role], contact: u.contactNumber || '' }] : [];
+    }),
+    ...users
+      .filter((acc) => !acc.isArchived && acc.role === 'Board_Member')
+      .map((u) => ({ id: u.id, name: u.name, locationOrRole: 'Board Member', contact: u.contactNumber || '' })),
+  ];
+  const prepopulatedRows: Array<{ id: string; name: string; locationOrRole: string; contact: string }> =
+    sheetType === 'officers'
+      ? activeOfficers
+      : sheetType === 'members'
+        ? activeMembers.map((m) => ({ id: m.id, name: m.name, locationOrRole: m.farmLocation || 'Unassigned', contact: m.contactNumber || '' }))
+        : sheetType === 'both'
+          ? [
+              ...activeOfficers,
+              ...activeMembers
+                .filter((m) => !activeOfficers.some((o) => o.name.trim().toLowerCase() === m.name.trim().toLowerCase()))
+                .map((m) => ({ id: m.id, name: m.name, locationOrRole: m.farmLocation || 'Unassigned', contact: m.contactNumber || '' })),
+            ]
+          : [];
 
   // Helper to trigger standard printing
   const handlePrint = () => {
@@ -63,9 +87,9 @@ export default function PrintAttendanceModal({
     const divider = '='.repeat(60);
     let tableContent = '';
     
-    if (sheetType === 'prepopulated') {
-      tableContent = activeMembers.map((member, index) => 
-        `${(index + 1).toString().padEnd(4)} | ${String(member.name || '').padEnd(25)} | ${String(member.farmLocation || 'Unassigned').padEnd(22)} | ${String(member.contactNumber || '').padEnd(14)} | [ Signature ]`
+    if (sheetType !== 'blank') {
+      tableContent = prepopulatedRows.map((row, index) => 
+        `${(index + 1).toString().padEnd(4)} | ${String(row.name || '').padEnd(25)} | ${String(row.locationOrRole || 'Unassigned').padEnd(22)} | ${String(row.contact || '').padEnd(14)} | [ Signature ]`
       ).join('\n');
     } else {
       tableContent = Array.from({ length: blankRowsCount }).map((_, index) => 
@@ -118,9 +142,9 @@ Attested by:
     const divider = '='.repeat(60);
     let tableContent = '';
     
-    if (sheetType === 'prepopulated') {
-      tableContent = activeMembers.map((member, index) => 
-        `${(index + 1).toString().padEnd(4)} | ${String(member.name || '').padEnd(25)} | ${String(member.farmLocation || 'Unassigned').padEnd(22)} | ${String(member.contactNumber || '').padEnd(14)} | [ Signature ]`
+    if (sheetType !== 'blank') {
+      tableContent = prepopulatedRows.map((row, index) => 
+        `${(index + 1).toString().padEnd(4)} | ${String(row.name || '').padEnd(25)} | ${String(row.locationOrRole || 'Unassigned').padEnd(22)} | ${String(row.contact || '').padEnd(14)} | [ Signature ]`
       ).join('\n');
     } else {
       tableContent = Array.from({ length: blankRowsCount }).map((_, index) => 
@@ -257,30 +281,27 @@ Attested by:
 
               <div className="space-y-3">
                 <div>
-                  <label className="block text-[10px] font-bold text-[#1B4332] uppercase mb-1">Sheet Type</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSheetType('blank')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all text-center cursor-pointer ${
-                        sheetType === 'blank'
-                          ? 'bg-[#1B4332] border-[#1B4332] text-white'
-                          : 'bg-white border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC]'
-                      }`}
-                    >
-                      Blank Rows
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSheetType('prepopulated')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all text-center cursor-pointer ${
-                        sheetType === 'prepopulated'
-                          ? 'bg-[#1B4332] border-[#1B4332] text-white'
-                          : 'bg-white border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC]'
-                      }`}
-                    >
-                      Active Members ({activeMembers.length})
-                    </button>
+                  <label className="block text-[10px] font-bold text-[#1B4332] uppercase mb-1">What to Print</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([
+                      { id: 'blank', label: 'Blank Rows' },
+                      { id: 'members', label: `Members (${activeMembers.length})` },
+                      { id: 'officers', label: `Officers (${activeOfficers.length})` },
+                      { id: 'both', label: 'Officers & Members' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSheetType(opt.id)}
+                        className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition-all text-center cursor-pointer ${
+                          sheetType === opt.id
+                            ? 'bg-[#1B4332] border-[#1B4332] text-white'
+                            : 'bg-white border-[#D5CFC1] text-[#1B4332] hover:bg-[#EAF4EC]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -377,6 +398,16 @@ Attested by:
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
+                      checked={showSignatories}
+                      onChange={(e) => setShowSignatories(e.target.checked)}
+                      className="rounded border-[#D5CFC1] bg-white text-[#1B4332] focus:ring-0 focus:ring-offset-0"
+                    />
+                    <span className="text-xs font-semibold text-[#1B4332]">Include Signatory Footer</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
                       checked={showWatermark}
                       onChange={(e) => setShowWatermark(e.target.checked)}
                       className="rounded border-[#D5CFC1] bg-white text-[#1B4332] focus:ring-0 focus:ring-offset-0"
@@ -413,25 +444,29 @@ Attested by:
               {/* CORE CONTENT */}
               <div className="relative z-10 space-y-6">
                 
-                {/* LETTERHEAD */}
+                {/* LETTERHEAD WITH OFFICIAL AFA LOGO */}
                 {showLetterhead && (
-                  <div className="flex items-center justify-between border-b-2 border-slate-800 pb-4">
-                    <Landmark className="w-12 h-12 text-slate-700 shrink-0 stroke-[1.25]" />
+                  <div className="flex items-center justify-between border-b-2 border-[#1B4332] pb-4 gap-3">
+                    <img
+                      src={AFA_LOGO_SRC}
+                      alt="Alegria Farmers Association logo"
+                      className="w-16 h-16 object-contain shrink-0"
+                    />
                     
                     <div className="text-center flex-1">
                       <p className="text-[10px] tracking-[0.15em] font-sans text-slate-500 uppercase leading-normal">Republic of the Philippines</p>
                       <p className="text-[10px] tracking-[0.12em] font-sans text-slate-500 uppercase leading-normal">Province of Cebu • Municipality of Tuburan</p>
-                      <p className="text-[11px] tracking-[0.08em] font-sans font-bold text-slate-700 uppercase leading-normal">Barangay Alegria Portal</p>
+                      <p className="text-[11px] tracking-[0.08em] font-sans font-bold text-slate-700 uppercase leading-normal">Barangay Alegria</p>
                       
-                      <h4 className="text-base font-bold font-sans tracking-wide text-emerald-800 uppercase mt-1 leading-none">
+                      <h4 className="text-base font-bold font-sans tracking-wide text-[#1B4332] uppercase mt-1 leading-none">
                         Alegria Farmers Association (AFA)
                       </h4>
-                      <p className="text-[9px] font-sans text-slate-400 mt-1 italic">
-                        Established 2024 • Registered NGO • Tuburan, Cebu, Philippines
+                      <p className="text-[9px] font-sans text-emerald-800 font-bold mt-1">
+                        DOLE Registration No. 2315 • Tuburan, Cebu, Philippines
                       </p>
                     </div>
 
-                    <Sprout className="w-12 h-12 text-emerald-700 shrink-0 stroke-[1.25]" />
+                    <div className="w-16 shrink-0" aria-hidden="true" />
                   </div>
                 )}
 
@@ -476,27 +511,27 @@ Attested by:
                     <thead>
                       <tr className="bg-slate-100 border-b border-slate-400 text-slate-700 font-extrabold uppercase">
                         <th className="px-2 py-1.5 border-r border-slate-400 w-8 text-center">No.</th>
-                        <th className="px-3 py-1.5 border-r border-slate-400">Member Name</th>
-                        <th className="px-3 py-1.5 border-r border-slate-400 w-44">Sitio / Farm Location</th>
+                        <th className="px-3 py-1.5 border-r border-slate-400">{sheetType === 'officers' ? 'Officer Name' : 'Name'}</th>
+                        <th className="px-3 py-1.5 border-r border-slate-400 w-44">{sheetType === 'officers' ? 'Position' : 'Sitio / Position'}</th>
                         <th className="px-3 py-1.5 border-r border-slate-400 w-32">Contact No.</th>
                         <th className="px-3 py-1.5 w-32 text-center">Signature</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-300">
-                      {sheetType === 'prepopulated' ? (
-                        activeMembers.map((member, index) => (
-                          <tr key={member.id} className="border-b border-slate-300">
+                      {sheetType !== 'blank' ? (
+                        prepopulatedRows.map((row, index) => (
+                          <tr key={row.id} className="border-b border-slate-300">
                             <td className="px-2 py-2 border-r border-slate-300 text-center text-slate-600 font-bold font-mono">
                               {index + 1}
                             </td>
                             <td className="px-3 py-2 border-r border-slate-300 font-bold text-slate-800 uppercase">
-                              {member.name}
+                              {row.name}
                             </td>
                             <td className="px-3 py-2 border-r border-slate-300 text-slate-600">
-                              {member.farmLocation}
+                              {row.locationOrRole}
                             </td>
                             <td className="px-3 py-2 border-r border-slate-300 font-mono text-slate-500">
-                              {member.contactNumber}
+                              {row.contact}
                             </td>
                             <td className="px-3 py-2 text-center">
                               {/* Blank line for signature */}
@@ -540,6 +575,7 @@ Attested by:
               </div>
 
               {/* CERTIFICATION FOOTER */}
+              {showSignatories && (
               <div className="pt-8 border-t border-slate-300">
                 <div className="grid grid-cols-2 gap-10 text-[10px] font-sans">
                   <div className="space-y-10">
@@ -567,6 +603,7 @@ Attested by:
                   Alegria Farmers Association Registry Sheet • Formatted for Official Record Keeping
                 </div>
               </div>
+              )}
 
             </div>
           </div>

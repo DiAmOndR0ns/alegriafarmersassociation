@@ -4,7 +4,17 @@ import { resolveOfficerName } from '../utils/officers';
 import { downloadBlobFile, printElementAsDocument } from '../utils/htmlEscape';
 import { downloadElementAsPdf } from '../utils/pdfExport';
 import { AFA_ORG, AFA_PAPER, PaperKey } from './AFAMemberLists';
+import { ExportSectionSelector, ExportSectionOption } from './ExportSectionSelector';
 import { Check, Copy, Download, Settings } from 'lucide-react';
+
+type MinutesSectionId = 'details' | 'agenda' | 'minutes' | 'adjournment' | 'signatories';
+const MINUTES_SECTION_OPTIONS: readonly ExportSectionOption<MinutesSectionId>[] = [
+  { id: 'details', label: 'Meeting Details' },
+  { id: 'agenda', label: 'I. Agenda' },
+  { id: 'minutes', label: 'II. Minutes of Discussion' },
+  { id: 'adjournment', label: 'III. Adjournment' },
+  { id: 'signatories', label: 'Signatories' },
+];
 
 interface PrintMinutesModalProps {
   meeting: Meeting | null;
@@ -243,6 +253,14 @@ export default function PrintMinutesModal({
   const [timeAdjourned, setTimeAdjourned] = useState('11:45 AM');
   const [showLetterhead, setShowLetterhead] = useState(true);
   const [customNotes, setCustomNotes] = useState('');
+  const [selectedSections, setSelectedSections] = useState<MinutesSectionId[]>([
+    'details',
+    'agenda',
+    'minutes',
+    'adjournment',
+    'signatories',
+  ]);
+  const hasSection = (id: MinutesSectionId) => selectedSections.includes(id);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -525,6 +543,18 @@ export default function PrintMinutesModal({
           </div>
         )}
 
+        <div className="no-print bg-[#FAF8F5] border-b border-slate-200 px-4 py-2 flex justify-center">
+          <div className="w-full max-w-4xl">
+            <ExportSectionSelector
+              compact
+              title="Choose minutes sections to print"
+              options={MINUTES_SECTION_OPTIONS}
+              selected={selectedSections}
+              onChange={setSelectedSections}
+            />
+          </div>
+        </div>
+
         {/* OFFICIAL SHEET STAGE (exact geometry & letterhead of AFAMemberLists) */}
         <div ref={stageRef} className="afa-stage flex-1">
           <section id="print-area" className="afa-sheet print-area-root">
@@ -549,6 +579,7 @@ export default function PrintMinutesModal({
             <h2 className="afa-title">{documentType}</h2>
 
             {/* MEETING DETAILS TABLE */}
+            {hasSection('details') && (
             <table className="afa-table">
               <colgroup>
                 <col style={{ width: '28%' }} />
@@ -606,8 +637,10 @@ export default function PrintMinutesModal({
                 </tr>
               </tbody>
             </table>
+            )}
 
             {/* I. MEETING AGENDA */}
+            {hasSection('agenda') && (
             <div className="afa-section">
               <h3 className="afa-section-title">I. Meeting Agenda</h3>
               {agendaList.length > 0 ? (
@@ -620,8 +653,10 @@ export default function PrintMinutesModal({
                 <p className="afa-muted">No structured agenda recorded.</p>
               )}
             </div>
+            )}
 
             {/* II. MINUTES OF DISCUSSION & AGREEMENTS */}
+            {hasSection('minutes') && (
             <div className="afa-section">
               <h3 className="afa-section-title">II. Minutes of Discussion &amp; Agreements</h3>
               {minutesParagraphs.length > 0 ? (
@@ -634,6 +669,7 @@ export default function PrintMinutesModal({
                 <p className="afa-muted">No discussion summary recorded.</p>
               )}
             </div>
+            )}
 
             {/* OPTIONAL ADDITIONAL NOTES */}
             {customNotes.trim() && (
@@ -644,6 +680,7 @@ export default function PrintMinutesModal({
             )}
 
             {/* III. ADJOURNMENT */}
+            {hasSection('adjournment') && (
             <div className="afa-section">
               <h3 className="afa-section-title">III. Adjournment</h3>
               <p className="afa-paragraph">
@@ -651,8 +688,10 @@ export default function PrintMinutesModal({
                 {timeAdjourned}.
               </p>
             </div>
+            )}
 
             {/* OFFICIAL SIGNATORY FOOTER (aligned with AFAMemberLists) */}
+            {hasSection('signatories') && (
             <footer className="afa-foot">
               <div>
                 <div>Certified True and Correct:</div>
@@ -669,6 +708,7 @@ export default function PrintMinutesModal({
                 </div>
               </div>
             </footer>
+            )}
           </section>
         </div>
       </div>

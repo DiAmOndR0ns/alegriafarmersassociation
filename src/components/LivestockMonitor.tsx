@@ -20,6 +20,15 @@ import {
 import { getIgpInventoryStageCount, getIgpInventoryTotal, getIgpMortalityCount, isIgpStockPurchaseCategory } from '../utils/igpInventory';
 import { openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
+import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
+import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
+
+type IgpReportSectionId = 'quarters' | 'allocation' | 'ledger';
+const IGP_REPORT_SECTIONS: readonly ExportSectionOption<IgpReportSectionId>[] = [
+  { id: 'quarters', label: 'Quarterly Performance Table' },
+  { id: 'allocation', label: '50/30/20 Net Split Summary' },
+  { id: 'ledger', label: 'Itemized Year Ledger' },
+];
 
 interface LivestockMonitorProps {
   state: LivestockIgpState;
@@ -363,6 +372,7 @@ export default function LivestockMonitor({
 
   const [view, setView] = useState<'ledger' | 'report' | 'handlers'>('ledger');
   const [reportYear, setReportYear] = useState<number>(new Date().getFullYear());
+  const [reportSections, setReportSections] = useState<IgpReportSectionId[]>(['quarters', 'allocation', 'ledger']);
   const yearOptions = useMemo(() => {
     const years = new Set<number>([new Date().getFullYear()]);
     [...state.expenses, ...state.sales].forEach((r) => { const y = parseInt(r.date?.substring(0, 4)); if (y) years.add(y); });
@@ -380,18 +390,69 @@ export default function LivestockMonitor({
   const isYearClosed = closedYears.includes(reportYear);
 
   const printReport = (downloadPdf = false) => {
-    const rows = quarters.map((q) => `<tr><td>${q.name} (${q.label})</td><td>${q.units}</td><td>${peso(q.rev)}</td><td>${peso(q.exp)}</td><td>${peso(q.net)}</td></tr>`).join('');
+    const rows = quarters.map((q) => `<tr><td>${q.name} (${q.label})</td><td class="num">${q.units}</td><td class="num">${peso(q.rev)}</td><td class="num">${peso(q.exp)}</td><td class="num">${peso(q.net)}</td></tr>`).join('');
+    const yearNet = yearTotals.rev - yearTotals.exp;
+    const distributable = Math.max(0, yearNet);
+    const yearLedger = ledger.filter((entry) => parseInt(entry.date?.substring(0, 4)) === reportYear);
+    const ledgerRowsHtml = yearLedger.map((entry) => `
+      <tr>
+        <td>${esc(entry.date)}</td>
+        <td>${esc(entry.kind)}</td>
+        <td>${esc(entry.label)}</td>
+        <td>${esc(entry.stage || '—')}</td>
+        <td>${esc(entry.detail || '—')}</td>
+        <td class="num">${entry.qty ?? '—'}</td>
+        <td class="num" style="color:${entry.amount >= 0 ? '#047857' : '#be123c'};font-weight:700;">${entry.amount >= 0 ? '+' : ''}${peso(entry.amount)}</td>
+      </tr>
+    `).join('');
     const safeProject = esc(selected);
     const projectSlug = String(selected || 'IGP').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'IGP';
+    const includeQuarters = reportSections.includes('quarters');
+    const includeAllocation = reportSections.includes('allocation');
+    const includeLedger = reportSections.includes('ledger');
+
     const html = `<!doctype html><html><head><title>${safeProject} – ${reportYear} Report</title>
-      <style>body{font-family:Arial,sans-serif;padding:32px;color:#1B4332}h1{font-size:18px;margin:0}p{margin:4px 0 16px;font-size:12px;color:#555}
-      table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #ccc;padding:8px;text-align:left}th{background:#EAF4EC}
-      tfoot td{font-weight:bold;background:#f7f7f7}</style></head><body>
-      <h1>Alegria Farmers Association – ${safeProject}</h1>
-      <p>Quarterly IGP Report • ${reportYear}${isYearClosed ? ' • BOOK CLOSED' : ''}</p>
-      <table><thead><tr><th>Quarter</th><th>Units Sold</th><th>Revenue</th><th>Expenses</th><th>Net</th></tr></thead><tbody>${rows}</tbody>
-      <tfoot><tr><td>Total</td><td>${yearTotals.units}</td><td>${peso(yearTotals.rev)}</td><td>${peso(yearTotals.exp)}</td><td>${peso(yearTotals.rev - yearTotals.exp)}</td></tr></tfoot></table>
-      <p style="margin-top:24px">Generated ${new Date().toLocaleString()}</p></body></html>`;
+      <style>
+        @page { size: portrait; margin: 14mm; }
+        body{font-family:Arial,sans-serif;padding:24px;color:#1B4332;font-size:12px}
+        ${AFA_LETTERHEAD_CSS}
+        h2{font-size:13px;margin:16px 0 8px;color:#1B4332;text-transform:uppercase;border-bottom:1px solid #cbd5e1;padding-bottom:3px}
+        p{margin:4px 0 12px;font-size:11px;color:#475569}
+        table{width:100%;border-collapse:collapse;font-size:11px;margin-bottom:14px}
+        th,td{border:1px solid #cbd5e1;padding:7px;text-align:left}
+        th{background:#EAF4EC;color:#1B4332;font-weight:700}
+        .num{text-align:right;white-space:nowrap;font-family:monospace}
+        tfoot td{font-weight:bold;background:#f7f7f7}
+        .alloc-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0 16px}
+        .alloc-card{border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;background:#faf8f5}
+        .alloc-lbl{font-size:9px;text-transform:uppercase;color:#475569;font-weight:700}
+        .alloc-val{font-size:14px;font-weight:900;font-family:monospace;color:#1B4332;margin-top:3px}
+        @media print { body { padding: 0; } tr { break-inside: avoid; } }
+      </style></head><body>
+      ${buildAfaLetterheadHtml({
+        title: `Quarterly IGP Report — ${selected}`,
+        subtitle: `Fiscal Year ${reportYear}${isYearClosed ? ' • BOOK CLOSED' : ''}`,
+      })}
+      ${includeQuarters ? `
+      <h2>Quarterly Performance Summary</h2>
+      <table><thead><tr><th>Quarter</th><th class="num">Units Sold</th><th class="num">Revenue</th><th class="num">Expenses</th><th class="num">Net</th></tr></thead><tbody>${rows}</tbody>
+      <tfoot><tr><td>Total (${reportYear})</td><td class="num">${yearTotals.units}</td><td class="num">${peso(yearTotals.rev)}</td><td class="num">${peso(yearTotals.exp)}</td><td class="num">${peso(yearNet)}</td></tr></tfoot></table>
+      ` : ''}
+      ${includeAllocation ? `
+      <h2>Official 50 / 30 / 20 Net Income Distribution</h2>
+      <div class="alloc-grid">
+        <div class="alloc-card"><div class="alloc-lbl">50% Rolling Capital</div><div class="alloc-val">${peso(distributable * 0.5)}</div></div>
+        <div class="alloc-card"><div class="alloc-lbl">30% Handlers Cut</div><div class="alloc-val">${peso(distributable * HANDLERS_SHARE_RATE)}</div></div>
+        <div class="alloc-card"><div class="alloc-lbl">20% Member Dividends</div><div class="alloc-val">${peso(distributable * 0.2)}</div></div>
+      </div>
+      ` : ''}
+      ${includeLedger ? `
+      <h2>Itemized ${reportYear} Project Ledger (${yearLedger.length} Entries)</h2>
+      ${ledgerRowsHtml
+        ? `<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Stage</th><th>Details</th><th class="num">Qty</th><th class="num">Amount</th></tr></thead><tbody>${ledgerRowsHtml}</tbody></table>`
+        : '<p>No expenses or sales recorded for this year.</p>'}
+      ` : ''}
+      <p style="margin-top:18px">Generated ${esc(new Date().toLocaleString())}</p></body></html>`;
     const filename = `AFA-IGP-${projectSlug}-${reportYear}-Report`;
     if (downloadPdf) {
       downloadHtmlAsPdf(html, filename, {
@@ -400,7 +461,7 @@ export default function LivestockMonitor({
       });
       return;
     }
-    openPrintDocument(html, { documentTitle: filename });
+    openPrintDocument(html, { waitForImages: true, documentTitle: filename });
   };
 
   // ---------- Modals State (Create & Edit) ----------
@@ -1389,6 +1450,14 @@ export default function LivestockMonitor({
                 )}
               </div>
             </div>
+
+            <ExportSectionSelector
+              title="Choose IGP Report Sections to Print / Export"
+              options={IGP_REPORT_SECTIONS}
+              selected={reportSections}
+              onChange={setReportSections}
+              compact
+            />
 
             <div className="overflow-x-auto">
               <table className="w-full text-xs">

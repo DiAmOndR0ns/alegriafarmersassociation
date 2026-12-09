@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Announcement } from '../types';
 import { getSecureItem, setSecureItem } from '../utils/secureStorage';
 import { escapeHtml, openPrintDocument } from '../utils/htmlEscape';
+import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
 import {
   Megaphone, Search, Bell, Calendar, Tag, CloudSun,
   AlertTriangle, BookOpen, User, Phone,
@@ -144,25 +145,24 @@ export default function AnnouncementDashboard({
         <head>
           <title>AFA Bulletin - ${escapeHtml(ann.title)}</title>
           <style>
-            body { font-family: 'Inter', system-ui, sans-serif; padding: 40px; color: #2d3748; line-height: 1.6; }
-            .header { border-bottom: 3px double #1b4332; padding-bottom: 20px; margin-bottom: 30px; text-align: center; }
-            .title { font-size: 24px; font-weight: bold; color: #1b4332; margin-top: 10px; text-transform: uppercase; }
-            .meta-grid { display: grid; grid-template-cols: 1fr 1fr; gap: 15px; margin-bottom: 35px; font-size: 13px; background: #faf8f5; padding: 15px; border-radius: 8px; border: 1px solid #e9e4d9; }
+            body { font-family: 'Inter', system-ui, sans-serif; padding: 36px; color: #2d3748; line-height: 1.6; }
+            ${AFA_LETTERHEAD_CSS}
+            .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 28px; font-size: 13px; background: #faf8f5; padding: 15px; border-radius: 8px; border: 1px solid #e9e4d9; }
             .meta-item { margin: 4px 0; }
-            .content { font-size: 16px; white-space: pre-line; text-align: justify; margin-bottom: 40px; }
-            .footer { border-top: 1px solid #e2e8f0; padding-top: 20px; font-size: 11px; text-align: center; color: #718096; }
+            .content { font-size: 15px; white-space: pre-line; text-align: justify; margin-bottom: 36px; }
+            .footer { border-top: 1px solid #e2e8f0; padding-top: 16px; font-size: 11px; text-align: center; color: #718096; }
             .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; text-transform: uppercase; }
             .high { background: #fee2e2; color: #991b1b; }
             .medium { background: #fef3c7; color: #92400e; }
             .low { background: #f1f5f9; color: #334155; }
+            @media print { body { padding: 0; } }
           </style>
         </head>
         <body>
-          <div class="header">
-            <h3 style="margin:0; font-size:12px; letter-spacing:1.5px; color:#555;">ALEGRIA FARMERS ASSOCIATION (AFA)</h3>
-            <div style="font-size:11px; color:#666;">Tuburan, Cebu Province, Philippines</div>
-            <div class="title">${escapeHtml(ann.title)}</div>
-          </div>
+          ${buildAfaLetterheadHtml({
+            title: ann.title,
+            subtitle: `Official Public Advisory • ${catLabel}`,
+          })}
           
           <div class="meta-grid">
             <div>
@@ -181,11 +181,11 @@ export default function AnnouncementDashboard({
 
           <div class="footer">
             <p>This is an official broadcast from the Alegria Farmers Association Bulletin Board Portal.</p>
-            <p>© 2026 Alegria Farmers Association • Tuburan, Cebu</p>
+            <p>© ${new Date().getFullYear()} Alegria Farmers Association • Tuburan, Cebu</p>
           </div>
         </body>
       </html>
-    `);
+    `, { waitForImages: true });
   };
 
   return (

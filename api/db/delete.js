@@ -927,7 +927,7 @@ var NORMALIZED_SCHEMA_STATEMENTS = [
      END LOOP;
    END $$;`
 ];
-var CURRENT_SCHEMA_VERSION = "2026-12-04-security-hardening-v8";
+var CURRENT_SCHEMA_VERSION = "2026-12-06-archive-columns-v9";
 var SCHEMA_INIT_LOCK_KEY = "afa_fams_schema_init_v1";
 function joinSqlBatch(statements) {
   return statements.map((s) => s.trim()).filter(Boolean).map((s) => s.endsWith(";") ? s : `${s};`).join("\n");
@@ -2252,6 +2252,9 @@ async function initDatabaseSchemaOnClient(realClient, options = { includeNormali
     for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
       await client.query(stmt);
     }
+    for (const stmt of ARCHIVE_COLUMN_MIGRATIONS) {
+      await client.query(stmt);
+    }
   }
   await realClient.query(joinSqlBatch(ddlBatch));
 }
@@ -2714,6 +2717,12 @@ function assertEntityDeletePermission(actorRole, entity, table) {
     throw new DeleteGuardError(
       403,
       "Membership payment records are archive/void-only and cannot be permanently deleted."
+    );
+  }
+  if (table === "announcements" || table === "activities") {
+    throw new DeleteGuardError(
+      403,
+      "Announcements and activities are retained permanently for audit history and cannot be deleted. Hide announcements or archive activities in the PIO dashboard instead."
     );
   }
   if (isPendingMemberEntity(entity)) {

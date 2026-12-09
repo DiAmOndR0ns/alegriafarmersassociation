@@ -15,12 +15,17 @@
  * All officer names resolve LIVE from the accounts delegated in the system —
  * no hardcoded officer names. All figures come from the system ledger.
  */
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { AssociationActivity, FinancialTransaction, LivestockIgpState, InventoryItem, OfficerRole, OrganizationFund, User } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { getFundChannelBreakdown, getInitialFund, getTotalChannelBreakdown } from '../utils/fundBalance';
 import { downloadElementAsPdf } from '../utils/pdfExport';
 import { printElementAsDocument } from '../utils/htmlEscape';
+import { AfaOfficialLetterhead, ExportSectionSelector } from './ExportSectionSelector';
+import { FINANCIAL_STATEMENT_SECTIONS, type FinancialStatementSectionId } from './FinancialStatement';
+
+const ALL_FINANCIAL_SECTIONS: readonly FinancialStatementSectionId[] =
+  FINANCIAL_STATEMENT_SECTIONS.map((s) => s.id);
 
 interface TreasurerFinancialReportProps {
   /** Fiscal year of the statement — defaults to the CURRENT year when omitted. */
@@ -68,6 +73,18 @@ export default function TreasurerFinancialReport({
   users = [],
   onClose
 }: TreasurerFinancialReportProps) {
+  const [selectedSections, setSelectedSections] = useState<FinancialStatementSectionId[]>(() => [
+    ...ALL_FINANCIAL_SECTIONS,
+  ]);
+  const hasSection = (id: FinancialStatementSectionId) => selectedSections.includes(id);
+  const hasFinancialPage =
+    hasSection('cash') ||
+    hasSection('income') ||
+    hasSection('expenses') ||
+    hasSection('activities') ||
+    hasSection('net');
+  const hasInventoryPage = hasSection('inventory');
+
   // Always reflect the CURRENT year unless an explicit fiscal year is passed.
   const year = yearProp ?? new Date().getFullYear();
   const treasurer = resolveOfficerName(users, 'Treasurer' as OfficerRole);
@@ -269,37 +286,40 @@ export default function TreasurerFinancialReport({
         }
       `}</style>
 
-      <div className="no-print" style={{ padding: '10px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-        <span style={{ fontSize: 12, color: '#555' }}>
-          Printable financial statement · Ctrl/Cmd + P to print, or Export PDF.
-        </span>
-        <span style={{ display: 'flex', gap: 8 }}>
-          {onClose && (
-            <button type="button" onClick={onClose} className="px-3 py-2 rounded-xl border border-slate-400 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer">
-              <span aria-hidden="true">✕</span> Close
+      <div className="no-print" style={{ padding: '10px 0' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 10 }}>
+          <span style={{ fontSize: 12, color: '#555' }}>
+            Printable financial statement · Ctrl/Cmd + P to print, or Export PDF.
+          </span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            {onClose && (
+              <button type="button" onClick={onClose} className="px-3 py-2 rounded-xl border border-slate-400 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer">
+                <span aria-hidden="true">✕</span> Close
+              </button>
+            )}
+            <button type="button" onClick={exportPdf} className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-sm font-black shadow-md cursor-pointer">
+              Export PDF
             </button>
-          )}
-          <button type="button" onClick={exportPdf} className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white text-sm font-black shadow-md cursor-pointer">
-            Export PDF
-          </button>
-          <button type="button" onClick={printReport} className="px-4 py-2.5 rounded-xl border border-slate-400 bg-white hover:bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer">
-            Print
-          </button>
-        </span>
+            <button type="button" onClick={printReport} className="px-4 py-2.5 rounded-xl border border-slate-400 bg-white hover:bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer">
+              Print
+            </button>
+          </span>
+        </div>
+        <ExportSectionSelector
+          title="Choose Financial Statement Sections to Print / Export"
+          options={FINANCIAL_STATEMENT_SECTIONS}
+          selected={selectedSections}
+          onChange={setSelectedSections}
+          compact
+        />
       </div>
 
       {/* ================= PAGE 1 — CASH & RECEIPTS ================= */}
+      {hasFinancialPage && (
       <article className="page">
-        <header className="org-header">
-          Republic of the Philippines<br />
-          Province of Cebu<br />
-          Municipality of Tuburan<br />
-          Barangay Alegria
-          <div className="org-name">Alegria Farmers Association (AFA)</div>
-          <div className="registration">DOLE Registration No. 2315</div>
-          <div className="report-title">FINANCIAL STATEMENT (Year Ended: Dec. 31, {year})</div>
-        </header>
+        <AfaOfficialLetterhead title={`FINANCIAL STATEMENT (Year Ended: Dec. 31, ${year})`} />
 
+        {hasSection('cash') && (
         <Section title="I. CASH BALANCE & CUSTODY BREAKDOWN">
           <p className="note">
             Cash balances, FCCT savings deposits, and allocated capital are current account snapshots; historical year-end balances are not stored.
@@ -341,7 +361,9 @@ export default function TreasurerFinancialReport({
             </>
           )}
         </Section>
+        )}
 
+        {hasSection('income') && (
         <Section title="II. INCOME / RECEIPTS">
           {Object.entries(incomeCategoryTotals).length === 0 ? (
             <Line label="No income recorded for the period." value="—" indent />
@@ -353,7 +375,9 @@ export default function TreasurerFinancialReport({
           <div className="rule" />
           <Line label="TOTAL INCOME / RECEIPTS" value={peso(totalIncome + livestockSales)} bold />
         </Section>
+        )}
 
+        {hasSection('expenses') && (
         <Section title="III. EXPENDITURES">
           {Object.entries(expenseCategoryTotals).length === 0 ? (
             <Line label="No expenditures recorded for the period." value="—" indent />
@@ -365,7 +389,9 @@ export default function TreasurerFinancialReport({
           <div className="rule" />
           <Line label="TOTAL EXPENDITURES" value={peso(totalExpense + livestockExpenses)} bold />
         </Section>
+        )}
 
+        {hasSection('activities') && (
         <Section title="IV. FINANCIAL SUMMARY BY ACTIVITY">
           {activityTotals.size === 0 ? (
             <Line label="No ledger transactions recorded for this year." value="—" indent />
@@ -378,7 +404,9 @@ export default function TreasurerFinancialReport({
             </div>
           ))}
         </Section>
+        )}
 
+        {hasSection('net') && (
         <Section title="V. NET FINANCIAL POSITION">
           <Line label="Total Income / Receipts" value={peso(totalIncome + livestockSales)} indent />
           <Line label="Less: Total Expenditures" value={`(${peso(totalExpense + livestockExpenses)})`} indent />
@@ -386,24 +414,36 @@ export default function TreasurerFinancialReport({
           <Line label="NET SURPLUS / (DEFICIT)" value={peso(netBalance + livestockNet)} bold />
           <Line label="Total Allocated Capital, All Funds" value={peso(totalAllocated)} indent />
         </Section>
+        )}
 
         <p className="note">
           Prepared from the association's official ledger as recorded in the FAMS treasury module.
           Figures are subject to the Auditor's verification. Financial Statement generated {reportDate}.
         </p>
+
+        {!hasInventoryPage && (
+          <div className="signatures">
+            <div className="signature">
+              <strong>{treasurer.toUpperCase()}</strong><br />
+              Treasurer, AFA — Prepared by
+            </div>
+            <div className="signature">
+              <strong>{auditor.toUpperCase()}</strong><br />
+              Auditor, AFA — Verified
+            </div>
+            <div className="signature">
+              <strong>{president.toUpperCase()}</strong><br />
+              President, AFA — Attested
+            </div>
+          </div>
+        )}
       </article>
+      )}
 
       {/* ================= PAGE 2 — PROPERTY, EQUIPMENT & SIGNATORIES ================= */}
+      {hasInventoryPage && (
       <article className="page">
-        <header className="org-header">
-          Republic of the Philippines<br />
-          Province of Cebu<br />
-          Municipality of Tuburan<br />
-          Barangay Alegria
-          <div className="org-name">Alegria Farmers Association (AFA)</div>
-          <div className="registration">DOLE Registration No. 2315</div>
-          <div className="report-title">FINANCIAL STATEMENT — PROPERTY &amp; EQUIPMENT (Year Ended: Dec. 31, {year})</div>
-        </header>
+        <AfaOfficialLetterhead title={`FINANCIAL STATEMENT — PROPERTY & EQUIPMENT (Year Ended: Dec. 31, ${year})`} />
 
         <Section title="V. PROPERTY & EQUIPMENT INVENTORY">
           <div className="inventory">
@@ -447,6 +487,7 @@ export default function TreasurerFinancialReport({
           Barangay Alegria, Tuburan, Cebu — segregated to the Treasurer's Dashboard ***
         </p>
       </article>
+      )}
     </main>
   );
 }

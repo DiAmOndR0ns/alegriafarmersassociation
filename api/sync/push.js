@@ -1276,7 +1276,7 @@ var NORMALIZED_SCHEMA_STATEMENTS = [
      END LOOP;
    END $$;`
 ];
-var CURRENT_SCHEMA_VERSION = "2026-12-04-security-hardening-v8";
+var CURRENT_SCHEMA_VERSION = "2026-12-06-archive-columns-v9";
 var SCHEMA_INIT_LOCK_KEY = "afa_fams_schema_init_v1";
 function joinSqlBatch(statements) {
   return statements.map((s) => s.trim()).filter(Boolean).map((s) => s.endsWith(";") ? s : `${s};`).join("\n");
@@ -2601,6 +2601,9 @@ async function initDatabaseSchemaOnClient(realClient, options = { includeNormali
     for (const stmt of NORMALIZED_SCHEMA_STATEMENTS) {
       await client.query(stmt);
     }
+    for (const stmt of ARCHIVE_COLUMN_MIGRATIONS) {
+      await client.query(stmt);
+    }
   }
   await realClient.query(joinSqlBatch(ddlBatch));
 }
@@ -3616,7 +3619,8 @@ async function saveFullStateToPostgres(pool, state) {
             member_id_number, rsbsa_number, is_rsbsa_registered, avatar_url, registration_status
           )
           VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-          ON CONFLICT (id) DO NOTHING;
+          ON CONFLICT (id) DO UPDATE SET
+            avatar_url = CASE WHEN $13::boolean THEN EXCLUDED.avatar_url ELSE members.avatar_url END;
         `, [
           resolvedMemberId,
           cleanName,
@@ -3629,7 +3633,8 @@ async function saveFullStateToPostgres(pool, state) {
           cleanText(u.rsbsaNumber, 100),
           Boolean(u.isRsbsaRegistered),
           safeImageUrl(u.avatarUrl),
-          initialRegStatus
+          initialRegStatus,
+          "avatarUrl" in u
         ]);
         const userCanBeArchived = !isCurrentPresident && targetRole.toLowerCase() !== "president";
         const userArchived = userCanBeArchived ? Boolean(u.isArchived) : false;

@@ -10,9 +10,55 @@ import { resolveOfficerName, resolveOfficerRoster } from '../utils/officers';
 import { getSurname } from '../utils/names';
 import { getTreasurerReportRange, getTreasurerReportRows } from '../utils/treasurerReport';
 import { getInitialFund } from '../utils/fundBalance';
-import PresidentReport, { buildReportData, buildPresidentReportPrintHtml } from './PresidentReport';
-import AuditorOfficialReport, { buildAuditorReportData, buildAuditorReportPrintHtml } from './AuditorReport';
+import PresidentReport, {
+  buildReportData,
+  buildPresidentReportPrintHtml,
+  PRESIDENT_REPORT_SECTIONS,
+  ALL_PRESIDENT_REPORT_SECTIONS,
+  type PresidentReportSectionId,
+} from './PresidentReport';
+import AuditorOfficialReport, {
+  buildAuditorReportData,
+  buildAuditorReportPrintHtml,
+  AUDITOR_REPORT_SECTIONS,
+  ALL_AUDITOR_REPORT_SECTIONS,
+  type AuditorReportSectionId,
+} from './AuditorReport';
 import AFAMemberLists from './AFAMemberLists';
+import { ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
+import { AFA_LETTERHEAD_CSS, buildAfaLetterheadHtml } from '../utils/exportHeader';
+
+type TreasurerActivitySectionId = 'totals' | 'ledger' | 'remarks';
+const TREASURER_ACTIVITY_SECTIONS: readonly ExportSectionOption<TreasurerActivitySectionId>[] = [
+  { id: 'totals', label: 'Category Totals Summary' },
+  { id: 'ledger', label: 'Detailed Records Table' },
+  { id: 'remarks', label: 'Officer Remarks' },
+];
+
+type SecretarySummarySectionId = 'membership' | 'sitios' | 'resolutions' | 'meetings' | 'remarks';
+const SECRETARY_SUMMARY_SECTIONS: readonly ExportSectionOption<SecretarySummarySectionId>[] = [
+  { id: 'membership', label: '1. Membership & RSBSA Stats' },
+  { id: 'sitios', label: '2. Sitio Breakdown' },
+  { id: 'resolutions', label: '3. Legislative Resolutions' },
+  { id: 'meetings', label: '4. General Assembly Meetings' },
+  { id: 'remarks', label: 'Officer Remarks' },
+];
+
+type PioSectionId = 'announcements_summary' | 'broadcasts' | 'activities_summary' | 'activities_log' | 'outcomes' | 'remarks';
+const PIO_REPORT_SECTIONS: readonly ExportSectionOption<PioSectionId>[] = [
+  { id: 'announcements_summary', label: '1. Advisories Summary' },
+  { id: 'broadcasts', label: '2. Bulletin Broadcasts' },
+  { id: 'activities_summary', label: '3–4. Activities Summary & Breakdown' },
+  { id: 'activities_log', label: '5. Complete Activities Log' },
+  { id: 'outcomes', label: '6. Documented Outcomes' },
+  { id: 'remarks', label: 'Officer Remarks' },
+];
+
+type VpSectionId = 'overview' | 'remarks';
+const VP_REPORT_SECTIONS: readonly ExportSectionOption<VpSectionId>[] = [
+  { id: 'overview', label: '1. Executive & Committee Summary' },
+  { id: 'remarks', label: 'Officer Remarks' },
+];
 import { getDerivedMemberStatus } from '../utils/membership';
 import { downloadBlobFile, openPrintDocument } from '../utils/htmlEscape';
 import { downloadHtmlAsPdf } from '../utils/pdfExport';
@@ -116,6 +162,24 @@ export default function OfficerReportModal({
   );
   const [showLetterheadPreview, setShowLetterheadPreview] = useState<boolean>(false);
   const [showMemberLists, setShowMemberLists] = useState<boolean>(false);
+
+  // Per-role section selectors (officers choose exactly what to print / export)
+  const [presidentSections, setPresidentSections] = useState<PresidentReportSectionId[]>(() => [
+    ...ALL_PRESIDENT_REPORT_SECTIONS,
+  ]);
+  const [auditorSections, setAuditorSections] = useState<AuditorReportSectionId[]>(() => [
+    ...ALL_AUDITOR_REPORT_SECTIONS,
+  ]);
+  const [treasurerActivitySections, setTreasurerActivitySections] = useState<TreasurerActivitySectionId[]>(
+    ['totals', 'ledger', 'remarks']
+  );
+  const [secretarySections, setSecretarySections] = useState<SecretarySummarySectionId[]>(
+    ['membership', 'sitios', 'resolutions', 'meetings', 'remarks']
+  );
+  const [pioSections, setPioSections] = useState<PioSectionId[]>(
+    ['announcements_summary', 'broadcasts', 'activities_summary', 'activities_log', 'outcomes', 'remarks']
+  );
+  const [vpSections, setVpSections] = useState<VpSectionId[]>(['overview', 'remarks']);
 
   // Every officer can export only the report for their assigned role.
   const activeReportRole = currentRole;
@@ -314,7 +378,7 @@ export default function OfficerReportModal({
     };
 
     if (activeReportRole === 'President') {
-      emitReport(buildPresidentReportPrintHtml(presidentReportData), {
+      emitReport(buildPresidentReportPrintHtml(presidentReportData, presidentSections), {
         waitForImages: true,
         orientation: 'portrait',
       });
@@ -322,7 +386,7 @@ export default function OfficerReportModal({
     }
 
     if (activeReportRole === 'Auditor') {
-      emitReport(buildAuditorReportPrintHtml(auditorReportData), {
+      emitReport(buildAuditorReportPrintHtml(auditorReportData, auditorSections), {
         waitForImages: true,
         orientation: 'portrait',
       });
@@ -349,6 +413,9 @@ export default function OfficerReportModal({
       const reportTypeLabel = reportKind === 'all' ? 'All transactions' :
         reportKind === 'income' ? 'Income only' :
         reportKind === 'expenses' ? 'Expenses only' : 'Livestock sale proceeds';
+      const showTotals = treasurerActivitySections.includes('totals');
+      const showLedger = treasurerActivitySections.includes('ledger');
+      const showRemarks = treasurerActivitySections.includes('remarks');
 
       emitReport(`<!doctype html>
         <html>
@@ -357,11 +424,10 @@ export default function OfficerReportModal({
             <style>
               @page { size: landscape; margin: 14mm; }
               body { font-family: Arial, Helvetica, sans-serif; color: #17251d; font-size: 12px; }
-              header { text-align: center; border-bottom: 2px solid #1b4332; padding-bottom: 12px; }
-              h1 { font-size: 20px; margin: 4px 0; color: #1b4332; }
-              h2 { font-size: 16px; margin: 16px 0 8px; color: #1b4332; }
-              .meta { margin: 14px 0; padding: 10px; background: #f0f5f1; }
-              table { width: 100%; border-collapse: collapse; margin: 8px 0 20px; }
+              ${AFA_LETTERHEAD_CSS}
+              h2 { font-size: 15px; margin: 14px 0 8px; color: #1b4332; }
+              .meta { margin: 12px 0; padding: 10px; background: #f0f5f1; border-radius: 6px; }
+              table { width: 100%; border-collapse: collapse; margin: 8px 0 18px; }
               th, td { border: 1px solid #87978b; padding: 7px; text-align: left; vertical-align: top; }
               th { background: #e6eee8; }
               .amount { text-align: right; white-space: nowrap; }
@@ -370,12 +436,7 @@ export default function OfficerReportModal({
             </style>
           </head>
           <body>
-            <header>
-              <div>Republic of the Philippines · Province of Cebu · Municipality of Tuburan</div>
-              <h1>ALEGRIA FARMERS ASSOCIATION (AFA)</h1>
-              <div>Barangay Alegria, Tuburan, Cebu</div>
-              <h2>${escapeHtml(docTitle)}</h2>
-            </header>
+            ${buildAfaLetterheadHtml({ title: docTitle, subtitle: `Period: ${treasurerReportRange.label}` })}
             <div class="meta">
               <strong>Period:</strong> ${escapeHtml(treasurerReportRange.label)} &nbsp; | &nbsp;
               <strong>Report type:</strong> ${escapeHtml(reportTypeLabel)} &nbsp; | &nbsp;
@@ -384,18 +445,22 @@ export default function OfficerReportModal({
               <strong>Records:</strong> ${treasurerReportRows.length} &nbsp; | &nbsp;
               <strong>Total amount:</strong> PHP ${treasurerReportTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
             </div>
+            ${showTotals ? `
             <h2>Totals by category</h2>
             ${categorySummaryHtml
               ? `<table><thead><tr><th>Category</th><th class="amount">Total (PHP)</th></tr></thead><tbody>${categorySummaryHtml}</tbody></table>`
               : '<p class="empty">No records match the selected period and filters.</p>'}
+            ` : ''}
+            ${showLedger ? `
             <h2>Detailed records</h2>
             ${reportRowsHtml
               ? `<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Registered fund source</th><th>Description</th><th>Recorded by</th><th class="amount">Amount</th></tr></thead><tbody>${reportRowsHtml}</tbody></table>`
               : '<p class="empty">No records to print.</p>'}
-            ${customRemarks ? `<p><strong>Remarks:</strong> ${escapeHtml(customRemarks).replace(/\n/g, '<br />')}</p>` : ''}
+            ` : ''}
+            ${showRemarks && customRemarks ? `<p><strong>Remarks:</strong> ${escapeHtml(customRemarks).replace(/\n/g, '<br />')}</p>` : ''}
             <p>Generated ${escapeHtml(new Date().toLocaleString())} · Figures are from the registered treasury ledger and livestock records.</p>
           </body>
-        </html>`, { orientation: 'landscape' });
+        </html>`, { orientation: 'landscape', waitForImages: true });
       return;
     }
 
@@ -515,7 +580,9 @@ export default function OfficerReportModal({
         </table>
       `;
     } else if (activeReportRole === 'Secretary' || activeReportRole === 'Assistant_Secretary') {
+      const hasSec = (id: SecretarySummarySectionId) => secretarySections.includes(id);
       contentHtml = `
+        ${hasSec('membership') ? `
         <div class="section-title">1. MEMBERSHIP ROSTER & RSBSA REGISTRATION STATISTICS</div>
         <table>
           <tr><th>Secretariat Metric</th><th>Count</th><th>Remarks</th></tr>
@@ -523,15 +590,19 @@ export default function OfficerReportModal({
           <tr><td>Inactive / On-Leave Members</td><td>${inactiveMembers.length} Members</td><td>For active roster reactivation</td></tr>
           <tr style="background:#f1f5f9;"><td><strong>Total Registered Association Roster</strong></td><td><strong>${members.length} Members</strong></td><td><strong>SEC & RSBSA Official Roster</strong></td></tr>
         </table>
+        ` : ''}
 
+        ${hasSec('sitios') ? `
         <div class="section-title">2. SITIO LOCATION BREAKDOWN</div>
         <table>
           <tr><th>Sitio Community Location</th><th>Registered Farmer Count</th><th>Coverage Rate</th></tr>
           ${Object.entries(sitioCounts).map(([sitio, count]) => `
-            <tr><td>${sitio}</td><td>${count} Members</td><td>${members.length > 0 ? ((count / members.length) * 100).toFixed(1) : '0.0'}%</td></tr>
+            <tr><td>${escapeHtml(sitio)}</td><td>${count} Members</td><td>${members.length > 0 ? ((count / members.length) * 100).toFixed(1) : '0.0'}%</td></tr>
           `).join('')}
         </table>
+        ` : ''}
 
+        ${hasSec('resolutions') ? `
         <div class="section-title">3. LEGISLATIVE RESOLUTIONS & BUDGET APPROVALS SUMMARY</div>
         <table>
           <thead>
@@ -540,17 +611,19 @@ export default function OfficerReportModal({
           <tbody>
             ${resolutions.map(r => `
               <tr>
-                <td><strong>${r.resolutionNumber}</strong></td>
-                <td>${r.title}</td>
-                <td><span class="${r.status === 'Approved' ? 'income' : 'expense'}">${r.status}</span></td>
-                <td>${r.movedBy}</td>
-                <td>${r.secondedBy}</td>
+                <td><strong>${escapeHtml(r.resolutionNumber)}</strong></td>
+                <td>${escapeHtml(r.title)}</td>
+                <td><span class="${r.status === 'Approved' ? 'income' : 'expense'}">${escapeHtml(r.status)}</span></td>
+                <td>${escapeHtml(r.movedBy)}</td>
+                <td>${escapeHtml(r.secondedBy)}</td>
                 <td>${r.voteInFavor} - ${r.voteAgainst} - ${r.voteAbstain}</td>
               </tr>
             `).join('') || '<tr><td colspan="6">No resolutions recorded.</td></tr>'}
           </tbody>
         </table>
+        ` : ''}
 
+        ${hasSec('meetings') ? `
         <div class="section-title">4. GENERAL ASSEMBLY MEETINGS LOG</div>
         <table>
           <thead>
@@ -559,24 +632,29 @@ export default function OfficerReportModal({
           <tbody>
             ${meetings.map(m => `
               <tr>
-                <td>${m.date}</td>
-                <td>${m.title}</td>
-                <td>${m.location}</td>
+                <td>${escapeHtml(m.date)}</td>
+                <td>${escapeHtml(m.title)}</td>
+                <td>${escapeHtml(m.location)}</td>
                 <td>${m.attendanceCount} Members Present</td>
               </tr>
             `).join('') || '<tr><td colspan="4">No meetings logged.</td></tr>'}
           </tbody>
         </table>
+        ` : ''}
       `;
     } else if (activeReportRole === 'PIO') {
+      const hasPio = (id: PioSectionId) => pioSections.includes(id);
       contentHtml = `
+        ${hasPio('announcements_summary') ? `
         <div class="section-title">1. PUBLIC ANNOUNCEMENTS & ADVISORIES SUMMARY</div>
         <table>
           <tr><th>Metric</th><th>Count</th></tr>
           <tr><td>Total Bulletins Published</td><td>${announcements.length} Announcement(s)</td></tr>
           <tr><td>High Priority Advisories</td><td>${announcements.filter(a => a.priority === 'High').length} Bulletins</td></tr>
         </table>
+        ` : ''}
 
+        ${hasPio('broadcasts') ? `
         <div class="section-title">2. RECENT BULLETIN BROADCASTS</div>
         <table>
           <thead>
@@ -585,16 +663,18 @@ export default function OfficerReportModal({
           <tbody>
             ${announcements.map(a => `
               <tr>
-                <td>${a.datePosted}</td>
-                <td>${a.category}</td>
-                <td><strong>${a.title}</strong></td>
-                <td>${a.priority}</td>
-                <td>${a.postedBy}</td>
+                <td>${escapeHtml(a.datePosted)}</td>
+                <td>${escapeHtml(a.category)}</td>
+                <td><strong>${escapeHtml(a.title)}</strong></td>
+                <td>${escapeHtml(a.priority)}</td>
+                <td>${escapeHtml(a.postedBy)}</td>
               </tr>
             `).join('') || '<tr><td colspan="5">No announcements recorded.</td></tr>'}
           </tbody>
         </table>
+        ` : ''}
 
+        ${hasPio('activities_summary') ? `
         <div class="section-title">3. ASSOCIATION ACTIVITIES & EVENTS SUMMARY</div>
         <table>
           <tr><th>Activity Metric</th><th>Count</th></tr>
@@ -611,7 +691,7 @@ export default function OfficerReportModal({
             <table>
               <tr><th>Status</th><th>Count</th></tr>
               ${Object.entries(activitiesByStatus).map(([st, cnt]) => `
-                <tr><td>${st}</td><td>${cnt} Event(s)</td></tr>
+                <tr><td>${escapeHtml(st)}</td><td>${cnt} Event(s)</td></tr>
               `).join('') || '<tr><td colspan="2">No activities recorded.</td></tr>'}
             </table>
           </div>
@@ -620,12 +700,14 @@ export default function OfficerReportModal({
             <table>
               <tr><th>Category</th><th>Count</th></tr>
               ${Object.entries(activitiesByCategory).map(([cat, cnt]) => `
-                <tr><td>${cat}</td><td>${cnt} Event(s)</td></tr>
+                <tr><td>${escapeHtml(cat)}</td><td>${cnt} Event(s)</td></tr>
               `).join('') || '<tr><td colspan="2">No activities recorded.</td></tr>'}
             </table>
           </div>
         </div>
+        ` : ''}
 
+        ${hasPio('activities_log') ? `
         <div class="section-title">5. COMPLETE ASSOCIATION ACTIVITIES LOG</div>
         <table>
           <thead>
@@ -634,19 +716,21 @@ export default function OfficerReportModal({
           <tbody>
             ${activities.map(a => `
               <tr>
-                <td>${a.scheduledDate}</td>
-                <td>${a.scheduledTime}</td>
-                <td><strong>${a.title}</strong></td>
-                <td>${a.category}</td>
-                <td>${a.location}</td>
-                <td>${a.status}</td>
-                <td>${a.organizer}</td>
+                <td>${escapeHtml(a.scheduledDate)}</td>
+                <td>${escapeHtml(a.scheduledTime)}</td>
+                <td><strong>${escapeHtml(a.title)}</strong></td>
+                <td>${escapeHtml(a.category)}</td>
+                <td>${escapeHtml(a.location)}</td>
+                <td>${escapeHtml(a.status)}</td>
+                <td>${escapeHtml(a.organizer)}</td>
                 <td>${a.attendeesCount ?? 0}</td>
               </tr>
             `).join('') || '<tr><td colspan="8">No activities recorded.</td></tr>'}
           </tbody>
         </table>
+        ` : ''}
 
+        ${hasPio('outcomes') ? `
         <div class="section-title">6. DOCUMENTED ACTIVITY OUTCOMES & NOTES</div>
         <table>
           <thead>
@@ -655,15 +739,17 @@ export default function OfficerReportModal({
           <tbody>
             ${activities.filter(a => a.documentedNotes).map(a => `
               <tr>
-                <td><strong>${a.title}</strong></td>
-                <td>${a.documentedNotes}</td>
+                <td><strong>${escapeHtml(a.title)}</strong></td>
+                <td>${escapeHtml(a.documentedNotes || '')}</td>
               </tr>
             `).join('') || '<tr><td colspan="2">No documented activity outcomes recorded.</td></tr>'}
           </tbody>
         </table>
+        ` : ''}
       `;
     } else if (activeReportRole === 'Vice_President') {
-      contentHtml = `
+      const hasVp = (id: VpSectionId) => vpSections.includes(id);
+      contentHtml = hasVp('overview') ? `
         <div class="section-title">1. VICE PRESIDENT ADMINISTRATION & COMMITTEE REPORT</div>
         <table>
           <tr><th>Executive Metric</th><th>Current Status</th></tr>
@@ -672,13 +758,22 @@ export default function OfficerReportModal({
           <tr><td>Committees Supervised</td><td>6 Active Operational Units</td></tr>
           <tr><td>Passed Resolutions Oversight</td><td>${resolutions.filter(r => r.status === 'Approved').length} Approved Resolutions</td></tr>
         </table>
-      `;
+      ` : '';
     }
 
-    const remarksBlock = customRemarks ? `
+    const includeRemarks =
+      isSecretaryReport
+        ? secretarySections.includes('remarks')
+        : activeReportRole === 'PIO'
+          ? pioSections.includes('remarks')
+          : activeReportRole === 'Vice_President'
+            ? vpSections.includes('remarks')
+            : true;
+
+    const remarksBlock = includeRemarks && customRemarks ? `
       <div class="section-title">OFFICER REMARKS & SPECIAL NOTES</div>
       <div style="background:#f8fafc; border: 1px solid #cbd5e1; padding: 12px; border-radius: 8px; font-size: 11px; font-style: italic; margin-bottom: 20px;">
-        "${customRemarks.replace(/\n/g, '<br/>')}"
+        "${escapeHtml(customRemarks).replace(/\n/g, '<br/>')}"
       </div>
     ` : '';
 
@@ -686,15 +781,11 @@ export default function OfficerReportModal({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>${docTitle}</title>
+          <title>${escapeHtml(docTitle)}</title>
           <style>
             @page { size: A4; margin: 15mm; }
             body { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11px; color: #1e293b; line-height: 1.5; padding: 10px; }
-            .header-container { text-align: center; border-bottom: 2px solid #0f766e; padding-bottom: 12px; margin-bottom: 20px; }
-            .republic { font-size: 10px; font-weight: bold; text-transform: uppercase; color: #475569; letter-spacing: 0.5px; }
-            .assoc-name { font-size: 18px; font-weight: 900; color: #065f46; margin: 4px 0; font-family: serif; }
-            .location { font-size: 10px; color: #64748b; font-weight: 600; }
-            .doc-title { font-size: 13px; font-weight: 800; text-align: center; margin: 15px 0; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 8px; border-radius: 6px; color: #065f46; letter-spacing: 0.5px; }
+            ${AFA_LETTERHEAD_CSS}
             .meta-bar { display: flex; justify-content: space-between; font-size: 10px; color: #475569; margin-bottom: 15px; background: #f8fafc; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0; }
             .section-title { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f766e; margin-top: 18px; margin-bottom: 8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; }
             table { width: 100%; border-collapse: collapse; margin-bottom: 15px; font-size: 10px; }
@@ -711,17 +802,11 @@ export default function OfficerReportModal({
           </style>
         </head>
         <body>
-          <div class="header-container">
-            <div class="republic">Republic of the Philippines • Province of Cebu • Municipality of Tuburan</div>
-            <div class="assoc-name">ALEGRIA FARMERS ASSOCIATION (AFA)</div>
-            <div class="location">Barangay Alegria, Tuburan, Cebu • Official LGU & Cooperative Administration Registry</div>
-          </div>
-
-          <div class="doc-title">${docTitle}</div>
+          ${buildAfaLetterheadHtml({ title: docTitle, subtitle: 'Official LGU & DOLE Registry Report' })}
 
           <div class="meta-bar">
-            <span><strong>Date Generated:</strong> ${reportDate}</span>
-            <span><strong>Prepared By:</strong> ${getOfficerNameByRole(activeReportRole)} (${activeReportRole})</span>
+            <span><strong>Date Generated:</strong> ${escapeHtml(reportDate)}</span>
+            <span><strong>Prepared By:</strong> ${escapeHtml(getOfficerNameByRole(activeReportRole))} (${escapeHtml(activeReportRole)})</span>
             <span><strong>Status:</strong> Official Certified Record</span>
           </div>
 
@@ -732,19 +817,19 @@ export default function OfficerReportModal({
           <div class="signature-grid">
             <div class="sig-box">
               <div class="sig-line"></div>
-              <div class="sig-name">${getOfficerNameByRole(activeReportRole)}</div>
-              <div class="sig-title">Preparing Officer (${activeReportRole})</div>
+              <div class="sig-name">${escapeHtml(getOfficerNameByRole(activeReportRole))}</div>
+              <div class="sig-title">Preparing Officer (${escapeHtml(activeReportRole)})</div>
             </div>
 
             <div class="sig-box">
               <div class="sig-line"></div>
-              <div class="sig-name">${getOfficerNameByRole('Auditor')}</div>
+              <div class="sig-name">${escapeHtml(getOfficerNameByRole('Auditor'))}</div>
               <div class="sig-title">Auditor Verification</div>
             </div>
 
             <div class="sig-box">
               <div class="sig-line"></div>
-              <div class="sig-name">${getOfficerNameByRole('President')}</div>
+              <div class="sig-name">${escapeHtml(getOfficerNameByRole('President'))}</div>
               <div class="sig-title">President (Approved & Attested)</div>
             </div>
           </div>
@@ -754,7 +839,7 @@ export default function OfficerReportModal({
           </div>
         </body>
       </html>
-    `, { orientation: 'portrait' });
+    `, { orientation: 'portrait', waitForImages: true });
   };
 
   // CSV Export handler
@@ -1248,6 +1333,14 @@ export default function OfficerReportModal({
                 </div>
               </div>
 
+              <ExportSectionSelector
+                title="Choose Treasurer Activity Report Sections to Print / Export"
+                options={TREASURER_ACTIVITY_SECTIONS}
+                selected={treasurerActivitySections}
+                onChange={setTreasurerActivitySections}
+                compact
+              />
+
               <div className="overflow-x-auto rounded-xl border border-[#B8CDBE]">
                 <table className="w-full min-w-[760px] border-collapse text-left text-sm">
                   <thead className="bg-[#EAF6EE] text-[#1B4332]">
@@ -1570,9 +1663,21 @@ export default function OfficerReportModal({
                   />
                 </div>
 
+                <ExportSectionSelector
+                  title="Choose Executive Report Pages to Print / Export"
+                  options={PRESIDENT_REPORT_SECTIONS}
+                  selected={presidentSections}
+                  onChange={setPresidentSections}
+                  compact
+                />
+
                 {showLetterheadPreview && (
                   <div className="mt-2 rounded-xl border border-[#D5CFC1] overflow-auto max-h-[52vh] bg-slate-200">
-                    <PresidentReport data={presidentReportData} hideToolbar />
+                    <PresidentReport
+                      data={presidentReportData}
+                      hideToolbar
+                      includedSections={presidentSections}
+                    />
                   </div>
                 )}
               </div>
@@ -1599,9 +1704,20 @@ export default function OfficerReportModal({
                     <span>{showLetterheadPreview ? 'Hide Letterhead Preview' : 'Show Letterhead Preview'}</span>
                   </button>
                 </div>
+                <ExportSectionSelector
+                  title="Choose Audit Sections to Print / Export"
+                  options={AUDITOR_REPORT_SECTIONS}
+                  selected={auditorSections}
+                  onChange={setAuditorSections}
+                  compact
+                />
                 {showLetterheadPreview && (
                   <div className="mt-2 rounded-xl border border-[#D5CFC1] overflow-auto max-h-[52vh] bg-slate-200">
-                    <AuditorOfficialReport data={auditorReportData} hideToolbar />
+                    <AuditorOfficialReport
+                      data={auditorReportData}
+                      hideToolbar
+                      includedSections={auditorSections}
+                    />
                   </div>
                 )}
               </div>
@@ -1609,31 +1725,61 @@ export default function OfficerReportModal({
 
             {/* SECRETARY OFFICIAL PRINTABLE MEMBER LISTS & OFFICERS ROSTER (DOLE FORMAT) */}
             {isSecretaryReport && (
-              <div className="bg-white p-4 rounded-xl border-2 border-emerald-600/30 space-y-2.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <span className="text-[10px] font-black uppercase text-emerald-700 tracking-wider inline-flex items-center gap-1">
-                      <Users className="w-3.5 h-3.5" />
-                      <span>Official DOLE-Letterhead Printable Roster ({resolvedMembershipYear})</span>
-                    </span>
-                    <h4 className="text-sm font-black text-[#1B4332] mt-0.5">
-                      Member Lists &amp; Officers (Print / Export PDF)
-                    </h4>
-                    <p className="text-[11px] text-[#4A5F57] mt-0.5">
-                      Generates the official List of Officers with Contact Information and Updated List of Members with Letter / A4 / Long / Legal paper sizing and Paid/Unpaid DOLE roster filter.
-                    </p>
+              <div className="space-y-3">
+                <div className="bg-white p-4 rounded-xl border-2 border-emerald-600/30 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-black uppercase text-emerald-700 tracking-wider inline-flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Official DOLE-Letterhead Printable Roster ({resolvedMembershipYear})</span>
+                      </span>
+                      <h4 className="text-sm font-black text-[#1B4332] mt-0.5">
+                        Member Lists &amp; Officers (Print / Export PDF)
+                      </h4>
+                      <p className="text-[11px] text-[#4A5F57] mt-0.5">
+                        Choose Officers Roster Only, Members Roster Only, or Both with Letter / A4 / Long / Legal paper sizing and Paid/Unpaid DOLE roster filter.
+                      </p>
+                    </div>
+                    <button
+                      id="secretary-member-lists-btn"
+                      type="button"
+                      onClick={() => setShowMemberLists(true)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black shadow-sm cursor-pointer transition-all shrink-0 whitespace-nowrap"
+                    >
+                      <Printer className="w-4 h-4 text-[#95D5B2] shrink-0" />
+                      <span>Member Lists &amp; Officers (Print)</span>
+                    </button>
                   </div>
-                  <button
-                    id="secretary-member-lists-btn"
-                    type="button"
-                    onClick={() => setShowMemberLists(true)}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#143326] text-white text-xs font-black shadow-sm cursor-pointer transition-all shrink-0 whitespace-nowrap"
-                  >
-                    <Printer className="w-4 h-4 text-[#95D5B2] shrink-0" />
-                    <span>Member Lists &amp; Officers (Print)</span>
-                  </button>
                 </div>
+
+                <ExportSectionSelector
+                  title="Choose Secretary Summary Report Sections to Print / Export"
+                  options={SECRETARY_SUMMARY_SECTIONS}
+                  selected={secretarySections}
+                  onChange={setSecretarySections}
+                  compact
+                />
               </div>
+            )}
+
+            {activeReportRole === 'PIO' && (
+              <ExportSectionSelector
+                title="Choose PIO Report Sections to Print / Export"
+                options={PIO_REPORT_SECTIONS}
+                selected={pioSections}
+                onChange={setPioSections}
+                compact
+              />
+            )}
+
+            {activeReportRole === 'Vice_President' && (
+              <ExportSectionSelector
+                title="Choose Vice President Report Sections to Print / Export"
+                options={VP_REPORT_SECTIONS}
+                selected={vpSections}
+                onChange={setVpSections}
+                compact
+              />
             )}
 
             {/* REGISTERED BUDGET SOURCES CARD PREVIEW (excluded for President, Auditor & Secretary under Segregation of Duties) */}

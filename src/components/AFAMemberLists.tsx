@@ -33,6 +33,7 @@ import { downloadElementAsPdf } from "../utils/pdfExport";
 /* ------------------------------------------------------------------ */
 
 export type PaperKey = "a4" | "letter" | "long" | "legal";
+export type RosterPrintScope = "both" | "officers" | "members";
 
 export interface OfficerRow {
   /** Only set on the first row of a group (e.g. "Board Member"). */
@@ -177,35 +178,52 @@ export function buildDefaultPages(
   members: Member[],
   membershipPayments: readonly MembershipPayment[] = [],
   year: number = new Date().getFullYear(),
-  statusFilter: 'Active' | 'Inactive' | 'All' = 'Active'
+  statusFilter: 'Active' | 'Inactive' | 'All' = 'Active',
+  scope: RosterPrintScope = 'both'
 ): PageDef[] {
-  const filtered = members.filter(member => {
-    if (member.isArchived) return false;
-    const status = getDerivedMemberStatus(member, membershipPayments, year);
-    if (statusFilter === 'All') return true;
-    return status === statusFilter;
-  });
-  const rows = buildMemberRows(filtered, membershipPayments, year);
-  const chunkSize = 26;
-  const chunks: MemberRow[][] = [];
-  for (let i = 0; i < rows.length; i += chunkSize) chunks.push(rows.slice(i, i + chunkSize));
-  const titleBase =
-    statusFilter === 'Inactive'
-      ? `List of Updated Members in ${year} — Inactive / Unpaid`
-      : statusFilter === 'All'
-        ? `List of Updated Members in ${year} — Active & Inactive`
-        : `List of Updated Members in ${year}`;
-  return [
-    { kind: "officers", title: "List of Officers with Contact Information", rows: buildOfficerRows(users) },
-    ...(chunks.length === 0
-      ? [{ kind: "members" as const, title: titleBase, rows: [] }]
-      : chunks.map((c, i) => ({
-        kind: "members" as const,
-        title: `${titleBase}${chunks.length > 1 ? ` (cont. ${i + 1})` : ""}`,
-        columnHeaders: true,
-        rows: c,
-      }))),
-  ];
+  const result: PageDef[] = [];
+
+  if (scope === 'both' || scope === 'officers') {
+    result.push({
+      kind: "officers",
+      title: "List of Officers with Contact Information",
+      rows: buildOfficerRows(users),
+    });
+  }
+
+  if (scope === 'both' || scope === 'members') {
+    const filtered = members.filter(member => {
+      if (member.isArchived) return false;
+      const status = getDerivedMemberStatus(member, membershipPayments, year);
+      if (statusFilter === 'All') return true;
+      return status === statusFilter;
+    });
+    const rows = buildMemberRows(filtered, membershipPayments, year);
+    const chunkSize = 26;
+    const chunks: MemberRow[][] = [];
+    for (let i = 0; i < rows.length; i += chunkSize) chunks.push(rows.slice(i, i + chunkSize));
+    const titleBase =
+      statusFilter === 'Inactive'
+        ? `List of Updated Members in ${year} — Inactive / Unpaid`
+        : statusFilter === 'All'
+          ? `List of Updated Members in ${year} — Active & Inactive`
+          : `List of Updated Members in ${year}`;
+
+    if (chunks.length === 0) {
+      result.push({ kind: "members", title: titleBase, rows: [] });
+    } else {
+      chunks.forEach((c, i) => {
+        result.push({
+          kind: "members",
+          title: `${titleBase}${chunks.length > 1 ? ` (cont. ${i + 1})` : ""}`,
+          columnHeaders: true,
+          rows: c,
+        });
+      });
+    }
+  }
+
+  return result;
 }
 
 /* ------------------------------------------------------------------ */
@@ -466,6 +484,7 @@ export default function AFAMemberLists({
   onClose,
 }: Props & { users?: User[]; members?: Member[]; membershipPayments?: MembershipPayment[]; membershipYear?: number }) {
   const [paper, setPaper] = useState<PaperKey>(initialPaper);
+  const [printScope, setPrintScope] = useState<RosterPrintScope>("both");
   const [statusFilter, setStatusFilter] = useState<'Active' | 'Inactive' | 'All'>('Active');
   const [logoOk, setLogoOk] = useState(true);
 
@@ -485,7 +504,21 @@ export default function AFAMemberLists({
     attestedBy ?? { name: resolveOfficerName(users, "President"), role: "President" };
 
   const membershipYear = requestedYear ?? new Date().getFullYear();
-  const resolvedPages = pages ?? buildDefaultPages(users, members, membershipPayments, membershipYear, statusFilter);
+  const resolvedPages = pages
+    ? pages.filter((p) => printScope === "both" || p.kind === printScope)
+    : buildDefaultPages(users, members, membershipPayments, membershipYear, statusFilter, printScope);
+  const scopeSlug =
+    printScope === "officers"
+      ? `AFA-Officers-Roster-${membershipYear}`
+      : printScope === "members"
+        ? `AFA-Members-Roster-${membershipYear}`
+        : `AFA-DOLE-Member-Rosters-${membershipYear}`;
+  const scopeTitle =
+    printScope === "officers"
+      ? `AFA List of Officers (${membershipYear})`
+      : printScope === "members"
+        ? `AFA DOLE Members Roster (${membershipYear})`
+        : `AFA DOLE Officers & Member Rosters (${membershipYear})`;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -494,6 +527,18 @@ export default function AFAMemberLists({
       <style>{buildCss(PAPER[paper])}</style>
 
       <div className="afa-toolbar no-print">
+        <label>
+          What to Print{" "}
+          <select
+            aria-label="What to print"
+            value={printScope}
+            onChange={(e) => setPrintScope(e.target.value as RosterPrintScope)}
+          >
+            <option value="both">Officers &amp; Members (Both)</option>
+            <option value="officers">Officers Roster Only</option>
+            <option value="members">Members Roster Only</option>
+          </select>
+        </label>
         <label>
           Paper{" "}
           <select value={paper} onChange={(e) => setPaper(e.target.value as PaperKey)}>
@@ -504,26 +549,31 @@ export default function AFAMemberLists({
             ))}
           </select>
         </label>
-        <label>
-          DOLE Roster Filter{" "}
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'Active' | 'Inactive' | 'All')}>
-            <option value="Active">Official DOLE Roster Only (Paid Before Jan 31)</option>
-            <option value="All">All Members (Included &amp; Excluded)</option>
-            <option value="Inactive">Excluded from DOLE Roster (Unpaid Before Jan 31)</option>
-          </select>
-        </label>
+        {printScope !== "officers" && (
+          <label>
+            DOLE Roster Filter{" "}
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'Active' | 'Inactive' | 'All')}>
+              <option value="Active">Official DOLE Roster Only (Paid Before Jan 31)</option>
+              <option value="All">All Members (Included &amp; Excluded)</option>
+              <option value="Inactive">Excluded from DOLE Roster (Unpaid Before Jan 31)</option>
+            </select>
+          </label>
+        )}
+        <span style={{ fontSize: 12, fontWeight: 700, color: '#166534', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: 6, padding: '5px 8px' }}>
+          {resolvedPages.length} {resolvedPages.length === 1 ? 'page' : 'pages'}
+        </span>
         <button
           type="button"
           onClick={() =>
-            downloadElementAsPdf(stageRef.current, `AFA-DOLE-Member-Rosters-${membershipYear}`, {
+            downloadElementAsPdf(stageRef.current, scopeSlug, {
               orientation: "portrait",
-              title: `AFA DOLE Officers & Member Rosters (${membershipYear})`,
+              title: scopeTitle,
             })
           }
         >
           Export PDF
         </button>
-        <button type="button" onClick={() => printElementAsDocument(rootRef.current, `AFA-DOLE-Member-Rosters-${membershipYear}`)}>
+        <button type="button" onClick={() => printElementAsDocument(rootRef.current, scopeSlug)}>
           Print
         </button>
         {onClose && (

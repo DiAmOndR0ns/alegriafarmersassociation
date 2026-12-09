@@ -1,7 +1,28 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AssociationActivity, FinancialTransaction, LivestockIgpState, InventoryItem, OrganizationFund, User } from '../types';
 import { resolveOfficerName } from '../utils/officers';
 import { getFundChannelBreakdown, getInitialFund, getTotalChannelBreakdown } from '../utils/fundBalance';
+import { AfaOfficialLetterhead, ExportSectionSelector, type ExportSectionOption } from './ExportSectionSelector';
+
+export type FinancialStatementSectionId =
+  | 'cash'
+  | 'income'
+  | 'expenses'
+  | 'activities'
+  | 'net'
+  | 'inventory';
+
+export const FINANCIAL_STATEMENT_SECTIONS: readonly ExportSectionOption<FinancialStatementSectionId>[] = [
+  { id: 'cash', label: 'I. Cash & Custody' },
+  { id: 'income', label: 'II. Income / Receipts' },
+  { id: 'expenses', label: 'III. Expenditures' },
+  { id: 'activities', label: 'IV. Activity Summary' },
+  { id: 'net', label: 'V. Net Position' },
+  { id: 'inventory', label: 'Appendix A: Property & Equipment' },
+];
+
+const ALL_FINANCIAL_SECTIONS: readonly FinancialStatementSectionId[] =
+  FINANCIAL_STATEMENT_SECTIONS.map((s) => s.id);
 
 interface FinancialStatementProps {
   transactions?: FinancialTransaction[];
@@ -59,6 +80,17 @@ export default function FinancialStatement({
   users = [],
   year: yearProp,
 }: FinancialStatementProps) {
+  const [selectedSections, setSelectedSections] = useState<FinancialStatementSectionId[]>(() => [
+    ...ALL_FINANCIAL_SECTIONS,
+  ]);
+  const hasSection = (id: FinancialStatementSectionId) => selectedSections.includes(id);
+  const hasFinancialPage =
+    hasSection('cash') ||
+    hasSection('income') ||
+    hasSection('expenses') ||
+    hasSection('activities') ||
+    hasSection('net');
+  const hasInventoryPage = hasSection('inventory');
   const year = yearProp ?? new Date().getFullYear();
   const treasurer = resolveOfficerName(users, 'Treasurer');
   const auditor = resolveOfficerName(users, 'Auditor');
@@ -243,20 +275,23 @@ export default function FinancialStatement({
       `}</style>
 
       <div className="no-print" style={{ padding: '10px 0', fontSize: 12, color: '#555' }}>
-        Printable financial statement · Use Ctrl/Cmd + P to print
+        <div style={{ marginBottom: 8 }}>
+          Printable financial statement · Use Ctrl/Cmd + P to print
+        </div>
+        <ExportSectionSelector
+          title="Choose Financial Statement Sections to Print"
+          options={FINANCIAL_STATEMENT_SECTIONS}
+          selected={selectedSections}
+          onChange={setSelectedSections}
+          compact
+        />
       </div>
 
+      {hasFinancialPage && (
       <article className="page">
-        <header className="org-header">
-          Republic of the Philippines<br />
-          Province of Cebu<br />
-          Municipality of Tuburan<br />
-          Barangay Alegria
-          <div className="org-name">Alegria Farmers Association (AFA)</div>
-          <div className="registration">DOLE Registration No. 2315</div>
-          <div className="report-title">FINANCIAL STATEMENT (Year Ended: Dec. 31, {year})</div>
-        </header>
+        <AfaOfficialLetterhead title={`FINANCIAL STATEMENT (Year Ended: Dec. 31, ${year})`} />
 
+        {hasSection('cash') && (
         <Section title="I. CASH POSITION & CUSTODY BREAKDOWN">
           <p className="note">
             Cash balances, FCCT savings deposits, and allocated capital are current account snapshots; historical year-end balances are not stored.
@@ -299,7 +334,9 @@ export default function FinancialStatement({
             </>
           )}
         </Section>
+        )}
 
+        {hasSection('income') && (
         <Section title="II. INCOME / RECEIPTS">
           {Object.keys(incomeCategoryTotals).length === 0 ? (
             <Line label="No income recorded for the period." value="—" indent />
@@ -315,7 +352,9 @@ export default function FinancialStatement({
           <div className="rule" />
           <Line label="TOTAL INCOME / RECEIPTS" value={peso(totalIncomeWithLivestock)} bold />
         </Section>
+        )}
 
+        {hasSection('expenses') && (
         <Section title="III. EXPENDITURES">
           {Object.keys(expenseCategoryTotals).length === 0 ? (
             <Line label="No expenditures recorded for the period." value="—" indent />
@@ -331,7 +370,9 @@ export default function FinancialStatement({
           <div className="rule" />
           <Line label="TOTAL EXPENDITURES" value={peso(totalExpenseWithLivestock)} bold />
         </Section>
+        )}
 
+        {hasSection('activities') && (
         <Section title="IV. FINANCIAL SUMMARY BY ACTIVITY">
           {activityTotals.size === 0 ? (
             <Line label="No ledger transactions recorded for this year." value="—" indent />
@@ -344,25 +385,39 @@ export default function FinancialStatement({
             </div>
           ))}
         </Section>
+        )}
 
+        {hasSection('net') && (
         <Section title="V. NET FINANCIAL POSITION">
           <Line label="Total Income / Receipts" value={peso(totalIncomeWithLivestock)} indent />
           <Line label="Less: Total Expenditures" value={`(${peso(totalExpenseWithLivestock)})`} indent />
           <div className="rule" />
           <Line label="NET SURPLUS / (DEFICIT)" value={peso(netPosition)} bold />
         </Section>
-      </article>
+        )}
 
+        {!hasInventoryPage && (
+          <div className="signatures">
+            <div className="signature">
+              <strong>{treasurer.toUpperCase()}</strong><br />
+              Treasurer, AFA — Prepared by
+            </div>
+            <div className="signature">
+              <strong>{auditor.toUpperCase()}</strong><br />
+              Auditor, AFA — Verified
+            </div>
+            <div className="signature">
+              <strong>{president.toUpperCase()}</strong><br />
+              President, AFA — Attested
+            </div>
+          </div>
+        )}
+      </article>
+      )}
+
+      {hasInventoryPage && (
       <article className="page">
-        <header className="org-header">
-          Republic of the Philippines<br />
-          Province of Cebu<br />
-          Municipality of Tuburan<br />
-          Barangay Alegria
-          <div className="org-name">Alegria Farmers Association (AFA)</div>
-          <div className="registration">DOLE Registration No. 2315</div>
-          <div className="report-title">APPENDIX A — PROPERTY &amp; EQUIPMENT INVENTORY</div>
-        </header>
+        <AfaOfficialLetterhead title="APPENDIX A — PROPERTY & EQUIPMENT INVENTORY" />
 
         <Section title="V. PROPERTY & EQUIPMENT INVENTORY">
           <div className="inventory">
@@ -400,6 +455,7 @@ export default function FinancialStatement({
           </div>
         </div>
       </article>
+      )}
     </main>
   );
 }
