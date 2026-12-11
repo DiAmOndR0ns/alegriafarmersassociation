@@ -363,6 +363,12 @@ export default function App() {
   // Officer Role State
   const [currentRole, setCurrentRole] = useState<OfficerRole>('President');
   const [officerTab, setOfficerTab] = useState<'tasks' | 'livestock' | 'announcements' | 'member-view' | 'products'>('tasks');
+
+  useEffect(() => {
+    if (currentRole === 'PIO' && officerTab === 'announcements') {
+      setOfficerTab('tasks');
+    }
+  }, [currentRole, officerTab]);
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
   const [showPresidentReport, setShowPresidentReport] = useState<boolean>(false);
   const [showProductModal, setShowProductModal] = useState<boolean>(false);
@@ -4756,11 +4762,12 @@ export default function App() {
   };
 
   // PIO ACTION HANDLERS
-  const handleAddAnnouncement = (annData: Omit<Announcement, 'id' | 'datePosted'>) => {
+  const handleAddAnnouncement = (annData: Omit<Announcement, 'id' | 'datePosted'> & { datePosted?: string }) => {
+    const cleanDate = annData.datePosted?.trim();
     const newAnn: Announcement = {
       ...annData,
       id: `ann-${Date.now()}`,
-      datePosted: new Date().toISOString().split('T')[0]
+      datePosted: cleanDate || getLocalIsoDate()
     };
     const updated = [newAnn, ...announcements];
     setAnnouncements(updated);
@@ -6791,7 +6798,7 @@ export default function App() {
             {([
               { tab: 'tasks' as const, label: getPrimaryRoleDashboardLabel(currentRole), icon: ShieldCheck },
               { tab: 'livestock' as const, label: 'IGP Tracker', icon: Briefcase },
-              { tab: 'announcements' as const, label: 'Announcements Board', icon: Megaphone },
+              ...(currentRole === 'PIO' ? [] : [{ tab: 'announcements' as const, label: 'Announcements Board', icon: Megaphone }]),
               { tab: 'member-view' as const, label: 'Member Portal & ID', icon: Users },
               { tab: 'products' as const, label: 'Products Catalog', icon: ShoppingBag }
             ]).map(({ tab, label, icon: Icon }) => {
@@ -6852,11 +6859,11 @@ export default function App() {
 
           {/* OFFICER TABLET TAB BAR (768px-1023px — mobile uses bottom dock, desktop uses left sidebar) */}
           <nav aria-label="Officer tablet navigation" className="hidden md:block lg:hidden dim-card rounded-2xl p-2 no-print">
-            <div className="grid grid-cols-5 gap-1.5">
+            <div className={`grid ${currentRole === 'PIO' ? 'grid-cols-4' : 'grid-cols-5'} gap-1.5`}>
               {([
                 { id: 'officer-tasks-tab-btn', tab: 'tasks' as const, label: getPrimaryRoleDashboardLabel(currentRole), icon: ShieldCheck },
                 { id: 'officer-livestock-tab-btn', tab: 'livestock' as const, label: 'IGP Tracker', icon: Briefcase },
-                { id: 'officer-announcements-tab-btn', tab: 'announcements' as const, label: 'Notices', icon: Megaphone },
+                ...(currentRole === 'PIO' ? [] : [{ id: 'officer-announcements-tab-btn', tab: 'announcements' as const, label: 'Notices', icon: Megaphone }]),
                 { id: 'officer-member-view-tab-btn', tab: 'member-view' as const, label: 'My Member ID', icon: Users },
                 { id: 'officer-products-tab-btn', tab: 'products' as const, label: 'Market', icon: ShoppingBag }
               ]).map(({ id, tab, label, icon: Icon }) => {
@@ -7103,6 +7110,8 @@ export default function App() {
                     onUpdateActivity={handleUpdateActivity}
                     onToggleArchiveActivity={handleToggleArchiveActivity}
                     onOpenReportModal={() => setShowReportModal(true)}
+                    postedByName={`PIO (${currentUser?.name || 'AFA PIO'})`}
+                    activityOrganizerName={`PIO (${currentUser?.name || 'AFA PIO'})`}
                   />
                 )}
 
@@ -7167,10 +7176,10 @@ export default function App() {
               </div>
             )}
 
-            {officerTab === 'announcements' && (
+            {officerTab === 'announcements' && currentRole !== 'PIO' && (
               <div id="officer-announcements-window" className="dim-card p-3.5 sm:p-5 lg:p-6 rounded-3xl text-[#163327]">
-                {/* President, PIO, or a Vice President with active content delegation can publish announcements & activities. */}
-                {currentRole === 'President' || currentRole === 'PIO' || hasDelegatedContentPosting ? (
+                {/* President or a Vice President with active content delegation can publish announcements & activities. */}
+                {currentRole === 'President' || hasDelegatedContentPosting ? (
                   <PioView
                     currentRole={currentRole}
                     announcements={announcements}
@@ -7187,16 +7196,12 @@ export default function App() {
                     postedByName={
                       currentRole === 'President'
                         ? `President (${currentUser?.name || 'AFA President'})`
-                        : currentRole === 'PIO'
-                          ? `PIO (${currentUser?.name || 'AFA PIO'})`
-                          : `Vice President (${currentUser?.name || 'AFA Vice President'})`
+                        : `Vice President (${currentUser?.name || 'AFA Vice President'})`
                     }
                     activityOrganizerName={
                       currentRole === 'President'
                         ? `President (${currentUser?.name || 'AFA President'})`
-                        : currentRole === 'PIO'
-                          ? `PIO (${currentUser?.name || 'AFA PIO'})`
-                          : `Vice President (${currentUser?.name || 'AFA Vice President'})`
+                        : `Vice President (${currentUser?.name || 'AFA Vice President'})`
                     }
                     postingOnly={currentRole === 'Vice_President'}
                   />
@@ -7382,15 +7387,15 @@ export default function App() {
         onConfirm={executeClearLocalCache}
       />
 
-      {/* FIXED 5-TAB OFFICER MOBILE BOTTOM DOCK (<768px) */}
+      {/* FIXED OFFICER MOBILE BOTTOM DOCK (<768px) */}
       <nav
         aria-label="Officer mobile navigation"
-        className="mobile-bottom-dock cols-5 no-print"
+        className={`mobile-bottom-dock ${currentRole === 'PIO' ? 'cols-4' : 'cols-5'} no-print`}
       >
         {([
           { tab: 'tasks' as const, label: 'Suite', icon: ShieldCheck },
           { tab: 'livestock' as const, label: 'IGP', icon: Briefcase },
-          { tab: 'announcements' as const, label: 'Notices', icon: Megaphone },
+          ...(currentRole === 'PIO' ? [] : [{ tab: 'announcements' as const, label: 'Notices', icon: Megaphone }]),
           { tab: 'member-view' as const, label: 'My ID', icon: Users },
           { tab: 'products' as const, label: 'Market', icon: ShoppingBag }
         ]).map(({ tab, label, icon: Icon }) => {

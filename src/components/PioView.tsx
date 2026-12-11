@@ -15,7 +15,7 @@ interface PioViewProps {
   announcements: Announcement[];
   activities: AssociationActivity[];
   achievements: AssociationAchievement[];
-  onAddAnnouncement: (ann: Omit<Announcement, 'id' | 'datePosted'>) => void;
+  onAddAnnouncement: (ann: Omit<Announcement, 'id' | 'datePosted'> & { datePosted?: string }) => void;
   onToggleArchiveAnnouncement?: (id: string, archive: boolean, reason?: string) => void;
   onAddAchievement: (achievement: Omit<AssociationAchievement, 'id'>) => void;
   onToggleArchiveAchievement?: (id: string, archive: boolean, reason?: string) => void;
@@ -28,6 +28,23 @@ interface PioViewProps {
   postedByName?: string;
   activityOrganizerName?: string;
   postingOnly?: boolean;
+}
+
+function getTodayLocalIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function matchesPioDateFilter(recordDate: string | undefined, fromDate: string, toDate: string): boolean {
+  if (!fromDate && !toDate) return true;
+  const iso = String(recordDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  if (fromDate && iso < fromDate) return false;
+  if (toDate && iso > toDate) return false;
+  return true;
 }
 
 export default function PioView({
@@ -50,7 +67,11 @@ export default function PioView({
 }: PioViewProps) {
   const [activeTab, setActiveTab] = useState<'bulletins' | 'activities' | 'achievements'>('bulletins');
   const [bulletinFilter, setBulletinFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [bulletinDateFrom, setBulletinDateFrom] = useState('');
+  const [bulletinDateTo, setBulletinDateTo] = useState('');
   const [activityFilter, setActivityFilter] = useState<'active' | 'archived'>('active');
+  const [activityDateFrom, setActivityDateFrom] = useState('');
+  const [activityDateTo, setActivityDateTo] = useState('');
   const [achievementFilter, setAchievementFilter] = useState<'active' | 'archived'>('active');
   const [archiveTarget, setArchiveTarget] = useState<{
     type: 'announcement' | 'activity' | 'achievement';
@@ -71,16 +92,24 @@ export default function PioView({
 
   const activeAnnouncements = announcements.filter(ann => !ann.isArchived);
   const archivedAnnouncements = announcements.filter(ann => Boolean(ann.isArchived));
-  const visibleAnnouncements =
+  const statusScopedAnnouncements =
     bulletinFilter === 'active'
       ? activeAnnouncements
       : bulletinFilter === 'archived'
         ? archivedAnnouncements
         : announcements;
+  const hasBulletinDateFilter = Boolean(bulletinDateFrom || bulletinDateTo);
+  const visibleAnnouncements = statusScopedAnnouncements.filter(ann =>
+    matchesPioDateFilter(ann.datePosted, bulletinDateFrom, bulletinDateTo)
+  );
 
   const activeActivities = activities.filter(a => !a.isArchived);
   const archivedActivities = activities.filter(a => Boolean(a.isArchived));
-  const visibleActivities = activityFilter === 'active' ? activeActivities : archivedActivities;
+  const statusScopedActivities = activityFilter === 'active' ? activeActivities : archivedActivities;
+  const hasActivityDateFilter = Boolean(activityDateFrom || activityDateTo);
+  const visibleActivities = statusScopedActivities.filter(act =>
+    matchesPioDateFilter(act.scheduledDate || act.dateScheduled, activityDateFrom, activityDateTo)
+  );
 
   const activeAchievements = achievements.filter(a => !a.isArchived);
   const archivedAchievements = achievements.filter(a => Boolean(a.isArchived));
@@ -93,6 +122,7 @@ export default function PioView({
   const [category, setCategory] = useState<string>('General');
   const [customCategory, setCustomCategory] = useState('');
   const [priority, setPriority] = useState<'Low' | 'Medium' | 'High'>('Low');
+  const [datePosted, setDatePosted] = useState(getTodayLocalIso);
 
   const [achievementYear, setAchievementYear] = useState(String(new Date().getFullYear()));
   const [achievementTitle, setAchievementTitle] = useState('');
@@ -122,7 +152,7 @@ export default function PioView({
   const [actTitle, setActTitle] = useState('');
   const [actCategory, setActCategory] = useState<AssociationActivity['category']>('Training / Workshop');
   const [actCustomCategory, setActCustomCategory] = useState('');
-  const [actDate, setActDate] = useState(new Date().toISOString().split('T')[0]);
+  const [actDate, setActDate] = useState(getTodayLocalIso);
   const [actTime, setActTime] = useState('09:00 AM');
   const [actLocation, setActLocation] = useState('Barangay Alegria Covered Court');
   const [actDesc, setActDesc] = useState('');
@@ -161,7 +191,8 @@ export default function PioView({
       category: resolvedCategory as any,
       content,
       priority,
-      postedBy: postedByName
+      postedBy: postedByName,
+      datePosted: datePosted || getTodayLocalIso()
     });
 
     setTitle('');
@@ -169,6 +200,7 @@ export default function PioView({
     setCategory('General');
     setCustomCategory('');
     setPriority('Low');
+    setDatePosted(getTodayLocalIso());
     setShowAddModal(false);
   };
 
@@ -177,7 +209,7 @@ export default function PioView({
     setActTitle('');
     setActCategory('Training / Workshop');
     setActCustomCategory('');
-    setActDate(new Date().toISOString().split('T')[0]);
+    setActDate(getTodayLocalIso());
     setActTime('09:00 AM');
     setActLocation('Barangay Alegria Covered Court');
     setActDesc('');
@@ -346,7 +378,10 @@ export default function PioView({
           {activeTab === 'bulletins' ? (
             <button
               id="post-announcement-btn"
-              onClick={() => setShowAddModal(true)}
+              onClick={() => {
+                setDatePosted(getTodayLocalIso());
+                setShowAddModal(true);
+              }}
               className="flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold bg-[#1B4332] hover:bg-[#143326] text-white rounded-xl shadow-sm transition-all w-full sm:w-auto shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -542,45 +577,80 @@ export default function PioView({
       {/* TAB 1: ANNOUNCEMENTS */}
       {activeTab === 'bulletins' && (
         <div className="space-y-4">
-          {/* Active / Hidden Notices / All Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setBulletinFilter('active')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  bulletinFilter === 'active'
-                    ? 'bg-[#1B4332] text-white shadow-xs'
-                    : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-[#EAF4EC]'
-                }`}
-              >
-                Active ({activeAnnouncements.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulletinFilter('archived')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  bulletinFilter === 'archived'
-                    ? 'bg-amber-700 text-white shadow-xs'
-                    : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-amber-50'
-                }`}
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>Hidden Notices ({archivedAnnouncements.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulletinFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  bulletinFilter === 'all'
-                    ? 'bg-[#2D6A4F] text-white shadow-xs'
-                    : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-[#EAF4EC]'
-                }`}
-              >
-                All ({announcements.length})
-              </button>
+          {/* Active / Hidden Notices / All + Date Filter Bar */}
+          <div className="space-y-2.5 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBulletinFilter('active')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    bulletinFilter === 'active'
+                      ? 'bg-[#1B4332] text-white shadow-xs'
+                      : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-[#EAF4EC]'
+                  }`}
+                >
+                  Active ({activeAnnouncements.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulletinFilter('archived')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    bulletinFilter === 'archived'
+                      ? 'bg-amber-700 text-white shadow-xs'
+                      : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-amber-50'
+                  }`}
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>Hidden Notices ({archivedAnnouncements.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulletinFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    bulletinFilter === 'all'
+                      ? 'bg-[#2D6A4F] text-white shadow-xs'
+                      : 'bg-white text-[#1B4332] border border-[#D5CFC1] hover:bg-[#EAF4EC]'
+                  }`}
+                >
+                  All ({announcements.length})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Calendar className="w-3.5 h-3.5 text-[#2D6A4F] shrink-0" />
+                <label htmlFor="pio-bulletin-date-from" className="text-[11px] font-bold text-[#1B4332]">From</label>
+                <input
+                  id="pio-bulletin-date-from"
+                  type="date"
+                  value={bulletinDateFrom}
+                  onChange={(e) => setBulletinDateFrom(e.target.value)}
+                  className="px-2 py-1 text-xs bg-white border border-[#D5CFC1] rounded-lg text-slate-900 focus:outline-none focus:border-[#1B4332]"
+                />
+                <label htmlFor="pio-bulletin-date-to" className="text-[11px] font-bold text-[#1B4332]">To</label>
+                <input
+                  id="pio-bulletin-date-to"
+                  type="date"
+                  value={bulletinDateTo}
+                  onChange={(e) => setBulletinDateTo(e.target.value)}
+                  className="px-2 py-1 text-xs bg-white border border-[#D5CFC1] rounded-lg text-slate-900 focus:outline-none focus:border-[#1B4332]"
+                />
+                {hasBulletinDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulletinDateFrom('');
+                      setBulletinDateTo('');
+                    }}
+                    className="px-2 py-1 text-[11px] font-bold rounded-lg bg-white border border-[#D5CFC1] text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
-            <span className="text-[11px] text-[#4A5F57]">
+
+            <span className="block text-[11px] text-[#4A5F57]">
               Hidden notices are removed from the public Guest Portal and Member Board, and remain permanently retained here for audit history.
             </span>
           </div>
@@ -675,10 +745,26 @@ export default function PioView({
                 </div>
               ))
             ) : (
-              <div className="col-span-full bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72]">
-                {bulletinFilter === 'archived'
-                  ? 'No hidden announcements yet.'
-                  : 'No active announcements posted on the board yet.'}
+              <div className="col-span-full bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72] space-y-2">
+                <p>
+                  {hasBulletinDateFilter
+                    ? 'No announcements match the selected date range.'
+                    : bulletinFilter === 'archived'
+                      ? 'No hidden announcements yet.'
+                      : 'No active announcements posted on the board yet.'}
+                </p>
+                {hasBulletinDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulletinDateFrom('');
+                      setBulletinDateTo('');
+                    }}
+                    className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[#EAF4EC] text-[#1B4332] border border-[#B7D9BF] hover:bg-[#D8F3DC] cursor-pointer"
+                  >
+                    Clear date filter
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -688,25 +774,60 @@ export default function PioView({
       {/* TAB 2: ASSOCIATION ACTIVITIES & EVENTS */}
       {activeTab === 'activities' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setActivityFilter('active')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
-              >
-                Active ({activeActivities.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivityFilter('archived')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
-              >
-                <Archive className="w-3.5 h-3.5" />
-                <span>Archived Activities ({archivedActivities.length})</span>
-              </button>
+          <div className="space-y-2.5 bg-[#F5FAF6] border border-[#D5CFC1] rounded-xl px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActivityFilter('active')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'active' ? 'bg-[#1B4332] text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+                >
+                  Active ({activeActivities.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivityFilter('archived')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${activityFilter === 'archived' ? 'bg-amber-700 text-white' : 'bg-white text-[#1B4332] border border-[#D5CFC1]'}`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>Archived Activities ({archivedActivities.length})</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Calendar className="w-3.5 h-3.5 text-[#2D6A4F] shrink-0" />
+                <label htmlFor="pio-activity-date-from" className="text-[11px] font-bold text-[#1B4332]">From</label>
+                <input
+                  id="pio-activity-date-from"
+                  type="date"
+                  value={activityDateFrom}
+                  onChange={(e) => setActivityDateFrom(e.target.value)}
+                  className="px-2 py-1 text-xs bg-white border border-[#D5CFC1] rounded-lg text-slate-900 focus:outline-none focus:border-[#1B4332]"
+                />
+                <label htmlFor="pio-activity-date-to" className="text-[11px] font-bold text-[#1B4332]">To</label>
+                <input
+                  id="pio-activity-date-to"
+                  type="date"
+                  value={activityDateTo}
+                  onChange={(e) => setActivityDateTo(e.target.value)}
+                  className="px-2 py-1 text-xs bg-white border border-[#D5CFC1] rounded-lg text-slate-900 focus:outline-none focus:border-[#1B4332]"
+                />
+                {hasActivityDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivityDateFrom('');
+                      setActivityDateTo('');
+                    }}
+                    className="px-2 py-1 text-[11px] font-bold rounded-lg bg-white border border-[#D5CFC1] text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
-            <span className="text-[11px] text-[#4A5F57]">
+
+            <span className="block text-[11px] text-[#4A5F57]">
               Archived activities are hidden from active schedules and public feeds, and remain permanently retained in this PIO Archive for audit and event-expense reference.
             </span>
           </div>
@@ -855,8 +976,26 @@ export default function PioView({
               ))}
             </div>
           ) : (
-            <div className="bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72]">
-              No association activities or events scheduled yet.
+            <div className="bg-white border border-[#D5CFC1] rounded-2xl p-8 text-center text-[#6A7F72] space-y-2">
+              <p>
+                {hasActivityDateFilter
+                  ? 'No activities match the selected date range.'
+                  : activityFilter === 'archived'
+                    ? 'No archived activities yet.'
+                    : 'No association activities or events scheduled yet.'}
+              </p>
+              {hasActivityDateFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivityDateFrom('');
+                    setActivityDateTo('');
+                  }}
+                  className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[#EAF4EC] text-[#1B4332] border border-[#B7D9BF] hover:bg-[#D8F3DC] cursor-pointer"
+                >
+                  Clear date filter
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -888,7 +1027,18 @@ export default function PioView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="announcement-date-input" className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Announcement Date</label>
+                  <input
+                    id="announcement-date-input"
+                    type="date"
+                    required
+                    value={datePosted}
+                    onChange={(e) => setDatePosted(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F]"
+                  />
+                </div>
                 <div>
                   <label className="block text-xs font-bold text-[#1B4332] uppercase mb-1">Category Type</label>
                   <select
@@ -897,7 +1047,7 @@ export default function PioView({
                       if (e.target.value === 'Other') setCustomCategory('');
                       setCategory(e.target.value as any);
                     }}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F]"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F]"
                   >
                     {CATEGORIES.map(cat => (
                       <option key={cat.value} value={cat.value}>{cat.label}</option>
@@ -910,7 +1060,7 @@ export default function PioView({
                   <select
                     value={priority}
                     onChange={(e) => setPriority(e.target.value as any)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F]"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#D5CFC1] rounded-xl text-slate-900 focus:outline-none focus:border-[#2D6A4F]"
                   >
                     <option value="Low">Low Priority</option>
                     <option value="Medium">Medium Priority</option>
